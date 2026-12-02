@@ -26,6 +26,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Callable, Optional
 
+from . import fund_kinds as FK
 from . import statement_parser as SP
 
 MAX_FILES = 200
@@ -216,18 +217,32 @@ def stats_from_parsed(parsed: list[Parsed]) -> dict:
         rs = sorted(a.rows, key=lambda r: (r["tx_date"], r["tx_time"] or "", r["row_no"]))
         s = defaultdict(Decimal)
         cnt = defaultdict(int)
+        rt_kinds = defaultdict(lambda: defaultdict(Decimal))
         for r in rs:
             amt = r["amount"]
             d = "in" if amt > 0 else "out"
+            s[f"raw_{d}"] += abs(amt)
+            other = nums.get(SP._norm_acct(r.get("counterpart_account") or ""))
+            if other and other != a.key:
+                s[f"self_{d}"] += abs(amt)
+                cnt[f"self_{d}"] += 1
+                cnt[d] += 1
+                continue
+            else:
+                # 理财 / 证券 / 定期 买进去又赎回来：单列，不算收入支出（不然常买理财的卡"流过"几亿）
+                k = FK.round_trip(" ".join(filter(None, [r.get("remark"), r.get("channel"), r.get("tx_type"),
+                                                          r.get("counterpart")])),
+                                  r.get("counterpart_account") or "", int(amt * 100))
+                if k:
+                    s[f"rt_{d}"] += abs(amt)
+                    cnt[f"rt_{d}"] += 1
+                    rt_kinds[k][d] += abs(amt)
+                    continue
             s[d] += abs(amt)
             cnt[d] += 1
             if _CASH.search(f"{r.get('channel', '')} {r.get('remark', '')} {r.get('tx_type', '')}"):
                 s[f"cash_{d}"] += abs(amt)
                 cnt[f"cash_{d}"] += 1
-            other = nums.get(SP._norm_acct(r.get("counterpart_account") or ""))
-            if other and other != a.key:
-                s[f"self_{d}"] += abs(amt)
-                cnt[f"self_{d}"] += 1
         bals = [(r["balance_after"], _dt(r)) for r in rs if r.get("balance_after") is not None]
         first = next((r for r in rs if r.get("balance_after") is not None), None)
         opening = (first["balance_after"] - first["amount"]) if first else None
@@ -240,31 +255,78 @@ def stats_from_parsed(parsed: list[Parsed]) -> dict:
             "currency": a.currency or "人民币", "files": a.files,
             "first": rs[0]["tx_date"] if rs else "", "last": rs[-1]["tx_date"] if rs else "",
             "count": len(rs), "in_count": cnt["in"], "out_count": cnt["out"],
-            "in": _y(s["in"]), "out": _y(s["out"]), "volume": _y(s["in"] + s["out"]), "net": _y(s["in"] - s["out"]),
+            "in": _y(s["in"] + s["self_in"]), "out": _y(s["out"] + s["self_out"]),
+            "volume": _y(s["in"] + s["self_in"] + s["out"] + s["self_out"]),
+            "net": _y(s["in"] + s["self_in"] - s["out"] - s["self_out"]),
+            "raw_in": _y(s["raw_in"]), "raw_out": _y(s["raw_out"]),
+            "rt_in": _y(s["rt_in"]), "rt_out": _y(s["rt_out"]), "rt_in_count": cnt["rt_in"], "rt_out_count": cnt["rt_out"],
+            "rt_detail": "；".join(f"{FK.NAMES[k]} 转出 {_y(v['out'])}、转回 {_y(v['in'])}" for k, v in rt_kinds.items()),
             "opening": _y(opening), "closing": _y(bals[-1][0]) if bals else "",
             "max_balance": _y(hi[0]) if hi else "", "max_balance_at": hi[1] if hi else "",
             "min_balance": _y(lo[0]) if lo else "", "min_balance_at": lo[1] if lo else "",
             "cash_in": _y(s["cash_in"]), "cash_in_count": cnt["cash_in"],
             "cash_out": _y(s["cash_out"]), "cash_out_count": cnt["cash_out"],
             "self_in": _y(s["self_in"]), "self_out": _y(s["self_out"]),
-            "in_ext": _y(s["in"] - s["self_in"]), "out_ext": _y(s["out"] - s["self_out"]),
+            "in_ext": _y(s["in"]), "out_ext": _y(s["out"]),
             "no_balance": not bals,
         }
         rows.append(row)
         if not a.currency:
-            for k in ("in", "out", "cash_in", "cash_out", "self_in", "self_out"):
+            for k in ("in", "out", "cash_in", "cash_out", "self_in", "self_out", "rt_in", "rt_out", "raw_in", "raw_out"):
                 tot[k] += s[k]
             tot["count"] += len(rs)
             if bals:
                 tot["closing"] += bals[-1][0]
     rows.sort(key=lambda r: (r["currency"] != "人民币", r["name"], r["bank"], r["account"]))
+    between = _between(accts, nums)
     total = {"accounts": sum(1 for r in rows if r["currency"] == "人民币"), "count": int(tot["count"]),
-             "in": _y(tot["in"]), "out": _y(tot["out"]), "volume": _y(tot["in"] + tot["out"]),
-             "net": _y(tot["in"] - tot["out"]), "closing": _y(tot["closing"]),
+             "in": _y(tot["in"] + tot["self_in"]), "out": _y(tot["out"] + tot["self_out"]),
+             "volume": _y(tot["in"] + tot["self_in"] + tot["out"] + tot["self_out"]),
+             "net": _y(tot["in"] + tot["self_in"] - tot["out"] - tot["self_out"]), "closing": _y(tot["closing"]),
              "self_in": _y(tot["self_in"]), "self_out": _y(tot["self_out"]),
-             "in_ext": _y(tot["in"] - tot["self_in"]), "out_ext": _y(tot["out"] - tot["self_out"]),
+             "in_ext": _y(tot["in"]), "out_ext": _y(tot["out"]),
+             "rt_in": _y(tot["rt_in"]), "rt_out": _y(tot["rt_out"]), "raw_in": _y(tot["raw_in"]), "raw_out": _y(tot["raw_out"]),
              "cash_in": _y(tot["cash_in"]), "cash_out": _y(tot["cash_out"])}
-    return {"accounts": rows, "total": total, "files": _file_report(parsed)}
+    return {"accounts": rows, "total": total, "between": between, "files": _file_report(parsed)}
+
+
+def _between(accts: dict, nums: dict) -> list[dict]:
+    """所列账户之间的往来：谁的哪张卡转给谁的哪张卡、几笔、多少。
+    两边流水都有的同一笔（金额相同、3 天内）只算一次：以付款方那条为准，收款方那条只在付款方流水里找不到时才算。"""
+    from datetime import datetime as _D
+
+    def dt(r):
+        try:
+            return _D.strptime(f"{r['tx_date']} {r['tx_time'] or '00:00:00'}"[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return _D.strptime(r["tx_date"][:10], "%Y-%m-%d")
+    outs, ins = [], []
+    for a in accts.values():
+        for r in a.rows:
+            other = nums.get(SP._norm_acct(r.get("counterpart_account") or ""))
+            if not other or other == a.key:
+                continue
+            (outs if r["amount"] < 0 else ins).append((a.key, other, abs(r["amount"]), dt(r), r))
+    used = set()
+    legs = [(f, t, amt, d, r) for f, t, amt, d, r in outs]
+    for to, frm, amt, d, r in ins:
+        hit = next((i for i, (f, t, am, dd, _) in enumerate(outs) if i not in used and f == frm and t == to
+                    and am == amt and abs((dd - d).days) <= 3), None)
+        if hit is None:
+            legs.append((frm, to, amt, d, r))
+        else:
+            used.add(hit)
+    agg: dict[tuple, dict] = {}
+    for f, t, amt, d, r in legs:
+        x = agg.setdefault((f, t), {"from": accts[f].name, "from_account": f"{accts[f].bank} {accts[f].card or accts[f].account}".strip(),
+                                    "to": accts[t].name, "to_account": f"{accts[t].bank} {accts[t].card or accts[t].account}".strip(),
+                                    "count": 0, "cents": Decimal(0), "first": d, "last": d})
+        x["count"] += 1
+        x["cents"] += amt
+        x["first"], x["last"] = min(x["first"], d), max(x["last"], d)
+    return [{**{k: v for k, v in x.items() if k not in ("cents", "first", "last")}, "amount": _y(x["cents"]),
+             "first": x["first"].strftime("%Y-%m-%d"), "last": x["last"].strftime("%Y-%m-%d")}
+            for x in sorted(agg.values(), key=lambda x: -x["cents"])]
 
 
 def _file_report(parsed: list[Parsed]) -> list[dict]:
@@ -285,11 +347,13 @@ STAT_COLS = [("name", "户名"), ("bank", "银行"), ("account", "账号"), ("ca
              ("first", "起始日期"), ("last", "截止日期"), ("count", "笔数"),
              ("in_count", "收入笔数"), ("in", "收入金额"), ("out_count", "支出笔数"), ("out", "支出金额"),
              ("volume", "交易量（收+支）"), ("net", "净额（收-支）"),
+             ("rt_out", "理财证券定期·转出"), ("rt_in", "理财证券定期·转回"), ("rt_detail", "往返明细"),
+             ("raw_in", "原始流入（含往返）"), ("raw_out", "原始流出（含往返）"),
              ("opening", "期初余额"), ("closing", "期末余额"), ("max_balance", "最高余额"), ("max_balance_at", "最高余额时间"),
              ("min_balance", "最低余额"), ("cash_in", "存现金额"), ("cash_out", "取现金额"),
              ("self_in", "其中来自所列其他账户"), ("self_out", "其中转往所列其他账户"),
              ("in_ext", "剔除互转后收入"), ("out_ext", "剔除互转后支出")]
-_MONEY_KEYS = {"in", "out", "volume", "net", "opening", "closing", "max_balance", "min_balance", "cash_in", "cash_out",
+_MONEY_KEYS = {"in", "out", "volume", "net", "rt_in", "rt_out", "raw_in", "raw_out", "opening", "closing", "max_balance", "min_balance", "cash_in", "cash_out",
                "self_in", "self_out", "in_ext", "out_ext"}
 
 
@@ -303,15 +367,24 @@ def stats_xlsx(r: dict) -> bytes:
         ws.append([_cell(a[k], k in _MONEY_KEYS) for k, _ in STAT_COLS] + ["、".join(a["files"])])
     t = r["total"]
     ws.append([])
-    ws.append(["人民币合计", "", f"{t['accounts']} 个账户", "", "", "", "", t["count"], "", _cell(t["in"], True), "",
-               _cell(t["out"], True), _cell(t["volume"], True), _cell(t["net"], True), "", _cell(t["closing"], True),
-               "", "", "", _cell(t["cash_in"], True), _cell(t["cash_out"], True), _cell(t["self_in"], True),
-               _cell(t["self_out"], True), _cell(t["in_ext"], True), _cell(t["out_ext"], True)])
+    tr = {**t, "name": "人民币合计", "account": f"{t['accounts']} 个账户", "count": t["count"]}
+    ws.append([_cell(tr.get(k, ""), k in _MONEY_KEYS) if k not in ("bank", "card", "currency", "first", "last",
+                                                                   "in_count", "out_count", "opening", "max_balance",
+                                                                   "max_balance_at", "min_balance", "rt_detail")
+               else "" for k, _ in STAT_COLS])
     ws.append([])
     ws.append(["说明：金额为流水原样（两位小数，未取整）；期初余额 = 第一笔交易后余额 − 该笔金额；"
-               "互转指对方账号是本次所列另一个账户；外币账户单列，不计入人民币合计。"])
+               "收入、支出、交易量不含理财 / 基金 / 证券 / 定期的买入和赎回（同一笔钱反复进出，单列在「理财证券定期」两列），"
+               "原始流入流出是全部交易的合计；互转指对方账号是本次所列另一个账户；外币账户单列，不计入人民币合计。"])
     _style(ws, header_row=1, money_cols={i + 1 for i, (k, _) in enumerate(STAT_COLS) if k in _MONEY_KEYS},
            text_cols={3, 4})
+    if r.get("between"):
+        wb2 = wb.create_sheet("账户之间往来")
+        wb2.append(["付款人", "付款账户", "收款人", "收款账户", "笔数", "金额", "首次", "末次"])
+        for x in r["between"]:
+            wb2.append([x["from"], x["from_account"], x["to"], x["to_account"], x["count"], _num(Decimal(x["amount"])),
+                        x["first"], x["last"]])
+        _style(wb2, money_cols={6}, text_cols={2, 4})
     _files_sheet(wb, r["files"])
     return _save(wb)
 
@@ -455,62 +528,178 @@ def tidy_plan(headers: list[str], data: list[list[str]]) -> dict:
     return {"keep": keep, "drop": [c for c in cols if c["drop"]]}
 
 
-def tidy(files: list[tuple[str, bytes]], drop_mode: str = "delete", sort_time: bool = False) -> tuple[bytes, dict]:
-    from openpyxl import Workbook
-    wb = Workbook()
-    wb.remove(wb.active)
+def _write_tidy(ws, headers, data, drop_mode: str, sort_time: bool) -> dict:
+    plan = tidy_plan(headers, data)
+    order = plan["keep"] + (plan["drop"] if drop_mode == "hide" else [])
+    ws.append([c["header"] for c in order])
+    tcol = next((k for k, c in enumerate(order) if c["group"] == "时间"), None)
+    rows = data
+    if sort_time and tcol is not None:
+        j = order[tcol]["index"]
+        rows = sorted(data, key=lambda r: nice_time(r[j] if j < len(r) else ""))
+    money = {k + 1 for k, c in enumerate(order) if c["group"] in ("金额", "余额")}
+    for r in rows:
+        line = []
+        for k, c in enumerate(order):
+            v = str(r[c["index"]]) if c["index"] < len(r) else ""
+            if c["group"] == "时间":
+                v = nice_time(v)
+            elif k + 1 in money and as_decimal(v) is not None:
+                v = _num(as_decimal(v))
+            line.append(v)
+        ws.append(line)
+    _style(ws, header_row=1, money_cols=money,
+           text_cols={k + 1 for k, c in enumerate(order) if c["group"] in ("账号", "对方账号", "凭证流水", "柜员终端", "对方其他")
+                      or "证件" in c["header"]},
+           wrap_cols={k + 1 for k, c in enumerate(order) if c["group"] == "摘要附言"},
+           hidden_cols={k + 1 for k, c in enumerate(order) if c["drop"]},
+           key_cols=sum(1 for c in plan["keep"] if c["group"] != "其他" and
+                        GROUP_NAMES.index(c["group"]) <= GROUP_NAMES.index("摘要附言")))
+    return plan
+
+
+PIVOT_HEAD = ["对方户名", "对方账号", "对方开户行", "转入次数", "转入金额", "转出次数", "转出金额",
+              "进出相抵（转入−转出）", "往来次数", "首次", "末次", "说明"]
+
+
+def counterparty_pivot(res: "SP.ParseResult") -> list[list]:
+    """按对手汇总：转入几次、多少，转出几次、多少，进出相抵剩多少。没有对方户名的按摘要分开列（理财、结息、取现……）。"""
+    mp = res.meta.get("mapping") or {}
+    bank_col = next((h for h, f in mp.items() if f == "cp_bank"), None)
+    g: dict[tuple, dict] = {}
+    for r in res.records:
+        name = (r.get("counterpart") or "").strip()
+        acct = (r.get("counterpart_account") or "").strip()
+        key = (name, SP._norm_acct(acct)) if (name or acct) else ("", "", (r.get("remark") or r.get("tx_type") or "").strip())
+        x = g.setdefault(key, {"name": name or f"（无对方户名）{key[2] if len(key) > 2 else ''}", "acct": acct,
+                               "bank": "", "in": Decimal(0), "out": Decimal(0), "nin": 0, "nout": 0,
+                               "first": _dt(r), "last": _dt(r), "kinds": set()})
+        if bank_col and not x["bank"]:
+            x["bank"] = str((r.get("raw") or {}).get(bank_col) or "").strip()
+        amt = r["amount"]
+        if amt > 0:
+            x["in"] += amt
+            x["nin"] += 1
+        else:
+            x["out"] += -amt
+            x["nout"] += 1
+        x["first"], x["last"] = min(x["first"], _dt(r)), max(x["last"], _dt(r))
+        k = FK.round_trip(" ".join(filter(None, [r.get("remark"), r.get("channel"), r.get("tx_type"), name])),
+                          acct, int(amt * 100))
+        if k:
+            x["kinds"].add(FK.NAMES[k])
+    rows = sorted(g.values(), key=lambda x: -(x["in"] + x["out"]))
+    out = [[x["name"], x["acct"], x["bank"], x["nin"], _num(x["in"]), x["nout"], _num(x["out"]), _num(x["in"] - x["out"]),
+            x["nin"] + x["nout"], x["first"], x["last"],
+            ("、".join(sorted(x["kinds"])) + "往返（同一笔钱反复进出）") if x["kinds"] else ""] for x in rows]
+    tin, tout = sum((x["in"] for x in rows), Decimal(0)), sum((x["out"] for x in rows), Decimal(0))
+    out.append([f"合计（{len(rows)} 个对手）", "", "", sum(x["nin"] for x in rows), _num(tin),
+                sum(x["nout"] for x in rows), _num(tout), _num(tin - tout), len(res.records), "", "", ""])
+    return out
+
+
+def _free_title(wb, want: str) -> str:
+    t, k = want[:31], 1
+    while t in wb.sheetnames:
+        k += 1
+        t = f"{want[:28]}{k}"
+    return t
+
+
+def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = False) -> tuple[Optional[bytes], list[dict]]:
+    """一份流水 → 原文件（原工作表原样保留）+「整理后流水」+「对手透视」。
+    xlsx 在原文件上加工作表；xls / csv / 网页表格转成 xlsx，原内容放「原始流水」。"""
+    from openpyxl import Workbook, load_workbook
+    tables = _tables(b, fname)
+    if not tables:
+        return None, [{"file": fname, "ok": False, "error": "没有认出流水表头"}]
+    wb = None
+    if b[:4] == b"PK\x03\x04":
+        try:
+            wb = load_workbook(io.BytesIO(b))
+        except Exception:  # noqa: BLE001 —— 打不开就按转换处理
+            wb = None
+    converted = wb is None
+    if converted:
+        wb = Workbook()
+        wb.remove(wb.active)
+        sheets, _ = SP.read_sheets(b, fname)
+        for sname, df in sheets:
+            ws = wb.create_sheet(_free_title(wb, "原始流水" if len(sheets) == 1 else f"原始-{sname}"))
+            for row in df.itertuples(index=False):
+                ws.append(list(row))
     report = []
-    used = set()
+    first_new = None
+    for sname, above, headers, data in tables:
+        suffix = "" if len(tables) == 1 else f"-{sname}"
+        ws = wb.create_sheet(_free_title(wb, f"整理后流水{suffix}"))
+        first_new = first_new or ws.title
+        plan = _write_tidy(ws, headers, data, drop_mode, sort_time)
+        piv_title, piv_n = None, 0
+        try:
+            res = SP.parse_statement(b, fname, {"sheet": sname})
+            if res.records:
+                pv = wb.create_sheet(_free_title(wb, f"对手透视{suffix}"))
+                pv.append(PIVOT_HEAD)
+                rows = counterparty_pivot(res)
+                for r in rows:
+                    pv.append(r)
+                _style(pv, money_cols={5, 7, 8}, text_cols={2}, wrap_cols={12}, max_width=40)
+                from openpyxl.styles import Alignment, Font
+                for row in pv.iter_rows(min_row=2):
+                    for j in (3, 5, 8):          # 次数列居中，别贴着旁边的金额 / 日期
+                        row[j].alignment = Alignment(horizontal="center", vertical="top")
+                for c in pv[pv.max_row]:
+                    c.font = Font(bold=True)
+                piv_title, piv_n = pv.title, len(rows) - 1
+        except Exception:  # noqa: BLE001 —— 透视做不出来不影响整理
+            pass
+        report.append({"file": fname, "ok": True, "sheet": ws.title, "rows": len(data), "pivot": piv_title,
+                       "pivot_rows": piv_n, "converted": converted, "original_sheets": [n for n in wb.sheetnames
+                                                                                       if not n.startswith(("整理后流水", "对手透视"))],
+                       "front": [c["header"] for c in plan["keep"] if c["group"] != "其他"],
+                       "back": [c["header"] for c in plan["keep"] if c["group"] == "其他"],
+                       "dropped": [{"header": c["header"], "why": c["drop"]} for c in plan["drop"]],
+                       "mode": drop_mode})
+    if first_new:
+        wb.active = wb.sheetnames.index(first_new)
+        for w in wb.worksheets:
+            w.sheet_view.tabSelected = w.title == first_new
+    return _save(wb), report
+
+
+def _out_name(fname: str) -> str:
+    base = re.sub(r"\.(xlsx|xlsm|xls|csv|txt|htm|html|et)$", "", fname, flags=re.I)
+    return f"{base}（含整理）.xlsx"
+
+
+def tidy(files: list[tuple[str, bytes]], drop_mode: str = "delete", sort_time: bool = False) -> tuple[bytes, dict]:
+    """每份文件一个结果：原文件 + 整理后流水 + 对手透视。一份直接给 xlsx，多份打成 zip。"""
+    import zipfile
+    outs, report = [], []
     for fname, b in files:
         try:
-            tables = _tables(b, fname)
+            body, rep = tidy_one(fname, b, drop_mode, sort_time)
         except Exception as e:  # noqa: BLE001
-            report.append({"file": fname, "ok": False, "error": str(e)[:200]})
-            continue
-        if not tables:
-            report.append({"file": fname, "ok": False, "error": "没有认出流水表头"})
-            continue
-        for sname, above, headers, data in tables:
-            plan = tidy_plan(headers, data)
-            order = plan["keep"] + (plan["drop"] if drop_mode == "hide" else [])
-            title = _sheet_title(fname, sname, len(tables), used)
-            ws = wb.create_sheet(title)
-            ws.append([c["header"] for c in order])
-            tcol = next((k for k, c in enumerate(order) if c["group"] == "时间"), None)
-            rows = data
-            if sort_time and tcol is not None:
-                j = order[tcol]["index"]
-                rows = sorted(data, key=lambda r: nice_time(r[j] if j < len(r) else ""))
-            money = {k + 1 for k, c in enumerate(order) if c["group"] in ("金额", "余额")}
-            for r in rows:
-                line = []
-                for k, c in enumerate(order):
-                    v = str(r[c["index"]]) if c["index"] < len(r) else ""
-                    if c["group"] == "时间":
-                        v = nice_time(v)
-                    elif k + 1 in money and as_decimal(v) is not None:
-                        v = _num(as_decimal(v))
-                    line.append(v)
-                ws.append(line)
-            hidden = {k + 1 for k, c in enumerate(order) if c["drop"]}
-            _style(ws, header_row=1, money_cols=money,
-                   text_cols={k + 1 for k, c in enumerate(order) if c["group"] in ("账号", "对方账号", "凭证流水", "柜员终端", "对方其他")
-                              or "证件" in c["header"]},
-                   wrap_cols={k + 1 for k, c in enumerate(order) if c["group"] == "摘要附言"},
-                   hidden_cols=hidden, key_cols=sum(1 for c in plan["keep"] if c["group"] not in ("其他",) and
-                                                    GROUP_NAMES.index(c["group"]) <= GROUP_NAMES.index("摘要附言")))
-            if above:
-                note = wb.create_sheet(_sheet_title(fname, f"{sname}表头", 2, used))
-                for line in above:
-                    note.append([line])
-            report.append({"file": fname, "ok": True, "sheet": title, "rows": len(data),
-                           "front": [c["header"] for c in plan["keep"] if c["group"] != "其他"],
-                           "back": [c["header"] for c in plan["keep"] if c["group"] == "其他"],
-                           "dropped": [{"header": c["header"], "why": c["drop"]} for c in plan["drop"]],
-                           "mode": drop_mode})
-    if not wb.sheetnames:
+            body, rep = None, [{"file": fname, "ok": False, "error": str(e)[:200]}]
+        report += rep
+        if body:
+            outs.append((_out_name(fname.split("/")[-1]), body))
+    if not outs:
         raise ValueError("所有文件都没有认出流水表：" + "；".join(f"{r['file']}：{r['error']}" for r in report))
-    return _save(wb), {"files": report}
+    if len(outs) == 1:
+        return outs[0][1], {"files": report, "zip": False, "out_name": outs[0][0]}
+    buf = io.BytesIO()
+    seen = set()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for n, body in outs:
+            k, nn = 1, n
+            while nn in seen:
+                k += 1
+                nn = n.replace("（含整理）", f"（含整理）{k}")
+            seen.add(nn)
+            z.writestr(nn, body)
+    return buf.getvalue(), {"files": report, "zip": True}
 
 
 def _sheet_title(fname: str, sname: str, n: int, used: set) -> str:

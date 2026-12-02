@@ -57,9 +57,23 @@ def main(ci: Path) -> None:
         HEADER + '"""人名 / 单位名判断(摘自 Case Intel fund_review.rules)。"""\n'
         "from __future__ import annotations\n\nimport re\n\n" + part.rstrip() + "\n", "utf-8")
 
+    # 理财 / 证券 / 定期 往返判断:关键词摘自资金审查(money_follow,那里还依赖数据库,只取词表)
+    mf = (svc / "flow_analysis" / "money_follow.py").read_text("utf-8")
+    part = _extract(mf, r"^_KW_FEE = ", r"^def _norm_name")
+    (DST / "fundwords.py").write_text(
+        HEADER + '"""资金性质关键词(摘自 Case Intel flow_analysis.money_follow,不含数据库部分)。"""\n'
+        "from __future__ import annotations\n\nimport re\nfrom typing import Optional\n\n"
+        "from . import acct_norm as _acct_norm\n\n" + part.rstrip() + "\n", "utf-8")
+    fk = (svc / "fund_kinds.py").read_text("utf-8")
+    fk = fk.replace("from backend.services.flow_analysis.money_follow import", "from .fundwords import")
+    assert "backend." not in fk, "fund_kinds 里还有未替换的 backend 依赖"
+    (DST / "fund_kinds.py").write_text(HEADER + fk, "utf-8")
+
     qt = (svc / "quick_tools.py").read_text("utf-8")
     qt = qt.replace("from backend.services import statement_parser as SP",
                     "from . import statement_parser as SP")
+    qt = qt.replace("from backend.services import fund_kinds as FK",
+                    "from . import fund_kinds as FK")
     # 拆出 stats_from_parsed:本工具自己读文件、跨文件去重后再统计
     a = ("def account_stats(files: list[tuple[str, bytes]]) -> dict:\n"
          "    parsed = parse_all(files)\n")

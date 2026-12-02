@@ -76,7 +76,7 @@ class JobOptions:
         # 文件名精简:「【单位】信息_姓名_证号」,去掉文号/批次号等噪音
         # (界面/命令行/配置默认开启;库接口默认关闭以保持旧行为)
         self.short_names = short_names
-        # 银行流水目录里的《账户汇总_姓名.xlsx》、流水整理版(仅 unit_mode=category)
+        # 银行流水目录里的《账户汇总_姓名.xlsx》、流水整理(仅 unit_mode=category)
         # (界面/命令行/配置默认开启;库接口默认关闭以保持旧行为)
         self.account_summary = account_summary
         self.tidy_flows = tidy_flows
@@ -144,8 +144,8 @@ def _unit_from_path(parts, root_name):
 
 
 def _skip_dir(path, name, out_abs):
-    """遍历输入文件夹时跳过:输出目录 / 归档库、原文件备份、临时目录、流水整理版。"""
-    if name.startswith(('.', BACKUP_PREFIX)) or name == '流水整理版':
+    """遍历输入文件夹时跳过:输出目录 / 归档库、原文件备份、临时目录、流水整理版 / 流水原件。"""
+    if name.startswith(('.', BACKUP_PREFIX)) or name in ('流水整理版', '流水原件'):
         return True
     ap = os.path.normcase(os.path.abspath(path))
     if out_abs and (ap == out_abs or ap.startswith(out_abs + os.sep)):
@@ -810,13 +810,13 @@ def _roster_with_library(roster, lib):
 
 def _flow_reports(folders, opts, tee, progress, ck, summary):
     """对本次有新银行反馈的人员 / 企业,按其银行流水目录(历次累计)重做账户汇总表,
-    并给认出的流水生成整理版。失败只记日志,不影响分类结果。"""
+    并给认出的流水做整理(整理后流水 + 对手透视)。失败只记日志,不影响分类结果。"""
     from . import accounts
     if not accounts._available():
-        tee('[提示] 缺少流水识别组件(pandas),未生成账户汇总表 / 流水整理版。')
+        tee('[提示] 缺少流水识别组件(pandas),未生成账户汇总表 / 流水整理。')
         return
     what = '、'.join(x for x, on in (('账户汇总表', opts.account_summary),
-                                      ('流水整理版', opts.tidy_flows)) if on)
+                                      ('流水整理', opts.tidy_flows)) if on)
     tee(f'\n正在为 {len(folders)} 个人员/企业生成{what}(读取各自银行流水目录里的全部流水)...')
     made, tidied = [], 0
     for i, folder in enumerate(folders, 1):
@@ -841,7 +841,8 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
     if opts.account_summary:
         tee(f'已生成账户汇总表 {len(made)} 份(在各人「{CAT_FLOW}」目录下,文件名以「账户汇总_」开头)。')
     if opts.tidy_flows and tidied:
-        tee(f'已生成流水整理版 {tidied} 份(在各人「{CAT_FLOW}/流水整理版」里,原文件未改动)。')
+        tee(f'已整理流水 {tidied} 份:流水文件里加了「整理后流水」「对手透视」两页,'
+            f'改动前的原件在各人「{CAT_FLOW}/流水原件」里。')
 
 
 def _target_name(fname, unit, folder, opts):

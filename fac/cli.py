@@ -13,6 +13,7 @@
 
 import argparse
 import os
+import re
 import sys
 import threading
 
@@ -38,6 +39,12 @@ def build_parser():
     p.add_argument('--undo', metavar='台账', dest='undo_journal',
                    help='撤销一次文件整理:传入结果目录里的「整理台账_*.jsonl」,'
                         '把文件全部还原回原位置')
+    p.add_argument('--between', nargs=2, metavar=('甲方', '乙方'),
+                   help='人员往来:统计归档库(-o)里甲方、乙方之间互相转了多少。每方写一个或几个人,'
+                        '逗号分隔(文件夹名、姓名或证号;归档库里没有的写户名或账号),如 '
+                        '--between "张三,王芳" 李四;可配合 --date-from / --date-to')
+    p.add_argument('--date-from', default='', metavar='YYYY-MM-DD', help='人员往来:起始日期')
+    p.add_argument('--date-to', default='', metavar='YYYY-MM-DD', help='人员往来:截止日期')
     p.add_argument('--accounts-only', metavar='目录',
                    help='对已经分好类的文件夹补做账户汇总表 / 流水整理版,不解压不归档:'
                         '可传归档库、某人的文件夹,或任意放着流水的文件夹'
@@ -67,7 +74,7 @@ def build_parser():
     p.add_argument('--no-lib-roster', action='store_true',
                    help='归档库里已有的人员/企业不自动算进名单(默认算:只写了姓名的新文件也能并进原文件夹)')
     p.add_argument('--no-tidy-flows', action='store_true',
-                   help='不生成流水整理版(默认每份流水另存整理版到「银行流水/流水整理版」)')
+                   help='不做流水整理(默认在流水文件里加「整理后流水」「对手透视」两页,原件留底在「银行流水/流水原件」)')
     p.add_argument('--empty-kb', type=int, default=10, metavar='KB',
                    help='疑似空值的大小阈值(KB),默认 10')
     p.add_argument('--unit-mode', choices=['category', 'subfolder', 'prefix', 'none'],
@@ -239,6 +246,23 @@ def main(argv=None):
             print(f'  [{run_at.replace("T", " ")}] {fname}')
             print(f'      整理前: {src}')
             print(f'      整理后: {dst}')
+        sys.exit(0)
+
+    if args.between:
+        from . import person_flows as PF
+        if not args.out or not os.path.isdir(args.out):
+            print('错误:--between 需要用 -o 指定归档库。', file=sys.stderr)
+            sys.exit(2)
+        sides = [PF.resolve_side(args.out, re.split(r'[,，;；、]+', x)) for x in args.between]
+        try:
+            res = PF.run(args.out, sides[0][0], sides[1][0], sides[0][1], sides[1][1],
+                         args.date_from, args.date_to, log=print)
+        except ValueError as e:
+            print(f'错误:{e}', file=sys.stderr)
+            sys.exit(2)
+        out = PF.to_xlsx(res, PF.out_path(args.out, res))
+        print(res['summary']['text'])
+        print(f'已生成:{out}')
         sys.exit(0)
 
     if args.accounts_only:

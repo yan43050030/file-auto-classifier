@@ -365,7 +365,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.btn_sync.clicked.connect(self._sync_library)
         ar.addWidget(self.btn_sync)
         self.btn_accounts = QToolButton()
-        self.btn_accounts.setText('📊 生成账户汇总')
+        self.btn_accounts.setText('📊 账户汇总')
         self.btn_accounts.setPopupMode(QToolButton.MenuButtonPopup)
         self.btn_accounts.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.btn_accounts.clicked.connect(lambda: self._accounts_only())
@@ -375,6 +375,9 @@ class MainWindow(OrganizeMixin, QMainWindow):
         m.addAction('其他放流水的文件夹…', lambda: self._accounts_pick(person=False))
         self.btn_accounts.setMenu(m)
         ar.addWidget(self.btn_accounts)
+        self.btn_between = QPushButton('👥 人员往来…')
+        self.btn_between.clicked.connect(self._person_flows)
+        ar.addWidget(self.btn_between)
         ar.addStretch()
         pl.addLayout(ar)
         self._stack_out.addWidget(pw)
@@ -461,7 +464,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         cb.setChecked(True)
         self._flow_ck['account_summary'] = cb
         gl.addWidget(cb)
-        cb = QCheckBox('流水整理版')
+        cb = QCheckBox('流水整理(整理页 + 对手透视)')
         cb.setChecked(True)
         self._flow_ck['tidy_flows'] = cb
         gl.addWidget(cb)
@@ -912,12 +915,12 @@ class MainWindow(OrganizeMixin, QMainWindow):
                 self._flow_ck['tidy_flows'].isChecked())
 
     def _accounts_only(self, d=None):
-        """对已经分好的文件夹补做账户汇总 / 流水整理版(不移动、不改名任何文件)。
+        """对已经分好的文件夹补做账户汇总 / 流水整理(不写归档记录)。
         不指定时就是上面显示的归档库;别的文件夹从按钮右边的小箭头选。"""
         from . import accounts
         summ, tidy = self._flow_opts()
         if not (summ or tidy):
-            QMessageBox.information(self, '提示', '「④ 怎么放」里的「账户汇总表」「流水整理版」都没勾选。')
+            QMessageBox.information(self, '提示', '「④ 怎么放」里的「账户汇总表」「流水整理」都没勾选。')
             return
         if d is None:
             d = self.txt_lib.text().strip()
@@ -932,7 +935,8 @@ class MainWindow(OrganizeMixin, QMainWindow):
                 self, '生成账户汇总',
                 f'归档库:{d}\n共 {len(items)} 个人员/企业有「银行流水」。\n'
                 f'将逐个读取他们的全部流水,生成账户汇总表'
-                + ('和流水整理版' if tidy else '') + '(不移动、不改名任何文件)。\n\n'
+                + ('并做流水整理(流水文件里加「整理后流水」「对手透视」,原件留底在「流水原件」)'
+                   if tidy else '(不改动任何流水文件)') + '。\n\n'
                 '文件多时需要一些时间,可随时取消。继续?',
                 QMessageBox.Yes | QMessageBox.No)
             if r != QMessageBox.Yes:
@@ -959,6 +963,126 @@ class MainWindow(OrganizeMixin, QMainWindow):
 
         threading.Thread(target=work, daemon=True).start()
 
+    # ---------- 人员往来 ----------
+
+    def _person_flows(self):
+        """甲方、乙方各选一个人或一家几口,按名下全部银行卡统计互相转了多少。"""
+        from . import person_flows as PF
+        lib = self.txt_lib.text().strip()
+        people = PF.people_in_library(lib) if lib and os.path.isdir(lib) else []
+        if not people:
+            QMessageBox.information(self, '提示', '上面的归档库里还没有带「银行流水」的人员。\n'
+                                                  '请先「更换…」选已有的归档库,或先归档一批银行反馈。')
+            return
+        dlg = self._dialog('人员往来:甲方、乙方之间互相转了多少', 900, 600)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(self._hint(
+            '两边各勾一个人,或勾一家几口(按名下全部银行卡统计)。归档库里没有的人,在下面填户名或账号。'
+            '两边流水都有的同一笔(金额相同、3 天内)只算一次。结果存成 Excel 放在归档库里。'))
+        cols = QHBoxLayout()
+        lists, extras = {}, {}
+        for key, title in (('A', '甲方(如张三一家)'), ('B', '乙方(如李四一家)')):
+            v = QVBoxLayout()
+            v.addWidget(QLabel(f'<b>{title}</b>'))
+            lw = QListWidget()
+            for f in people:
+                it = QListWidgetItem(f)
+                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Unchecked)
+                lw.addItem(it)
+            v.addWidget(lw, 1)
+            ed = QLineEdit()
+            ed.setPlaceholderText('归档库里没有的人:户名或账号,逗号分隔(可不填)')
+            v.addWidget(ed)
+            lists[key], extras[key] = lw, ed
+            cols.addLayout(v, 1)
+        lay.addLayout(cols, 1)
+        dr = QHBoxLayout()
+        dr.addWidget(QLabel('只看这段时间(可不填):'))
+        d_from, d_to = QLineEdit(), QLineEdit()
+        for e, ph in ((d_from, '起 如 2023-01-01'), (d_to, '止 如 2024-12-31')):
+            e.setPlaceholderText(ph); e.setFixedWidth(150); dr.addWidget(e)
+        dr.addStretch()
+        lay.addLayout(dr)
+        box = QDialogButtonBox()
+        ok = box.addButton('统计', QDialogButtonBox.AcceptRole)
+        ok.setToolTip('按两方名下全部银行卡统计往来,生成 Excel(汇总 / 按账户 / 逐笔明细 / 按月 / 依据流水)。')
+        cancel = box.addButton('取消', QDialogButtonBox.RejectRole)
+        cancel.setToolTip('不统计,关闭这个窗口。')
+        box.accepted.connect(dlg.accept)
+        box.rejected.connect(dlg.reject)
+        lay.addWidget(box)
+        self._pf_dialog = (dlg, lists, extras, d_from, d_to)   # 测试用
+        while True:
+            if dlg.exec() != QDialog.Accepted:
+                return
+            sel = {k: [lw.item(i).text() for i in range(lw.count())
+                       if lw.item(i).checkState() == Qt.Checked] for k, lw in lists.items()}
+            ext = {k: [e.text()] if e.text().strip() else [] for k, e in extras.items()}
+            if set(sel['A']) & set(sel['B']):
+                QMessageBox.warning(dlg, '提示', '同一个人不能同时在两方。')
+                continue
+            if not (sel['A'] or ext['A']) or not (sel['B'] or ext['B']):
+                QMessageBox.warning(dlg, '提示', '两方都要至少勾一个人(或填户名 / 账号)。')
+                continue
+            dates = []
+            for e in (d_from, d_to):
+                t = e.text().strip()
+                if t and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', t):
+                    QMessageBox.warning(dlg, '提示', f'日期「{t}」请写成 2024-01-31 这样。')
+                    break
+                dates.append(t)
+            else:
+                break
+        dlg.deleteLater()
+        self._run_person_flows(lib, sel, ext, dates[0], dates[1])
+
+    def _run_person_flows(self, lib, sel, ext, date_from='', date_to=''):
+        from . import person_flows as PF
+        self._begin_job()
+
+        def work():
+            res, err, out = None, '', ''
+            try:
+                self._log('人员往来:读取两方流水…')
+                res = PF.run(lib, sel['A'], sel['B'], ext['A'], ext['B'], date_from, date_to,
+                             log=self._log, cancel=self._cancel)
+                out = PF.to_xlsx(res, PF.out_path(lib, res))
+                self._log(res['summary']['text'])
+                self._log(f'已生成:{out}')
+            except InterruptedError:
+                err = '已取消。'
+            except Exception as e:
+                err = str(e)
+                self._log(f'人员往来统计失败: {e}')
+            self._ui_call(lambda: self._on_person_flows_done(res, out, err))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_person_flows_done(self, res, out, err):
+        self.btn_run.setEnabled(True)
+        self._on_mode_changed()
+        self.btn_cancel.setEnabled(False)
+        self.progress.setVisible(False)
+        self.lbl_prog.setVisible(False)
+        if err:
+            self.lbl_result.setText(f'人员往来:{err}')
+            QMessageBox.warning(self, '人员往来', err)
+            return
+        s = res['summary']
+        self.lbl_result.setText(self._stamp() + ' '.join([
+            self._chip(s['a2b'], f'元 甲→乙({s["a2b_count"]} 笔)'),
+            self._chip(s['b2a'], f'元 乙→甲({s["b2a_count"]} 笔)')]))
+        box = QMessageBox(self)
+        box.setWindowTitle('人员往来')
+        box.setText(s['text'] + f'\n\n共 {len(res["transfers"])} 笔,其中 {res["paired"]} 笔两边流水都有、'
+                    f'已配成一笔。\n明细(按账户、逐笔、按月、依据流水、来源去向)见:\n{out}')
+        b_open = box.addButton('打开 Excel', QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Ok)
+        box.exec()
+        if box.clickedButton() is b_open:
+            self._open_path(out)
+
     def _accounts_pick(self, person=True):
         """「只做某个人…」(从归档库里选)/「其他放流水的文件夹…」。"""
         lib = self.txt_lib.text().strip()
@@ -981,7 +1105,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
             return
         msg = f'账户汇总表 {len(res["summaries"])} 份'
         if res['tidied']:
-            msg += f',流水整理版新生成 {res["tidied"]} 份'
+            msg += f',新整理流水 {res["tidied"]} 份(原件在「流水原件」)'
         msg += '。'
         if res['no_flow']:
             msg += f'\n{len(res["no_flow"])} 个没有认出流水(可能是 PDF / 扫描件 / 回函)。'

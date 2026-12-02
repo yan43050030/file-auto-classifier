@@ -702,3 +702,39 @@ def test_sync_button_on_library(win, app, tmp_path, monkeypatch):
     win._sync_library()
     _wait(app, lambda: shown)
     assert shown and '改名过的 1 个' in shown[-1]
+
+
+def test_person_flows_dialog_runs(win, app, tmp_path, monkeypatch):
+    """「👥 人员往来」:勾甲方、乙方,统计结果存成 Excel 放在归档库里。"""
+    pytest.importorskip('pandas')
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from test_person_flows import _lib
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtWidgets import QMessageBox, QDialog
+    lib = _lib(tmp_path)
+    win.txt_lib.setText(str(lib))
+    done = {}
+    monkeypatch.setattr(win, '_on_person_flows_done', lambda res, out, err: done.update(res=res, out=out, err=err))
+
+    def pick():
+        dlg, lists, extras, d_from, d_to = win._pf_dialog
+        for key, names in (('A', ('张三_110101199003078515', '王芳')), ('B', ('李四',))):
+            lw = lists[key]
+            for i in range(lw.count()):
+                if lw.item(i).text() in names:
+                    lw.item(i).setCheckState(Qt.Checked)
+        dlg.accept()
+    QTimer.singleShot(200, pick)
+    win._person_flows()
+    _wait(app, lambda: done)
+    assert not done['err'] and done['res']['summary']['b2a'] == '700000.00'
+    assert os.path.isfile(done['out']) and os.path.dirname(done['out']) == str(lib)
+
+
+def test_person_flows_without_library_explains(win, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    shown = []
+    monkeypatch.setattr(QMessageBox, 'information', lambda *a, **k: shown.append(a[-1]))
+    win.txt_lib.setText('')
+    win._person_flows()
+    assert shown and '银行流水' in shown[-1]

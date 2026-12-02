@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""银行流水目录里的「账户汇总」表和「流水整理版」。
+"""银行流水目录里的「账户汇总」表和「流水整理」。
 
 分类完成后,对本次有新银行反馈的人员 / 企业:
 - 读 <人员>/银行流水/ 下全部文件(历次导入累计;不含疑似空值、不含本工具生成的文件),
@@ -7,8 +7,11 @@
 - 生成《账户汇总_<人员>.xlsx》:每个账户一行(银行、卡号、起止、笔数、收支、交易量、
   当前余额……),最后是账户数和合计余额;
   只在开户信息 / 人民银行账户信息里出现、没调到流水的账户也列上,余额取开户信息里的;
-- 可选:每个流水文件生成一份整理版(列按 时间/金额/余额/对方… 排好、去掉空列),
-  放在 银行流水/流水整理版/ 里,原文件不动。
+- 可选:流水整理 —— 每份流水文件里加两个工作表(原工作表原样保留):
+  「整理后流水」(列按 时间/金额/余额/对方… 排好、去掉空列)和「对手透视」
+  (按对方户名 + 账号汇总转入转出次数金额、进出相抵;理财等往返标注);
+  xls / csv / 网页表格转成 xlsx(原内容放「原始流水」)。改动之前的原件按原路径
+  移到 银行流水/流水原件/ 里留底(改名移动,不额外占空间)。
 
 生成的文件不写进归档记录,也不会被当成反馈材料再次导入。
 """
@@ -22,16 +25,19 @@ from decimal import Decimal, InvalidOperation
 from .util import long_path
 
 SUMMARY_PREFIX = '账户汇总_'
-TIDY_DIR = '流水整理版'
+TIDY_DIR = '流水整理版'          # V5.1 的整理版文件夹(旧结果,照样不读)
 TIDY_SUFFIX = '_整理'
+ORIG_DIR = '流水原件'            # 流水整理前的原件留底
+GEN_SHEETS = ('整理后流水', '对手透视')
+_SKIP_DIRS = (TIDY_DIR, ORIG_DIR)
 FLOW_EXTS = ('.xlsx', '.xlsm', '.xls', '.csv', '.txt', '.htm', '.html', '.et')
 _MAX_BYTES = 200 * 1024 * 1024
 
 
 def is_generated(rel_path):
-    """归档库里本工具生成的文件(账户汇总表、流水整理版)。"""
+    """归档库里本工具生成 / 留底的文件(账户汇总表、流水整理版、流水原件)。"""
     parts = re.split(r'[\\/]+', os.path.normpath(rel_path))
-    return TIDY_DIR in parts[:-1] or parts[-1].startswith(SUMMARY_PREFIX)
+    return any(d in parts[:-1] for d in _SKIP_DIRS) or parts[-1].startswith(SUMMARY_PREFIX)
 
 
 def _available():
@@ -46,7 +52,7 @@ def flow_files(flow_dir):
     """银行流水目录下要读的文件(递归;跳过生成文件和 Office 临时文件)。"""
     out = []
     for root, dirs, files in os.walk(long_path(flow_dir)):
-        dirs[:] = sorted(d for d in dirs if d != TIDY_DIR and not d.startswith('.'))
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith('.'))
         for f in sorted(files):
             if f.startswith(('~$', '.', SUMMARY_PREFIX)):
                 continue
@@ -63,6 +69,37 @@ def _read(path):
             return fp.read()
     except OSError:
         return None
+
+
+def _tidied_sheets(b):
+    """xlsx 里本工具加的工作表名(「整理后流水」「对手透视」);不是 xlsx 或没有返回 []。"""
+    if not b or b[:4] != b'PK\x03\x04':
+        return []
+    try:
+        import io
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(b), read_only=True)
+        try:
+            return [n for n in wb.sheetnames if n.startswith(GEN_SHEETS)]
+        finally:
+            wb.close()
+    except Exception:
+        return []
+
+
+def _strip_generated(b):
+    """读流水前去掉本工具加的工作表,免得「整理后流水」被当成同一份流水再算一遍。"""
+    gen = _tidied_sheets(b)
+    if not gen:
+        return b
+    import io
+    import openpyxl
+    wb = openpyxl.load_workbook(io.BytesIO(b))
+    for n in gen:
+        del wb[n]
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
 
 
 # ---------- 读流水 + 跨文件去重 ----------
@@ -177,6 +214,10 @@ def summarize(paths, log=None, who_name=''):
                               'error': f'与 {seen_digest[h]} 内容相同,未重复计算'})
             continue
         seen_digest[h] = name
+        try:
+            b = _strip_generated(b)
+        except Exception:
+            pass
         p = QT.parse_all([(name, b)])[0]
         if p.res:
             parsed.append(p)
@@ -253,7 +294,8 @@ def summarize(paths, log=None, who_name=''):
             'first': '', 'last': '', 'count': '', 'in_count': '', 'in': '', 'out_count': '', 'out': '',
             'volume': '', 'net': '', 'opening': '', 'closing': '', 'max_balance': '', 'max_balance_at': '',
             'min_balance': '', 'cash_in': '', 'cash_out': '', 'self_in': '', 'self_out': '',
-            'in_ext': '', 'out_ext': '',
+            'in_ext': '', 'out_ext': '', 'rt_in': '', 'rt_out': '', 'rt_detail': '',
+            'raw_in': '', 'raw_out': '',
             'balance': o.get('balance') or '', 'balance_date': o.get('last_tx_date') or '',
             'balance_from': '开户信息' if o.get('balance') else '',
             'open_balance': o.get('balance') or '', 'open_balance_date': o.get('last_tx_date') or '',
@@ -277,20 +319,24 @@ def summarize(paths, log=None, who_name=''):
     })
     accts.sort(key=lambda a: (not _cny(a['currency']), a['status'] != '有流水',
                               a['bank'], a['account'] or a['card']))
-    return {'accounts': accts, 'total': t, 'files': files, 'flow_paths': flow_paths}
+    return {'accounts': accts, 'total': t, 'files': files, 'flow_paths': flow_paths,
+            'between': r.get('between') or []}
 
 
 COLS = [('status', '情况'), ('name', '户名'), ('bank', '银行'), ('account', '账号'), ('card', '卡号'),
         ('currency', '币种'), ('first', '起始日期'), ('last', '截止日期'), ('count', '笔数'),
         ('in', '收入金额'), ('out', '支出金额'), ('volume', '交易量(收+支)'), ('net', '净额(收-支)'),
+        ('rt_out', '理财证券定期·转出'), ('rt_in', '理财证券定期·转回'),
         ('balance', '当前余额'), ('balance_date', '余额日期'), ('balance_from', '余额来源'),
         ('open_balance', '开户信息余额(对照)'), ('open_balance_date', '开户信息余额日期'),
         ('account_status', '账户状态'),
         ('opening', '期初余额'), ('max_balance', '最高余额'), ('max_balance_at', '最高余额时间'),
         ('min_balance', '最低余额'), ('cash_in', '存现金额'), ('cash_out', '取现金额'),
-        ('in_ext', '剔除互转后收入'), ('out_ext', '剔除互转后支出')]
+        ('in_ext', '剔除互转后收入'), ('out_ext', '剔除互转后支出'),
+        ('rt_detail', '理财等往返明细'), ('raw_in', '原始流入(含往返)'), ('raw_out', '原始流出(含往返)')]
 _MONEY = {'in', 'out', 'volume', 'net', 'balance', 'open_balance', 'opening', 'max_balance',
-          'min_balance', 'cash_in', 'cash_out', 'in_ext', 'out_ext'}
+          'min_balance', 'cash_in', 'cash_out', 'in_ext', 'out_ext', 'rt_in', 'rt_out',
+          'raw_in', 'raw_out'}
 
 
 def write_xlsx(r, path, who=''):
@@ -312,8 +358,10 @@ def write_xlsx(r, path, who=''):
     row[pos['bank'] - 1] = f'{t["accounts"]} 个账户'
     row[pos['account'] - 1] = f'有流水 {t["with_flow"]} 个,仅开户信息 {t["open_only"]} 个'
     row[pos['count'] - 1] = t['count']
-    for k in ('in', 'out', 'volume', 'net', 'cash_in', 'cash_out', 'in_ext', 'out_ext'):
-        row[pos[k] - 1] = QT._cell(t[k], True)
+    for k in ('in', 'out', 'volume', 'net', 'cash_in', 'cash_out', 'in_ext', 'out_ext',
+              'rt_in', 'rt_out', 'raw_in', 'raw_out'):
+        if t.get(k) not in (None, ''):
+            row[pos[k] - 1] = QT._cell(t[k], True)
     row[pos['balance'] - 1] = QT._cell(t['balance'], True)
     row[pos['balance_date'] - 1] = '合计余额'
     ws.append([])
@@ -328,7 +376,11 @@ def write_xlsx(r, path, who=''):
         '只在开户信息 / 人民银行账户信息里出现、没调到流水的账户,取开户信息里的账户余额。',
         '开户信息余额(对照):开户信息里写的余额,与流水对不上时请核实调取时间段。',
         '同一账户分几次调取、时间段重叠的,重叠部分只算一次;内容完全相同的文件只算一次。',
-        '剔除互转:对方账号是本表另一个账户的收支不算;外币账户单列,不计入人民币合计。',
+        '收入、支出、交易量不含理财 / 基金 / 证券 / 定期的买入和赎回:同一笔钱反复买进去、赎回来,'
+        '流水里每次都记一进一出,常买理财的卡会"流过"几亿元,实际还是那笔钱。这部分单列在「理财证券定期」两列'
+        '(往返明细写明各类各多少),结息等实际收益照算;「原始流入 / 流出」是全部交易的合计,供对照。',
+        '剔除互转:对方账号是本表另一个账户的收支不算(互转明细见「账户之间往来」页);'
+        '外币账户单列,不计入人民币合计。',
         '本表由「文件自动分类工具」按银行流水目录里的文件自动生成,每次导入新反馈后重新生成,请勿在此表上手改。',
     ]
     for n in notes:
@@ -352,6 +404,16 @@ def write_xlsx(r, path, who=''):
         ws.cell(rr, 1).font = gray
     ws.auto_filter.ref = f'A1:{ws.cell(1, ws.max_column).column_letter}{1 + len(r["accounts"])}'
 
+    if r.get('between'):
+        bw = wb.create_sheet('账户之间往来')
+        bw.append(['付款人', '付款账户', '收款人', '收款账户', '笔数', '金额', '首次', '末次'])
+        for x in r['between']:
+            bw.append([x['from'], x['from_account'], x['to'], x['to_account'], x['count'],
+                       QT._cell(x['amount'], True), x['first'], x['last']])
+        bw.append([])
+        bw.append(['表中所列账户之间谁转给谁:两边流水都有的同一笔(金额相同、3 天内)只算一次。'])
+        QT._style(bw, money_cols={6}, text_cols={2, 4})
+
     fs = wb.create_sheet('文件情况')
     fs.append(['文件', '类型', '结果', '说明'])
     for f in r['files']:
@@ -372,9 +434,9 @@ def write_xlsx(r, path, who=''):
 
 
 def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=print, fill_name=True):
-    """为一个人员 / 企业文件夹生成(覆盖)账户汇总表,并按需生成流水整理版。
+    """为一个人员 / 企业文件夹生成(覆盖)账户汇总表,并按需做流水整理。
     flow_sub='' 时直接读 person_dir 本身(普通文件夹);fill_name=False 时户名不拿文件夹名补。
-    返回 (汇总表路径或 None, 汇总 dict 或 None, 新生成的整理版个数)。"""
+    返回 (汇总表路径或 None, 汇总 dict 或 None, 新整理的流水份数)。"""
     flow_dir = os.path.join(person_dir, flow_sub) if flow_sub else person_dir
     from .library import parse_folder
     who_name = parse_folder(os.path.basename(os.path.normpath(person_dir)))[0]
@@ -382,6 +444,21 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
     out = os.path.join(flow_dir, f'{SUMMARY_PREFIX}{who}.xlsx')
     paths = flow_files(flow_dir)
     r = summarize(paths, log, who_name if fill_name else '') if paths else None
+    n = 0
+    if tidy and r:
+        renamed = {}
+        for fp in r['flow_paths']:
+            st, dst = tidy_file(fp, flow_dir, log=log)
+            if st == 'new':
+                n += 1
+                if dst != fp:
+                    renamed[os.path.basename(fp)] = os.path.basename(dst)
+                    _ledger_moved(person_dir, fp, dst)
+        if renamed:                     # xls / csv 转成了 xlsx:汇总表里写新文件名
+            for a in r['accounts']:
+                a['files'] = [renamed.get(f, f) for f in a['files']]
+            for f in r['files']:
+                f['file'] = renamed.get(f['file'], f['file'])
     if summary and r and r['accounts']:
         write_xlsx(r, out, who)
     else:
@@ -393,38 +470,78 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
         out = None
     if r is None:
         return None, None, 0
-    n = 0
-    if tidy:
-        for fp in r['flow_paths']:
-            if tidy_file(fp, flow_dir) == 'new':
-                n += 1
     return out, r, n
 
 
-def tidy_file(path, flow_dir):
-    """给一个流水文件生成整理版,放在 流水整理版/ 里(同名已存在且比原文件新就跳过)。
-    返回 'new' / 'kept'(已是最新);认不出流水表返回 None。"""
-    from .flowcore import quick_tools as QT
-    rel = os.path.relpath(os.path.dirname(path), flow_dir)
-    dst_dir = os.path.join(flow_dir, TIDY_DIR, '' if rel == '.' else rel)
-    stem = os.path.splitext(os.path.basename(path))[0]
-    dst = os.path.join(dst_dir, f'{stem}{TIDY_SUFFIX}.xlsx')
+def _ledger_moved(person_dir, old, new):
+    """归档库里的流水从 xls / csv 转成了 xlsx:归档记录里记一笔"挪到新位置"。"""
+    from .library import LEDGER_NAME, Library
+    root = os.path.dirname(os.path.normpath(person_dir))
+    if not os.path.isfile(os.path.join(root, LEDGER_NAME)):
+        return
     try:
-        if os.path.getmtime(long_path(dst)) >= os.path.getmtime(long_path(path)):
-            return 'kept'
-    except OSError:
+        lib = Library(root)
+        rel_old = os.path.normcase(os.path.normpath(os.path.relpath(old, root)))
+        rel_new = os.path.normpath(os.path.relpath(new, root))
+        for rid, st in lib.current_files().items():
+            if not st['gone'] and os.path.normcase(os.path.normpath(st['path'])) == rel_old:
+                lib._append({'type': 'move', 'id': rid, 'path': rel_new,
+                             'folder': rel_new.split(os.sep)[0]})
+                break
+    except Exception:
         pass
+
+
+def tidy_file(path, flow_dir, log=None):
+    """流水整理,结果写回这份流水文件:原工作表原样保留,加「整理后流水」「对手透视」;
+    xls / csv / 网页表格转成同名 .xlsx(原内容放「原始流水」)。
+    动手之前,原件按原路径移到 流水原件/ 留底(改名移动,不额外占空间)。
+    返回 (状态, 结果路径):'new' 新整理 / 'kept' 早就整理过 / None 认不出流水表或失败。"""
+    from .flowcore import quick_tools as QT
+    from .util import unique_path
     b = _read(path)
     if b is None:
-        return None
+        return None, path
+    if _tidied_sheets(b):
+        return 'kept', path
+    name = os.path.basename(path)
     try:
-        data, _info = QT.tidy([(os.path.basename(path), b)])
-    except Exception:
-        return None
-    os.makedirs(long_path(dst_dir), exist_ok=True)
-    with open(long_path(dst), 'wb') as fp:
-        fp.write(data)
-    return 'new'
+        body, _rep = QT.tidy_one(name, b)
+    except Exception as e:
+        if log:
+            log(f'  [提示] {name} 整理失败: {e}')
+        return None, path
+    if not body:
+        return None, path
+    d = os.path.dirname(path)
+    stem, ext = os.path.splitext(name)
+    dst = path if ext.lower() == '.xlsx' else os.path.join(d, stem + '.xlsx')
+    if dst != path and os.path.exists(long_path(dst)):
+        dst = unique_path(d, stem + '.xlsx')
+    rel = os.path.relpath(path, flow_dir)
+    orig = os.path.join(flow_dir, ORIG_DIR, rel)
+    tmp = dst + '.整理中.tmp'
+    try:
+        with open(long_path(tmp), 'wb') as fp:
+            fp.write(body)
+        os.makedirs(long_path(os.path.dirname(orig)), exist_ok=True)
+        if os.path.exists(long_path(orig)):
+            orig = unique_path(os.path.dirname(orig), os.path.basename(orig))
+        os.replace(long_path(path), long_path(orig))          # 原件留底
+        try:
+            os.replace(long_path(tmp), long_path(dst))
+        except OSError:
+            os.replace(long_path(orig), long_path(path))      # 写不进去:原件放回原处
+            raise
+    except OSError as e:
+        try:
+            os.remove(long_path(tmp))
+        except OSError:
+            pass
+        if log:
+            log(f'  [提示] {name} 整理结果没写进去(文件是否正在 Excel 里打开?): {e}')
+        return None, path
+    return 'new', dst
 
 
 # ---------- 对已经分好的文件夹单独生成 ----------
@@ -455,7 +572,7 @@ def plan_folder(path):
 
 
 def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cancel=None):
-    """对已经分类好的文件夹补做账户汇总 / 流水整理版(不移动、不改名任何文件,不写归档记录)。
+    """对已经分类好的文件夹补做账户汇总 / 流水整理(不写归档记录;整理时原件留底在「流水原件」)。
     返回 {'kind', 'people', 'summaries': [...], 'tidied', 'no_flow': [...], 'failed': [...],
           'cancelled'}。"""
     kind, items = plan_folder(path)
@@ -465,7 +582,7 @@ def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cance
         log('缺少流水识别组件(pandas),无法生成账户汇总表 / 流水整理版。')
         res['failed'].append(path)
         return res
-    what = '、'.join(x for x, on in (('账户汇总表', summary), ('流水整理版', tidy)) if on)
+    what = '、'.join(x for x, on in (('账户汇总表', summary), ('流水整理', tidy)) if on)
     desc = {'library': f'归档库,共 {len(items)} 个人员/企业有「银行流水」',
             'person': '单个人员/企业', 'plain': '普通文件夹(里面的流水当作同一个对象汇总)'}[kind]
     log(f'生成{what}:{path}\n  识别为{desc}')
@@ -495,13 +612,13 @@ def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cance
             bad = sum(1 for f in r['files'] if not f['ok'])
             log(f'  {who}: {t["accounts"]} 个账户(有流水 {t["with_flow"]} 个),'
                 f'合计余额 {float(t["balance"]):,.2f} 元'
-                + (f';整理版新生成 {n} 份' if tidy else '')
+                + (f';新整理流水 {n} 份' if tidy else '')
                 + (f';{bad} 个文件不是流水表格,未计入' if bad else ''))
         elif tidy:
-            log(f'  {who}: 整理版新生成 {n} 份')
+            log(f'  {who}: 新整理流水 {n} 份')
     if progress:
         progress('accounts', len(items), len(items))
-    log(f'完成:账户汇总表 {len(res["summaries"])} 份' + (f',流水整理版新生成 {res["tidied"]} 份' if tidy else '')
+    log(f'完成:账户汇总表 {len(res["summaries"])} 份' + (f',新整理流水 {res["tidied"]} 份' if tidy else '')
         + (f';{len(res["no_flow"])} 个没认出流水' if res['no_flow'] else '')
         + (f';{len(res["failed"])} 个失败' if res['failed'] else '') + '。')
     return res

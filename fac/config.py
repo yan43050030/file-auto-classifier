@@ -20,7 +20,7 @@ DEFAULTS = {
     'out_fixed': False,          # 输出目录固定为归档库
     'short_names': True,         # 精简文件名(【单位】信息_姓名_证号)
     'account_summary': True,     # 银行流水目录生成《账户汇总_姓名.xlsx》
-    'tidy_flows': True,          # 每份流水另存整理版(银行流水/流水整理版)
+    'tidy_flows': True,          # 流水文件里加整理后流水 / 对手透视(原件留底在 流水原件)
     'lib_roster': True,          # 归档库里已有的人自动算进名单
     'org_out_dir': '',           # 文件整理的结果目录(和归档库分开记)
     'org_out_fixed': False,

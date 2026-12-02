@@ -61,3 +61,28 @@ def opening_xlsx():
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+HEAD = '户名,账号,交易日期,交易时间,收入金额,支出金额,余额,对方户名,对方账号,摘要\n'
+
+
+def simple_csv(name, acct, rows):
+    """rows: (日期, 时间, 收入, 支出, 余额, 对方户名, 对方账号, 摘要)"""
+    lines = [HEAD] + [','.join([name, acct] + [str(x) for x in r]) + '\n' for r in rows]
+    return ''.join(lines).encode('utf-8')
+
+
+def wealth_csv():
+    """常买理财的卡:同一笔 100 万反复买进赎回 50 次,另有工资和一笔消费。"""
+    rows, bal = [], 1_000_000.00
+    rows.append(('2024-01-02', '09:00:00', '8000.00', '', f'{bal + 8000:.2f}', '某单位', '1111222233334444', '工资'))
+    bal += 8000
+    for i in range(50):
+        d = f'2024-{(i // 28) + 2:02d}-{(i % 28) + 1:02d}'
+        bal -= 1_000_000
+        rows.append((d, '10:00:00', '', '1000000.00', f'{bal:.2f}', '', '', '购买理财产品'))
+        bal += 1_000_000
+        rows.append((d, '15:00:00', '1000000.00', '', f'{bal:.2f}', '', '', '理财赎回'))
+    bal -= 300
+    rows.append(('2024-05-01', '12:00:00', '', '300.00', f'{bal:.2f}', '某某投资管理有限公司', '9999888877776666', '转账'))
+    return simple_csv('王五', '6222333344445555', rows)

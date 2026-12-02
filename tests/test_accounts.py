@@ -65,23 +65,66 @@ def test_summary_accounts_and_total(tmp_path):
     assert '合计余额' in vals and 17345.67 in vals
 
 
-def test_tidy_versions_and_skip_unchanged(tmp_path):
+def test_tidy_writes_into_flow_files_and_keeps_originals(tmp_path):
+    """流水整理写回流水文件:原工作表原样保留,加「整理后流水」「对手透视」;csv 转成 xlsx;
+    原件按原路径留底在「流水原件」;整理过的不重复整理,汇总不会把整理页再算一遍。"""
+    import openpyxl
     p = _person(tmp_path)
-    A.build(str(p), summary=False, tidy=True)
-    tidy_dir = p / '银行流水' / A.TIDY_DIR
-    names = {x.name for x in tidy_dir.iterdir()}
-    assert names == {'【工行】张三_工商银行_整理.xlsx', '【建行】交易流水_张三_第二批_整理.xlsx',
-                     '【建行】交易流水_张三_整理.xlsx'}
-    assert not list((p / '银行流水').glob('账户汇总_*'))
+    flow = p / '银行流水'
+    raw = {f.name: f.read_bytes() for f in flow.iterdir() if f.is_file()}
+    before = A.summarize(A.flow_files(str(flow)))
+    _, r, n = A.build(str(p), summary=True, tidy=True)
+    assert n == 3                                                 # 两份建行 + 一份工行
+    wb = openpyxl.load_workbook(flow / '【建行】交易流水_张三.xlsx')
+    assert wb.sheetnames == ['交易流水', '整理后流水', '对手透视']
+    assert wb.active.title == '整理后流水'
+    pv = [row for row in wb['对手透视'].iter_rows(values_only=True)]
+    assert pv[0][0] == '对方户名' and any(row[0] == '某公司' for row in pv)
+    # csv → 同名 xlsx,原内容在「原始流水」
+    assert not (flow / '【工行】张三_工商银行.csv').exists()
+    wb = openpyxl.load_workbook(flow / '【工行】张三_工商银行.xlsx')
+    assert wb.sheetnames[0] == '原始流水' and '整理后流水' in wb.sheetnames
+    # 原件留底,字节不变
+    orig = flow / A.ORIG_DIR
+    assert (orig / '【工行】张三_工商银行.csv').read_bytes() == raw['【工行】张三_工商银行.csv']
+    assert (orig / '【建行】交易流水_张三.xlsx').read_bytes() == raw['【建行】交易流水_张三.xlsx']
+    assert (orig / '【农行】开户信息_张三.xlsx').exists() is False    # 开户信息不整理
+    # 汇总表里的文件名跟着变;笔数、金额和整理前完全一样(整理页没被重复计算)
+    assert any('【工行】张三_工商银行.xlsx' in a['files'] for a in r['accounts'])
+    after = A.summarize(A.flow_files(str(flow)))
+    assert after['total'] == before['total']
+    assert [a['count'] for a in after['accounts']] == [a['count'] for a in before['accounts']]
+    # 再跑一次:已整理的不动,留底的原件不当流水读
     _, _, n = A.build(str(p), summary=False, tidy=True)
-    assert n == 0                                                     # 原文件没变不重复生成
-    # 生成的文件本身不会被当成流水再读
-    assert all(A.TIDY_DIR not in f and '账户汇总_' not in f for f in A.flow_files(str(p / '银行流水')))
+    assert n == 0
+    assert all(A.ORIG_DIR not in f and '账户汇总_' not in f for f in A.flow_files(str(flow)))
+
+
+def test_tidy_file_open_in_excel_keeps_original(tmp_path, monkeypatch):
+    """写不进去(文件被占用)时原件放回原处,不丢文件。"""
+    p = _person(tmp_path)
+    flow = p / '银行流水'
+    f = flow / '【建行】交易流水_张三.xlsx'
+    raw = f.read_bytes()
+    real = os.replace
+    calls = []
+
+    def flaky(a, b):
+        calls.append((a, b))
+        if len(calls) == 2:                       # 第二步(整理结果放到原位置)失败
+            raise PermissionError('文件正在使用')
+        return real(a, b)
+    monkeypatch.setattr(A.os, 'replace', flaky)
+    st, dst = A.tidy_file(str(f), str(flow), log=lambda m: None)
+    monkeypatch.setattr(A.os, 'replace', real)
+    assert st is None and f.read_bytes() == raw
+    assert not list(flow.glob('*.tmp'))
 
 
 def test_is_generated():
     assert A.is_generated(os.path.join('张三', '银行流水', '账户汇总_张三.xlsx'))
     assert A.is_generated(os.path.join('张三', '银行流水', '流水整理版', 'x_整理.xlsx'))
+    assert A.is_generated(os.path.join('张三', '银行流水', '流水原件', '工商银行.csv'))
     assert not A.is_generated(os.path.join('张三', '银行流水', '工商银行.xlsx'))
 
 
@@ -104,8 +147,8 @@ def test_pipeline_writes_summary_and_ledger_ignores_it(tmp_path):
     flow = out / f'张三_{ID}' / '银行流水'
     summ = list(flow.glob('账户汇总_*.xlsx'))
     assert len(summ) == 1 and res['account_summaries']
-    assert list((flow / A.TIDY_DIR).glob('*_整理.xlsx'))
-    # 归档记录里只有两份反馈,汇总表 / 整理版都不在;同步时也不算"你手动放进来的"
+    assert list((flow / A.ORIG_DIR).glob('*交易流水.xlsx'))           # 原件留底
+    # 归档记录里只有两份反馈,汇总表 / 原件留底都不在;同步时也不算"你手动放进来的"
     lib = Library(str(out))
     paths = [st['path'] for st in lib.current_files().values()]
     assert len(paths) == 2 and not any(A.is_generated(x) for x in paths)
@@ -121,6 +164,12 @@ def test_pipeline_writes_summary_and_ledger_ignores_it(tmp_path):
     ws = openpyxl.load_workbook(summ[0])['账户汇总']
     accts = {row[4] for row in ws.iter_rows(min_row=2, values_only=True) if isinstance(row[0], int)}
     assert '6222000000000000002' in accts and '2301000000000000001' in accts
+    # csv 转成 xlsx 后,归档记录跟着记到新位置:同步时不算丢失
+    lib = Library(str(out))
+    paths = sorted(st['path'] for st in lib.current_files().values() if not st['gone'])
+    assert any(x.endswith('工商银行.xlsx') for x in paths)
+    st = lib.sync()
+    assert st['gone'] == 0 and st['unregistered'] == 0
 
 
 def test_library_default_off(tmp_path):
@@ -152,7 +201,7 @@ def test_run_on_library_and_plain_folder(tmp_path):
     import openpyxl
     ws = openpyxl.load_workbook(out)['账户汇总']
     assert ws.cell(2, 3).value in (None, '')                 # 户名
-    assert not (plain / A.TIDY_DIR).exists()
+    assert not (plain / A.ORIG_DIR).exists()
     # 再跑一次不会把自己生成的汇总表当流水读
     res = A.run_on_folder(str(plain), tidy=False, log=lambda m: None)
     assert len(res['summaries']) == 1
@@ -165,7 +214,7 @@ def test_cli_accounts_only(tmp_path):
         main(['--accounts-only', str(tmp_path), '--no-tidy-flows'])
     assert e.value.code == 0
     assert list(tmp_path.rglob('账户汇总_张三.xlsx'))
-    assert not list(tmp_path.rglob(A.TIDY_DIR))
+    assert not list(tmp_path.rglob(A.ORIG_DIR))
 
 
 def test_sync_regenerates_after_manual_delete(tmp_path):
@@ -194,3 +243,32 @@ def test_sync_regenerates_after_manual_delete(tmp_path):
     assert f'张三_{ID}' in st['folders']
     A.build(str(out / f'张三_{ID}'), log=lambda m: None)
     assert not summ.exists()
+
+
+def test_wealth_round_trips_not_counted_as_income(tmp_path):
+    """常买理财的卡:同一笔 100 万买进赎回 50 次,原来算成"流过"1 亿;现在单列,不算收支。
+    「某某投资管理有限公司」不是买理财。"""
+    from flow_samples import wealth_csv
+    d = tmp_path / '王五' / '银行流水'; d.mkdir(parents=True)
+    (d / '工商银行.csv').write_bytes(wealth_csv())
+    out, r, _n = A.build(str(tmp_path / '王五'), tidy=False)
+    a = r['accounts'][0]
+    assert a['in'] == '8000.00' and a['out'] == '300.00' and a['volume'] == '8300.00'
+    assert a['rt_out'] == '50000000.00' and a['rt_in'] == '50000000.00'
+    assert a['raw_in'] == '50008000.00'
+    import openpyxl
+    ws = openpyxl.load_workbook(out)['账户汇总']
+    head = [c.value for c in ws[1]]
+    assert '理财证券定期·转出' in head and '原始流入(含往返)' in head
+    notes = ' '.join(str(row[0]) for row in ws.iter_rows(values_only=True) if row[0])
+    assert '理财' in notes and '反复' in notes
+
+
+def test_accounts_between_sheet(tmp_path):
+    import openpyxl
+    p = _person(tmp_path)
+    out, r, _n = A.build(str(p))
+    assert r['between'], r['between']
+    ws = openpyxl.load_workbook(out)['账户之间往来']
+    rows = [row for row in ws.iter_rows(min_row=2, values_only=True) if row[0]]
+    assert any(row[5] == 1000.1 for row in rows)        # 建行卡 → 工行卡 1000.10,两边都有只算一次

@@ -22,7 +22,8 @@ LEDGER_NAME = '归档记录.jsonl'
 # 这些是工具自己的功能文件夹,不是人员/企业
 SPECIAL_FOLDERS = {'未分类', '解压失败', '暂未解压', '原始反馈'}
 # 结果目录顶层的工具自身文件(不是归档的材料)
-_TOOL_FILES = ('反馈核对表', '文件名对照表', '分类日志_', '整理台账_', '整理报告', '整理历史')
+_TOOL_FILES = ('反馈核对表', '文件名对照表', '分类日志_', '整理台账_', '整理报告', '整理历史',
+               '人员往来_')
 
 
 def _is_company(name, code):
@@ -337,7 +338,7 @@ class Library:
                 rel = os.path.normpath(os.path.join(rel_root, f))
                 if rel_root == '.' and (f == LEDGER_NAME or f.startswith(_TOOL_FILES)):
                     continue
-                if is_generated(rel):       # 账户汇总表、流水整理版
+                if is_generated(rel):       # 账户汇总表、流水整理版、流水原件
                     continue
                 if os.path.normcase(rel) not in registered:
                     unreg.append(rel)
