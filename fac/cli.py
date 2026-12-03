@@ -74,7 +74,7 @@ def build_parser():
     p.add_argument('--no-lib-roster', action='store_true',
                    help='归档库里已有的人员/企业不自动算进名单(默认算:只写了姓名的新文件也能并进原文件夹)')
     p.add_argument('--no-tidy-flows', action='store_true',
-                   help='不做流水整理(默认在流水文件里加「整理后流水」「对手透视」两页,原件留底在「银行流水/流水原件」)')
+                   help='不做流水整理(默认在流水文件里加「整理后流水」「对手透视」和可拖动的数据透视表,原件留底在「银行流水/流水原件」)')
     p.add_argument('--empty-kb', type=int, default=10, metavar='KB',
                    help='疑似空值的大小阈值(KB),默认 10')
     p.add_argument('--unit-mode', choices=['category', 'subfolder', 'prefix', 'none'],

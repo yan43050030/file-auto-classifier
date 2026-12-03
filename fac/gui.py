@@ -464,7 +464,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         cb.setChecked(True)
         self._flow_ck['account_summary'] = cb
         gl.addWidget(cb)
-        cb = QCheckBox('流水整理(整理页 + 对手透视)')
+        cb = QCheckBox('流水整理(整理页 + 透视表)')
         cb.setChecked(True)
         self._flow_ck['tidy_flows'] = cb
         gl.addWidget(cb)

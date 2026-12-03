@@ -606,7 +606,7 @@ def _free_title(wb, want: str) -> str:
     return t
 
 
-def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = False) -> tuple[Optional[bytes], list[dict]]:
+def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = False, on_book: Optional[Callable] = None) -> tuple[Optional[bytes], list[dict]]:
     """一份流水 → 原文件（原工作表原样保留）+「整理后流水」+「对手透视」。
     xlsx 在原文件上加工作表；xls / csv / 网页表格转成 xlsx，原内容放「原始流水」。"""
     from openpyxl import Workbook, load_workbook
@@ -665,6 +665,8 @@ def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = 
         wb.active = wb.sheetnames.index(first_new)
         for w in wb.worksheets:
             w.sheet_view.tabSelected = w.title == first_new
+    if on_book is not None:
+        on_book(wb)
     return _save(wb), report
 
 

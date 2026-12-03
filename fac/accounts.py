@@ -8,8 +8,9 @@
   当前余额……),最后是账户数和合计余额;
   只在开户信息 / 人民银行账户信息里出现、没调到流水的账户也列上,余额取开户信息里的;
 - 可选:流水整理 —— 每份流水文件里加两个工作表(原工作表原样保留):
-  「整理后流水」(列按 时间/金额/余额/对方… 排好、去掉空列)和「对手透视」
-  (按对方户名 + 账号汇总转入转出次数金额、进出相抵;理财等往返标注);
+  「整理后流水」(列按 时间/金额/余额/对方… 排好、去掉空列)、「对手透视」
+  (按对方户名 + 账号汇总转入转出次数金额、进出相抵;理财等往返标注),以及
+  Excel 原生数据透视表「透视表」(数据在「透视数据」,字段可拖动,见 fac/pivot.py);
   xls / csv / 网页表格转成 xlsx(原内容放「原始流水」)。改动之前的原件按原路径
   移到 银行流水/流水原件/ 里留底(改名移动,不额外占空间)。
 
@@ -28,7 +29,7 @@ SUMMARY_PREFIX = '账户汇总_'
 TIDY_DIR = '流水整理版'          # V5.1 的整理版文件夹(旧结果,照样不读)
 TIDY_SUFFIX = '_整理'
 ORIG_DIR = '流水原件'            # 流水整理前的原件留底
-GEN_SHEETS = ('整理后流水', '对手透视')
+GEN_SHEETS = ('整理后流水', '对手透视', '透视数据', '透视表')
 _SKIP_DIRS = (TIDY_DIR, ORIG_DIR)
 FLOW_EXTS = ('.xlsx', '.xlsm', '.xls', '.csv', '.txt', '.htm', '.html', '.et')
 _MAX_BYTES = 200 * 1024 * 1024
@@ -449,6 +450,8 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
         renamed = {}
         for fp in r['flow_paths']:
             st, dst = tidy_file(fp, flow_dir, log=log)
+            if st == 'pivot':
+                n += 1
             if st == 'new':
                 n += 1
                 if dst != fp:
@@ -496,23 +499,34 @@ def tidy_file(path, flow_dir, log=None):
     """流水整理,结果写回这份流水文件:原工作表原样保留,加「整理后流水」「对手透视」;
     xls / csv / 网页表格转成同名 .xlsx(原内容放「原始流水」)。
     动手之前,原件按原路径移到 流水原件/ 留底(改名移动,不额外占空间)。
-    返回 (状态, 结果路径):'new' 新整理 / 'kept' 早就整理过 / None 认不出流水表或失败。"""
+    另加 Excel 原生数据透视表(「透视数据」+「透视表」,字段可拖动)。
+    返回 (状态, 结果路径):'new' 新整理 / 'pivot' 之前整理过、这次补上透视表 /
+    'kept' 早就整理过 / None 认不出流水表或失败。"""
+    from . import pivot as PV
     from .flowcore import quick_tools as QT
     from .util import unique_path
     b = _read(path)
     if b is None:
         return None, path
-    if _tidied_sheets(b):
-        return 'kept', path
     name = os.path.basename(path)
+    gen = _tidied_sheets(b)
+    if gen:
+        if any(n.startswith(PV.PIVOT_SHEET) for n in gen):
+            return 'kept', path
+        return _add_pivot_in_place(path, b, name, log)      # 5.3 整理过的:补上透视表
+    on_book, pv = PV.hook(b, name, _bank_of(name))
     try:
-        body, _rep = QT.tidy_one(name, b)
+        body, _rep = QT.tidy_one(name, b, on_book=on_book)
     except Exception as e:
         if log:
             log(f'  [提示] {name} 整理失败: {e}')
         return None, path
     if not body:
         return None, path
+    if pv['added']:
+        body = PV.clean_package(body)
+    elif pv['error'] and log:
+        log(f'  [提示] {name} 透视表没做出来(整理照常): {pv["error"]}')
     d = os.path.dirname(path)
     stem, ext = os.path.splitext(name)
     dst = path if ext.lower() == '.xlsx' else os.path.join(d, stem + '.xlsx')
@@ -542,6 +556,34 @@ def tidy_file(path, flow_dir, log=None):
             log(f'  [提示] {name} 整理结果没写进去(文件是否正在 Excel 里打开?): {e}')
         return None, path
     return 'new', dst
+
+
+def _add_pivot_in_place(path, b, name, log=None):
+    """已经整理过(有「整理后流水」)、还没有透视表的流水:只补透视表,其余不动。
+    原件早在第一次整理时留底在 流水原件/ 里。"""
+    from . import pivot as PV
+    try:
+        body = PV.add_pivot_to_bytes(b, _strip_generated(b), name, _bank_of(name))
+    except Exception as e:
+        if log:
+            log(f'  [提示] {name} 透视表没做出来: {e}')
+        return None, path
+    if not body:
+        return 'kept', path
+    tmp = path + '.整理中.tmp'
+    try:
+        with open(long_path(tmp), 'wb') as fp:
+            fp.write(body)
+        os.replace(long_path(tmp), long_path(path))
+    except OSError as e:
+        try:
+            os.remove(long_path(tmp))
+        except OSError:
+            pass
+        if log:
+            log(f'  [提示] {name} 透视表没写进去(文件是否正在 Excel 里打开?): {e}')
+        return None, path
+    return 'pivot', path
 
 
 # ---------- 对已经分好的文件夹单独生成 ----------

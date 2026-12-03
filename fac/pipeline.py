@@ -841,7 +841,7 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
     if opts.account_summary:
         tee(f'已生成账户汇总表 {len(made)} 份(在各人「{CAT_FLOW}」目录下,文件名以「账户汇总_」开头)。')
     if opts.tidy_flows and tidied:
-        tee(f'已整理流水 {tidied} 份:流水文件里加了「整理后流水」「对手透视」两页,'
+        tee(f'已整理流水 {tidied} 份:流水文件里加了「整理后流水」「对手透视」和可拖动的「透视表」,'
             f'改动前的原件在各人「{CAT_FLOW}/流水原件」里。')
 
 

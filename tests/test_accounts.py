@@ -76,7 +76,7 @@ def test_tidy_writes_into_flow_files_and_keeps_originals(tmp_path):
     _, r, n = A.build(str(p), summary=True, tidy=True)
     assert n == 3                                                 # 两份建行 + 一份工行
     wb = openpyxl.load_workbook(flow / '【建行】交易流水_张三.xlsx')
-    assert wb.sheetnames == ['交易流水', '整理后流水', '对手透视']
+    assert wb.sheetnames == ['交易流水', '整理后流水', '对手透视', '透视数据', '透视表']
     assert wb.active.title == '整理后流水'
     pv = [row for row in wb['对手透视'].iter_rows(values_only=True)]
     assert pv[0][0] == '对方户名' and any(row[0] == '某公司' for row in pv)
@@ -272,3 +272,77 @@ def test_accounts_between_sheet(tmp_path):
     ws = openpyxl.load_workbook(out)['账户之间往来']
     rows = [row for row in ws.iter_rows(min_row=2, values_only=True) if row[0]]
     assert any(row[5] == 1000.1 for row in rows)        # 建行卡 → 工行卡 1000.10,两边都有只算一次
+
+
+
+def _pivot_parts(path):
+    import zipfile
+    z = zipfile.ZipFile(path)
+    return {n: z.read(n).decode('utf-8') for n in z.namelist() if 'pivot' in n.lower()}
+
+
+def test_tidy_adds_real_pivot_table(tmp_path):
+    """整理后的流水带 Excel 原生数据透视表:有缓存和记录,字段可拖;XML 精简,不带 Excel 不认的属性。"""
+    import openpyxl
+    p = _person(tmp_path)
+    A.build(str(p), summary=False, tidy=True)
+    f = p / '银行流水' / '【建行】交易流水_张三.xlsx'
+    parts = _pivot_parts(f)
+    pt = next(v for k, v in parts.items() if k.startswith('xl/pivotTables/pivotTable') and k.endswith('.xml'))
+    cd = next(v for k, v in parts.items() if 'pivotCacheDefinition' in k and k.endswith('.xml'))
+    assert any('pivotCacheRecords' in k for k in parts)
+    assert 'r:id' not in pt and 'mdxSubqueries' not in pt and 't="data"' not in pt
+    assert '<rowFields count="1">' in pt and '<colFields count="1">' in pt and 'subtotal="sum"' in pt
+    assert 'refreshOnLoad="1"' in cd and 'sheet="透视数据"' in cd and 'name="资金性质"' in cd
+    wb = openpyxl.load_workbook(f)
+    assert wb['透视表']._pivots and wb.active.title == '整理后流水'
+    data = list(wb['透视数据'].iter_rows(values_only=True))
+    assert data[0][:7] == ('交易日期', '年月', '年', '本方户名', '本方账户', '收付', '金额')
+    assert len(data) == 5 and sum(r[9] for r in data[1:]) == pytest.approx(3499.9)
+
+
+def test_pivot_added_to_previously_tidied_flows(tmp_path):
+    """5.3 整理过(有「整理后流水」、没有透视表)的流水:只补透视表,原件留底不变,汇总不重复计算。"""
+    from fac.flowcore import quick_tools as QT
+    p = _person(tmp_path)
+    flow = p / '银行流水'
+    f = flow / '【建行】交易流水_张三.xlsx'
+    before = A.summarize(A.flow_files(str(flow)))
+    body, _ = QT.tidy_one(f.name, f.read_bytes())          # 模拟 5.3 的整理结果
+    f.write_bytes(body)
+    st, dst = A.tidy_file(str(f), str(flow))
+    assert st == 'pivot' and dst == str(f)
+    assert not (flow / A.ORIG_DIR / f.name).exists()       # 补透视表不再动原件留底
+    st, _ = A.tidy_file(str(f), str(flow))
+    assert st == 'kept'                                    # 已有透视表:不重复加
+    after = A.summarize(A.flow_files(str(flow)))
+    assert after['total'] == before['total']
+
+
+@pytest.mark.skipif(not __import__('shutil').which('soffice'), reason='没有 LibreOffice')
+def test_libreoffice_recomputes_pivot(tmp_path):
+    """用 LibreOffice 打开:认出是数据透视表,按缓存自己算出的结果和我们写进单元格的一致。"""
+    import subprocess
+    import openpyxl
+    p = _person(tmp_path)
+    A.build(str(p), summary=False, tidy=True)
+    f = p / '银行流水' / '【建行】交易流水_张三.xlsx'
+    wb = openpyxl.load_workbook(f)
+    ours = [r for r in wb['透视表'].iter_rows(min_row=5, values_only=True)]
+    for row in wb['透视表'].iter_rows(min_row=3):          # 清空,让 LibreOffice 自己算
+        for c in row:
+            c.value = None
+    blank = tmp_path / 'blank.xlsx'
+    from fac import pivot as PV
+    import io
+    buf = io.BytesIO(); wb.save(buf)
+    blank.write_bytes(PV.clean_package(buf.getvalue()))
+    out = tmp_path / 'lo'
+    subprocess.run(['soffice', '--headless', '--convert-to', 'xlsx', '--outdir', str(out), str(blank)],
+                   check=True, timeout=180, capture_output=True)
+    lo = openpyxl.load_workbook(out / 'blank.xlsx')
+    ws = lo['透视表']
+    assert ws._pivots
+    got = [r[:4] for r in ws.iter_rows(min_row=5, values_only=True)]
+    assert [r[0] for r in got][:-1] == [r[0] for r in ours][:-1]  # 同样的对手、同样的顺序(总计行名随软件语言)
+    assert got[-1][3] == pytest.approx(ours[-1][3])                # 总计一致

@@ -74,6 +74,14 @@ def main(ci: Path) -> None:
                     "from . import statement_parser as SP")
     qt = qt.replace("from backend.services import fund_kinds as FK",
                     "from . import fund_kinds as FK")
+    # tidy_one 保存前留一个钩子:本工具在同一个工作簿里加数据透视表,省一次读写
+    t = "def tidy_one(fname: str, b: bytes, drop_mode: str = \"delete\", sort_time: bool = False) -> "
+    assert t in qt, "quick_tools.tidy_one 的签名变了,请更新 sync_flowcore.py"
+    qt = qt.replace(t, "def tidy_one(fname: str, b: bytes, drop_mode: str = \"delete\", sort_time: bool = False, "
+                       "on_book: Optional[Callable] = None) -> ")
+    i = qt.index("def tidy_one(")
+    j = qt.index("    return _save(wb), report\n", i)
+    qt = qt[:j] + "    if on_book is not None:\n        on_book(wb)\n" + qt[j:]
     # 拆出 stats_from_parsed:本工具自己读文件、跨文件去重后再统计
     a = ("def account_stats(files: list[tuple[str, bytes]]) -> dict:\n"
          "    parsed = parse_all(files)\n")
