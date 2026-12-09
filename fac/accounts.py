@@ -637,8 +637,9 @@ def plan_folder(path):
         sub = os.path.join(path, n)
         if not n.startswith('.') and os.path.isdir(long_path(os.path.join(sub, FLOW_SUB))):
             people.append((sub, FLOW_SUB, True))
-    if people:
-        return 'library', people
+    from .library import LEDGER_NAME
+    if people or os.path.isfile(long_path(os.path.join(path, LEDGER_NAME))):
+        return 'library', people             # 归档库(哪怕还没有银行流水)不能当普通文件夹整个读
     return 'plain', [(path, '', False)]
 
 

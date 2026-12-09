@@ -557,9 +557,10 @@ def test_accounts_menu_other_folder(win, app, tmp_path, monkeypatch):
     monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: QMessageBox.Yes)
     done = {}
     monkeypatch.setattr(win, '_on_accounts_done', lambda path, res: done.update(res))
-    acts = [a.text() for a in win.btn_accounts.menu().actions()]
-    assert acts == ['整个归档库', '只做某个人…', '其他放流水的文件夹…']
-    win.btn_accounts.menu().actions()[2].trigger()
+    acts = [a for a in win.btn_accounts.menu().actions() if a.text()]
+    assert [a.text() for a in acts] == ['清洗上面这个归档库(全部人员)', '只清洗归档库里的某个人…',
+                                        '清洗别的文件夹里的流水(不是归档库)…']
+    acts[2].trigger()
     _wait(app, lambda: done)
     assert done['kind'] == 'plain' and (d / '账户汇总_流水资料.xlsx').is_file()
 
@@ -568,9 +569,11 @@ def test_accounts_without_library_explains(win, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
     shown = []
     monkeypatch.setattr(QMessageBox, 'information', lambda *a, **k: shown.append(a[-1]))
+    asked = []
+    monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: asked.append(a[2]) or QMessageBox.No)
     win.txt_lib.setText('')
     win._accounts_only()
-    assert shown and '归档库还不存在' in shown[-1]
+    assert asked and '归档库还不存在' in asked[-1] and '另选一个文件夹' in asked[-1]
 
 
 def test_every_checkbox_reaches_joboptions(win, tmp_path, monkeypatch):
@@ -738,3 +741,61 @@ def test_person_flows_without_library_explains(win, monkeypatch):
     win.txt_lib.setText('')
     win._person_flows()
     assert shown and '银行流水' in shown[-1]
+
+
+
+def test_plan_line_says_what_start_does(win):
+    """「开始」下面写明会做什么:第一次用也知道会怎么分、会清洗银行流水。"""
+    t = win.lbl_plan.text()
+    assert '解压' in t and '银行流水 / 其他数据 / 疑似空值' in t and '银行流水清洗' in t and '透视表' in t
+    assert '预览' in t
+    win._flow_ck['tidy_flows'].setChecked(False)
+    assert '透视表' not in win.lbl_plan.text() and '账户汇总表' in win.lbl_plan.text()
+    win._flow_ck['account_summary'].setChecked(False)
+    assert '不清洗' in win.lbl_plan.text()
+    win._set_unit_mode('subfolder')
+    assert '只在「按资料类型分」时有' in win.lbl_plan.text()
+    win.cmb_mode.setCurrentIndex(1)
+    assert '开始整理' in win.lbl_plan.text() and '撤销' in win.lbl_plan.text()
+    win._ckg['org_scan_only'].setChecked(True)
+    assert '只体检不整理' in win.lbl_plan.text()
+    assert '开始整理' in win.lst_inputs.placeholder
+
+
+def test_howto_dialog_and_list_guide(win, app):
+    from PySide6.QtCore import QTimer
+    seen = {}
+
+    def grab():
+        d = win._howto_dlg
+        from PySide6.QtWidgets import QTextEdit
+        seen['text'] = d.findChild(QTextEdit).toPlainText()
+        d.accept()
+    QTimer.singleShot(200, grab)
+    win._show_howto()
+    assert '银行流水' in seen['text'] and '账户汇总_张三.xlsx' in seen['text'] and '未分类' in seen['text']
+    assert '拖到这里' in win.lst_inputs.placeholder and '会怎么分' in win.lst_inputs.placeholder
+
+
+def test_clean_button_on_library_without_flows(win, tmp_path, monkeypatch):
+    """归档库还没有银行流水:说清楚,不把整个归档库当普通文件夹去读。"""
+    from PySide6.QtWidgets import QMessageBox
+    from fac.library import LEDGER_NAME
+    (tmp_path / LEDGER_NAME).write_text('', encoding='utf-8')
+    (tmp_path / '张三' / '其他数据').mkdir(parents=True)
+    shown = []
+    monkeypatch.setattr(QMessageBox, 'information', lambda *a, **k: shown.append(a[-1]))
+    win.txt_lib.setText(str(tmp_path))
+    win._accounts_only()
+    assert shown and '还没有「银行流水」' in shown[-1]
+
+
+def test_clean_button_confirm_lists_people(win, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    for n in ('张三', '李四'):
+        (tmp_path / n / '银行流水').mkdir(parents=True)
+    asked = []
+    monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: asked.append(a[2]) or QMessageBox.No)
+    win.txt_lib.setText(str(tmp_path))
+    win._accounts_only()
+    assert str(tmp_path) in asked[-1] and '张三' in asked[-1] and '李四' in asked[-1]

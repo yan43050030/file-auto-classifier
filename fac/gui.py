@@ -12,7 +12,7 @@ import datetime
 import gc
 import threading
 
-from PySide6.QtCore import Qt, Signal, QThread, QSize, QEvent
+from PySide6.QtCore import Qt, Signal, QThread, QSize, QEvent, QRect, QPoint
 from PySide6.QtGui import QFont, QIcon, QAction
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QComboBox, QCheckBox, QRadioButton, QButtonGroup, QFileDialog,
     QMessageBox, QInputDialog, QSplitter, QFrame, QSizePolicy, QMenu,
     QScrollArea, QDialog, QDialogButtonBox, QTreeWidget, QTreeWidgetItem,
-    QHeaderView, QSpinBox, QStackedWidget, QToolButton,
+    QHeaderView, QSpinBox, QStackedWidget, QToolButton, QLayout,
 )
 
 from . import VERSION, APP_NAME
@@ -82,6 +82,76 @@ class _DropList(QListWidget):
     def dropEvent(self, e):
         _drop_urls(e, self._on_path)
 
+    placeholder = ''
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.count() == 0 and self.placeholder:
+            from PySide6.QtGui import QPainter, QColor
+            p = QPainter(self.viewport())
+            p.setPen(QColor(TEXT_SEC))
+            r = self.viewport().rect().adjusted(12, 10, -12, -10)
+            p.drawText(r, Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap, self.placeholder)
+            p.end()
+
+
+class _FlowLayout(QLayout):
+    """按钮一行放不下时自动换行(窄屏 / 笔记本缩放时按钮不会被挤成"清…流水")。"""
+
+    def __init__(self, spacing=6):
+        super().__init__()
+        self._items = []
+        self._sp = spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return self._do(QRect(0, 0, w, 0), True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._do(rect, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        sz = QSize()
+        for it in self._items:
+            sz = sz.expandedTo(it.minimumSize())
+        return sz
+
+    def _do(self, rect, test):
+        x, y, line = rect.x(), rect.y(), 0
+        for it in self._items:
+            if it.widget() is not None and not it.widget().isVisibleTo(it.widget().parentWidget()):
+                continue
+            hint = it.sizeHint()
+            if x + hint.width() > rect.right() + 1 and line > 0:
+                x, y, line = rect.x(), y + line + self._sp, 0
+            if not test:
+                it.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + self._sp
+            line = max(line, hint.height())
+        return y + line - rect.y()
+
 
 # ---------- 主窗口 ----------
 
@@ -101,6 +171,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self._last_out = ''
         self._last_report = ''
         self._setup_ui()
+        self._wire_plan()
         from PySide6.QtCore import QTimer
         self._ui_timer = QTimer(self)
         self._ui_timer.setInterval(100)
@@ -146,7 +217,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self._mode_labels = []
         btns = []
         for i, (title, sub, tip) in enumerate([
-                ('📋  按人归档', '查询反馈 / 案件材料 → 每人一个文件夹', TIPS['📋  按人归档']),
+                ('📋  按人归档', '查询反馈 / 案件材料 → 每人一个文件夹,银行流水自动清洗', TIPS['📋  按人归档']),
                 ('📁  文件整理', '下载目录 / 移动硬盘 → 按类型、时间', TIPS['📁  文件整理'])]):
             b = QPushButton()
             b.setObjectName('modeBtn')
@@ -170,10 +241,12 @@ class MainWindow(OrganizeMixin, QMainWindow):
 
         # ── 中部:左 = ① 材料 + ② 结果放哪;右 = 设置(随模式切换) ──
         mid = QHBoxLayout(); mid.setSpacing(10)
-        left = QVBoxLayout(); left.setSpacing(8)
+        lw = QWidget()
+        left = QVBoxLayout(lw); left.setSpacing(8); left.setContentsMargins(0, 0, 0, 0)
         left.addWidget(self._build_input_card(), 1)
         left.addWidget(self._build_output_card())
-        mid.addLayout(left, 3)
+        # 窗口矮(笔记本 125%/150% 缩放)时左栏整体滚动,而不是把列表压没、按钮叠在一起
+        mid.addWidget(self._scroll_plain(lw), 3)
         self._stack_settings = QStackedWidget()
         self._stack_settings.addWidget(self._build_person_settings())
         self._stack_settings.addWidget(self._build_organize_settings())
@@ -211,6 +284,17 @@ class MainWindow(OrganizeMixin, QMainWindow):
         pv.addWidget(self.lbl_prog)
         btn_row.addLayout(pv, 1)
         main.addLayout(btn_row)
+        # 点「开始」会做什么:随选项变化,第一次用也知道会怎么分、会不会清洗银行流水
+        pr = QHBoxLayout(); pr.setSpacing(8)
+        self.lbl_plan = QLabel('')
+        self.lbl_plan.setWordWrap(True)
+        self.lbl_plan.setTextFormat(Qt.RichText)
+        self.lbl_plan.setStyleSheet(f'color:{TEXT_SEC};font-size:12px;')
+        pr.addWidget(self.lbl_plan, 1)
+        self.btn_howto = QPushButton('❓ 会怎么分?')
+        self.btn_howto.clicked.connect(self._show_howto)
+        pr.addWidget(self.btn_howto, 0, Qt.AlignTop)
+        main.addLayout(pr)
 
         gb = QFrame()
         gb.setObjectName('resultBar')
@@ -302,13 +386,13 @@ class MainWindow(OrganizeMixin, QMainWindow):
         gb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         lay = QVBoxLayout(gb); lay.setSpacing(6)
         self.lst_inputs = _DropList(self._add_input)
-        self.lst_inputs.setMinimumHeight(70)
+        self.lst_inputs.setMinimumHeight(96)
         self.lst_inputs.setAlternatingRowColors(True)
         self.lst_inputs.setSelectionMode(QListWidget.ExtendedSelection)
         self.lst_inputs.setContextMenuPolicy(Qt.CustomContextMenu)
         self.lst_inputs.customContextMenuRequested.connect(self._input_menu)
         lay.addWidget(self.lst_inputs, 1)
-        br = QHBoxLayout(); br.setSpacing(6)
+        br = _FlowLayout(6)
         self.btn_add_archives = QPushButton('添加压缩包')
         self.btn_add_archives.clicked.connect(self._add_archives)
         br.addWidget(self.btn_add_archives)
@@ -318,16 +402,11 @@ class MainWindow(OrganizeMixin, QMainWindow):
                           ('清空', self._clr_inputs)]:
             b = QPushButton(txt); b.clicked.connect(slot)
             br.addWidget(b)
-        br.addStretch()
-        lay.addLayout(br)
-        hr = QHBoxLayout(); hr.setSpacing(6)
-        self.lbl_input_hint = self._hint('')
-        hr.addWidget(self.lbl_input_hint, 1)
         # 密码本:按钮上直接显示用的是哪个文件
         self.btn_pw = QPushButton('🔑 密码本…')
         self.btn_pw.clicked.connect(self._pw_menu)
-        hr.addWidget(self.btn_pw, 0, Qt.AlignTop)
-        lay.addLayout(hr)
+        br.addWidget(self.btn_pw)
+        lay.addLayout(br)
         self._setup_drop()
         return gb
 
@@ -357,7 +436,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
                                     lambda: self._choose_out('person')))
         self.lbl_lib_info = self._hint('')
         pl.addWidget(self.lbl_lib_info)
-        ar = QHBoxLayout(); ar.setSpacing(6)
+        ar = _FlowLayout(6)
         self.btn_open = QPushButton('📂 打开')
         self.btn_open.clicked.connect(self._open_out)
         ar.addWidget(self.btn_open)
@@ -365,20 +444,20 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.btn_sync.clicked.connect(self._sync_library)
         ar.addWidget(self.btn_sync)
         self.btn_accounts = QToolButton()
-        self.btn_accounts.setText('📊 账户汇总')
+        self.btn_accounts.setText('🏦 清洗银行流水')
         self.btn_accounts.setPopupMode(QToolButton.MenuButtonPopup)
         self.btn_accounts.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.btn_accounts.clicked.connect(lambda: self._accounts_only())
         m = QMenu(self.btn_accounts)
-        m.addAction('整个归档库', lambda: self._accounts_only())
-        m.addAction('只做某个人…', lambda: self._accounts_pick(person=True))
-        m.addAction('其他放流水的文件夹…', lambda: self._accounts_pick(person=False))
+        m.addAction('清洗上面这个归档库(全部人员)', lambda: self._accounts_only())
+        m.addAction('只清洗归档库里的某个人…', lambda: self._accounts_pick(person=True))
+        m.addSeparator()
+        m.addAction('清洗别的文件夹里的流水(不是归档库)…', lambda: self._accounts_pick(person=False))
         self.btn_accounts.setMenu(m)
         ar.addWidget(self.btn_accounts)
         self.btn_between = QPushButton('👥 人员往来…')
         self.btn_between.clicked.connect(self._person_flows)
         ar.addWidget(self.btn_between)
-        ar.addStretch()
         pl.addLayout(ar)
         self._stack_out.addWidget(pw)
 
@@ -390,7 +469,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         ol.addLayout(self._path_row('整理结果', '#EA580C', self.txt_org,
                                     lambda: self._choose_out('organize')))
         ol.addWidget(self._hint('只给文件整理用,和归档库分开记。'))
-        orr = QHBoxLayout(); orr.setSpacing(6)
+        orr = _FlowLayout(6)
         self.btn_open_org = QPushButton('📂 打开')
         self.btn_open_org.clicked.connect(self._open_out)
         orr.addWidget(self.btn_open_org)
@@ -403,7 +482,6 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.btn_hist = QPushButton('🔍 查文件去向')
         self.btn_hist.clicked.connect(self._search_history)
         orr.addWidget(self.btn_hist)
-        orr.addStretch()
         ol.addLayout(orr)
         self._stack_out.addWidget(ow)
 
@@ -459,6 +537,17 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.ck_short = QCheckBox('精简文件名')
         self.ck_short.setChecked(True)
         gl.addWidget(self.ck_short)
+        cb = QCheckBox('疑似空值单独放')
+        cb.setChecked(True)
+        self._ck['empty_detect'] = cb
+        gl.addWidget(cb)
+        cb = QCheckBox('先预览清单,确认后再执行')
+        cb.setChecked(True)
+        self._ck['preview'] = cb
+        gl.addWidget(cb)
+        t = QLabel('银行流水清洗(归档后自动做):')
+        t.setStyleSheet('font-weight:600;margin-top:4px;')
+        gl.addWidget(t)
         self._flow_ck = {}
         cb = QCheckBox('账户汇总表(合计余额)')
         cb.setChecked(True)
@@ -469,14 +558,6 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self._flow_ck['tidy_flows'] = cb
         gl.addWidget(cb)
         self._ck.update(self._flow_ck)
-        cb = QCheckBox('疑似空值单独放')
-        cb.setChecked(True)
-        self._ck['empty_detect'] = cb
-        gl.addWidget(cb)
-        cb = QCheckBox('先预览清单,确认后再执行')
-        cb.setChecked(True)
-        self._ck['preview'] = cb
-        gl.addWidget(cb)
         r = QHBoxLayout(); r.setSpacing(6)
         self.btn_more = QPushButton('⚙ 更多设置…')
         self.btn_more.clicked.connect(lambda: self._dlg_more.exec())
@@ -922,30 +1003,47 @@ class MainWindow(OrganizeMixin, QMainWindow):
         if not (summ or tidy):
             QMessageBox.information(self, '提示', '「④ 怎么放」里的「账户汇总表」「流水整理」都没勾选。')
             return
+        what = '、'.join(x for x, on in (('生成账户汇总表', summ),
+                                          ('整理流水(加整理页、对手透视、透视表,原件留底在「流水原件」)', tidy)) if on)
         if d is None:
             d = self.txt_lib.text().strip()
             if not d or not os.path.isdir(d):
-                QMessageBox.information(
-                    self, '提示', '上面的归档库还不存在。\n'
-                                  '可以先「更换…」选已有的归档库,或点按钮右边的小箭头选别的文件夹。')
+                r = QMessageBox.question(
+                    self, '清洗银行流水',
+                    f'上面的归档库还不存在:\n{d or "(没填)"}\n\n'
+                    '要另选一个文件夹来清洗吗?(可以是之前的归档库、某个人的文件夹,或任意放着流水的文件夹)',
+                    QMessageBox.Yes | QMessageBox.No)
+                if r == QMessageBox.Yes:
+                    self._accounts_pick(person=False)
                 return
         kind, items = accounts.plan_folder(d)
-        if kind == 'library' and len(items) > 1:
+        if kind == 'library':
+            if not items:
+                QMessageBox.information(self, '清洗银行流水',
+                                        f'归档库里还没有「银行流水」:\n{d}\n\n先归档一批银行反馈再来清洗。')
+                return
+            names = '、'.join(os.path.basename(p) for p, _s, _f in items[:5]) + \
+                (f' 等 {len(items)} 个' if len(items) > 5 else '')
             r = QMessageBox.question(
-                self, '生成账户汇总',
-                f'归档库:{d}\n共 {len(items)} 个人员/企业有「银行流水」。\n'
-                f'将逐个读取他们的全部流水,生成账户汇总表'
-                + ('并做流水整理(流水文件里加「整理后流水」「对手透视」,原件留底在「流水原件」)'
-                   if tidy else '(不改动任何流水文件)') + '。\n\n'
-                '文件多时需要一些时间,可随时取消。继续?',
+                self, '清洗银行流水',
+                f'清洗这个归档库里的银行流水:\n{d}\n\n'
+                f'共 {len(items)} 个人员/企业有「银行流水」:{names}\n'
+                f'将读取他们历次导入的全部流水,{what}。\n\n文件多时需要一些时间,可随时取消。继续?',
                 QMessageBox.Yes | QMessageBox.No)
             if r != QMessageBox.Yes:
                 return
-        elif kind == 'plain':
+        elif kind == 'person':
             r = QMessageBox.question(
-                self, '生成账户汇总',
-                f'「{os.path.basename(d)}」不是按人归档的文件夹,\n'
-                '里面的全部流水会当作同一个对象汇总,汇总表放在这个文件夹里。继续?',
+                self, '清洗银行流水',
+                f'清洗这个人的银行流水:\n{items[0][0]}\n\n将{what}。继续?',
+                QMessageBox.Yes | QMessageBox.No)
+            if r != QMessageBox.Yes:
+                return
+        else:
+            r = QMessageBox.question(
+                self, '清洗银行流水',
+                f'清洗这个文件夹里的流水(不是归档库):\n{d}\n\n'
+                f'里面的全部流水当作同一个对象,{what};汇总表放在这个文件夹里。继续?',
                 QMessageBox.Yes | QMessageBox.No)
             if r != QMessageBox.Yes:
                 return
@@ -1350,6 +1448,108 @@ class MainWindow(OrganizeMixin, QMainWindow):
                                   cmb.parentWidget().findChild(QCheckBox).isChecked()))
         return rules
 
+    # ---------- 点「开始」会做什么 / 会怎么分 ----------
+
+    _PLACEHOLDER = {
+        'person': ('第一次用:\n'
+                   '1. 把单位反馈的压缩包、装压缩包的文件夹,或自己解压过的材料文件夹拖到这里\n'
+                   '2. 下面「② 结果放到」选归档库(没选就放在材料旁边的「分类结果」)\n'
+                   '3. 点「开始归档」:每人 / 每个企业一个文件夹,分 银行流水 / 其他数据 / 疑似空值;\n'
+                   '   银行流水自动清洗 —— 账户汇总表,流水里加整理页、对手透视、透视表\n'
+                   '不清楚会怎么分,点下面的「❓ 会怎么分?」看示例。'),
+        'organize': ('把要整理的文件夹(下载目录、移动硬盘……)拖到这里,\n'
+                     '点「开始整理」:按类型、时间分好,挑出重复、旧版本、垃圾文件;默认移动,全程可撤销。'),
+    }
+
+    def _wire_plan(self):
+        for cb in list(self._ck.values()) + list(self._ckg.values()) + [self.ck_short]:
+            cb.toggled.connect(lambda _v: self._refresh_plan())
+        self.cmb_unit.currentIndexChanged.connect(lambda _i: self._refresh_plan())
+        self.cmb_layout.currentIndexChanged.connect(lambda _i: self._refresh_plan())
+        self._rg_op.buttonToggled.connect(lambda *_: self._refresh_plan())
+        self._refresh_plan()
+
+    def _refresh_plan(self):
+        if not hasattr(self, 'lbl_plan'):
+            return
+        organize = self._mode() == 'organize'
+        self.lst_inputs.placeholder = self._PLACEHOLDER['organize' if organize else 'person']
+        self.lst_inputs.viewport().update()
+        if organize:
+            g = self._ckg
+            picks = '、'.join(n for k, n in (('org_dup', '重复'), ('org_versions', '旧版本'),
+                                             ('org_junk', '垃圾文件'), ('org_large', '大文件')) if g[k].isChecked())
+            lay = self.cmb_layout.currentText().split('—')[0].strip()
+            if g['org_scan_only'].isChecked():
+                text = '点「开始整理」:<b>只体检不整理</b> —— 出一份报告(重复、垃圾、旧版本、各类型占用),不动任何文件。'
+            else:
+                text = (f'点「开始整理」:按 <b>{lay}</b> 把文件'
+                        f'{"<b>复制</b>" if self._rg_op.checkedId() == 1 else "<b>移动</b>"}到「整理结果」'
+                        + (f',挑出{picks}' if picks else '') + ';全程记台账,可一键撤销。')
+            if g['org_preview'].isChecked():
+                text += ' 先弹出预览清单,确认后才动文件。'
+            self.lbl_plan.setText(text)
+            return
+        steps = ['解压(含嵌套、加密包;已解压的材料直接用)']
+        unit = self._unit_mode()
+        if unit == 'category':
+            steps.append('按人 / 企业归档:每人一个文件夹,分 <b>银行流水 / 其他数据 / 疑似空值</b>'
+                         if self._ck['empty_detect'].isChecked() else
+                         '按人 / 企业归档:每人一个文件夹,分 <b>银行流水 / 其他数据</b>')
+            summ, tidy = self._flow_opts()
+            clean = '、'.join(x for x, on in (('生成账户汇总表', summ),
+                                              ('流水里加整理页、对手透视、透视表', tidy)) if on)
+            steps.append(f'<b>银行流水清洗</b>:{clean}' if clean else '银行流水不清洗(「④」里没勾)')
+        else:
+            steps.append('按人 / 企业归档:每人一个文件夹(' + self.cmb_unit.currentText() + ')'
+                         '<span>;银行流水清洗只在「按资料类型分」时有</span>')
+        text = '点「开始归档」:' + ' → '.join(f'{i}. {s}' for i, s in enumerate(steps, 1))
+        if self._ck['preview'].isChecked():
+            text += '。先弹出预览清单,确认后才动文件。'
+        self.lbl_plan.setText(text)
+
+    def _show_howto(self):
+        dlg = self._dialog('会怎么分?', 760, 600)
+        lay = QVBoxLayout(dlg)
+        if self._mode() == 'organize':
+            html = ('<h3>文件整理:按类型、时间分</h3>'
+                    '<p>目录布局按「③ 怎么整理」里选的,例如 {类别}/{年}:</p><pre>'
+                    '整理结果_20261209/\n  文档/2024/年度报告.docx\n  图片/2023/IMG_0001.jpg\n'
+                    '  压缩包/2022/资料.zip\n  重复文件/…   旧版本/…   可清理/…\n</pre>'
+                    '<p>默认<b>移动</b>,每一步记入台账,不满意点「↩ 撤销上次整理」全部还原。</p>')
+        else:
+            html = ('<h3>按人归档:每人 / 每个企业一个文件夹</h3>'
+                    '<p><b>怎么认人</b>:文件名或所在文件夹里的身份证号、统一社会信用代码、公司名称,'
+                    '名单里的姓名 / 曾用名,归档库里已有的人,同一姓名出现在很多文件里的人。'
+                    '都认不出的放「未分类」,不会丢。</p>'
+                    '<p><b>怎么放</b>(来源单位 = 压缩包名,写在文件名前面):</p><pre>'
+                    '分类结果/                         ← 归档库\n'
+                    '  张三_110101…851X/\n'
+                    '    银行流水/                     ← 银行、支付机构的全部反馈\n'
+                    '      【建设银行】交易明细_张三.xlsx   ← 原工作表 + 整理后流水 + 对手透视 + 透视表\n'
+                    '      账户汇总_张三.xlsx           ← 几个账户、各卡流水多大、当前余额、合计余额\n'
+                    '      流水原件/                   ← 清洗前的原件留底\n'
+                    '    其他数据/                     ← 户籍、出入境、不动产、社保、税务……\n'
+                    '      【公安局】户籍信息_张三.pdf\n'
+                    '    疑似空值/                     ← 只有表头、"查无账户"的小流水回函\n'
+                    '  某某科技有限公司_9111…/            ← 企业同样处理(含对公账户流水清洗)\n'
+                    '  未分类/\n'
+                    '  反馈核对表.xlsx                 ← 人 × 单位:哪个单位还没反馈谁\n'
+                    '</pre>'
+                    '<p><b>银行流水清洗</b>(「④ 怎么放」里可关):归档后自动给每人的银行流水做账户汇总表,'
+                    '并在流水文件里加「整理后流水」「对手透视」和可拖动的「透视表」;理财等反复买进赎回不算收支。'
+                    '以前归档的,点「② 结果放到」里的「🏦 清洗银行流水」补做。</p>'
+                    '<p>勾着「先预览清单」时,开始后先弹出「哪个文件 → 哪个文件夹」的清单,确认后才动文件,'
+                    '分错的可以在清单里直接改。</p>')
+        t = QTextEdit()
+        t.setReadOnly(True)
+        t.setHtml(html)
+        lay.addWidget(t, 1)
+        self._close_row(dlg, lay)
+        self._howto_dlg = dlg
+        dlg.exec()
+        dlg.deleteLater()
+
     def _sync_flow_ck(self):
         on = self._unit_mode() == 'category'
         for cb in self._flow_ck.values():
@@ -1621,6 +1821,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.btn_run.setText('▶  开始整理' if organize else '▶  开始归档')
         self.btn_run.setToolTip(TIPS['▶  开始整理' if organize else '▶  开始归档'])
         self._show_mode(organize)
+        self._refresh_plan()
 
     # (按钮底色, 边框, 标题色)
     _MODE_STYLE = {'person': ('#E3EEFC', '#2563EB', '#1D4ED8'),
@@ -1649,10 +1850,6 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self._gb_input.setTitle('①  要整理的文件夹' if organize else '①  要归档的材料')
         self.btn_add_archives.setVisible(not organize)
         self.btn_pw.setVisible(not organize)
-        self.lbl_input_hint.setText(
-            '💡 把文件夹拖到窗口任意位置即可;默认移动,全程记台账可一键撤销'
-            if organize else
-            '💡 压缩包、装压缩包的文件夹、已解压的乱放材料文件夹都行,拖到窗口任意位置即可')
         # 开始按钮:按人归档蓝色,文件整理橙色
         self.btn_run.setProperty('mode', 'organize' if organize else 'person')
         self.btn_run.style().unpolish(self.btn_run)
@@ -1798,6 +1995,8 @@ class MainWindow(OrganizeMixin, QMainWindow):
         chips.append(self._chip(unc, '未分类', '#DC2626' if unc else '#16A34A'))
         if summary.get('account_summaries'):
             chips.append(self._chip(len(summary['account_summaries']), '份账户汇总'))
+        if summary.get('tidied'):
+            chips.append(self._chip(summary['tidied'], '份流水已清洗'))
         bad = summary.get('failed', 0) + summary.get('skipped_pw', 0)
         if bad:
             chips.append(self._chip(bad, '个包未解开', '#DC2626'))
