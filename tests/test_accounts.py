@@ -346,3 +346,57 @@ def test_libreoffice_recomputes_pivot(tmp_path):
     got = [r[:4] for r in ws.iter_rows(min_row=5, values_only=True)]
     assert [r[0] for r in got][:-1] == [r[0] for r in ours][:-1]  # 同样的对手、同样的顺序(总计行名随软件语言)
     assert got[-1][3] == pytest.approx(ours[-1][3])                # 总计一致
+
+
+def _co_xlsx():
+    import io as _io
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    for r in [['账户名称：某某科技有限公司', '', '账号：1202020209000012345'], ['开户行：工商银行杭州分行'],
+              ['交易日期', '摘要', '发生额', '', '余额', '对方信息', ''],
+              ['', '', '借方', '贷方', '', '户名', '账号'],
+              ['2024-01-03', '货款', '', '150000.00', '350000.00', '某某建材有限公司', '3305'],
+              ['2024-01-05', '报销', '80000.00', '', '270000.00', '张三', '6222000000000000001']]:
+        ws.append(r)
+    for m in ('C3:D3', 'F3:G3', 'A3:A4', 'B3:B4', 'E3:E4'):
+        ws.merge_cells(m)
+    buf = _io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def test_company_statement_two_row_header_tidied_with_account(tmp_path):
+    """对公账户明细:两行表头、账号写在表头上面 —— 认得出、有账号、整理并加透视表;内容相同的副本也整理。"""
+    import openpyxl
+    d = tmp_path / '某某科技有限公司_91110108MA01AB2C3T' / '银行流水'
+    d.mkdir(parents=True)
+    (d / '【工商银行】对公账户明细.xlsx').write_bytes(_co_xlsx())
+    (d / '【工商银行】对公账户明细(1).xlsx').write_bytes(_co_xlsx())       # 同一份下载了两次
+    out, r, n = A.build(str(d.parent), tidy=True)
+    a = r['accounts'][0]
+    assert a['account'] == '1202020209000012345' and a['bank'] == '工商银行' and a['name'] == '某某科技有限公司'
+    assert a['count'] == 2 and a['in'] == '150000.00' and a['out'] == '80000.00'
+    assert n == 2
+    for f in ('【工商银行】对公账户明细.xlsx', '【工商银行】对公账户明细(1).xlsx'):
+        wb = openpyxl.load_workbook(d / f)
+        assert '整理后流水' in wb.sheetnames and wb['透视表']._pivots, f
+    # 汇总不被整理页、副本重复计算
+    again = A.summarize(A.flow_files(str(d)))
+    assert again['accounts'][0]['count'] == 2
+
+
+def test_person_flows_matches_company_account_from_header(tmp_path):
+    """公司账号只写在表头上面:人员往来照样认得出张三转给公司账户的钱。"""
+    from flow_samples import simple_csv
+    from fac import person_flows as PF
+    lib = tmp_path / 'lib'
+    co = lib / '某某科技有限公司_91110108MA01AB2C3T' / '银行流水'
+    co.mkdir(parents=True)
+    (co / '对公账户明细.xlsx').write_bytes(_co_xlsx())
+    zs = lib / '张三' / '银行流水'
+    zs.mkdir(parents=True)
+    (zs / '工商银行.csv').write_bytes(simple_csv('张三', '6222000000000000001', [
+        ('2024-01-05', '10:00:00', '80000.00', '', '90000.00', '某某科技', '1202020209000012345', '报销款')]))
+    r = PF.run(str(lib), ['张三'], ['某某科技有限公司_91110108MA01AB2C3T'])
+    assert r['summary']['b2a'] == '80000.00' and r['paired'] == 1

@@ -90,7 +90,7 @@ ALIASES: dict[str, list[str]] = {
                 "txn date", "posting date", "value date", "txndate", "postdate", "交易日期时间"],
     "tx_time": ["交易时间", "时间", "记账时间", "交易时刻", "发生时间", "trans_time", "time"],
     "amount": ["交易金额", "金额", "发生额", "发生金额", "交易额", "人民币金额", "amount", "txnamt",
-               "amt", "transaction amount"],
+               "amt", "transaction amount", "记账金额", "记帐金额", "交易发生额", "本次发生额", "收付金额"],
     "amount_out": ["借方发生额", "借方金额", "借方", "支出金额", "支出", "付款金额", "转出金额",
                    "取款金额", "支取金额", "出账金额", "付出金额", "debit", "debit amount",
                    "withdrawal", "withdrawals", "withdrawal amount"],
@@ -273,6 +273,54 @@ def read_sheets(file_bytes: bytes, filename: str = "") -> tuple[list[tuple[str, 
 def _header_score(cells: list[str]) -> int:
     hits = {k for c in cells if c for k in _lookup(c)}
     return len(hits)
+
+
+# 两行表头的下一行:单位网银、对公账户明细常见「发生额」下分「借方 / 贷方」,「对方信息」下分「户名 / 账号」
+_SUB_HEAD = {"借方", "贷方", "借", "贷", "收入", "支出", "户名", "账号", "帐号", "名称", "开户行", "行名",
+             "开户银行", "账户", "卡号", "金额", "日期", "时间", "收", "付"}
+_PARTY = re.compile(r"(对方|对手|交易对方|收款人|收款方|付款人|付款方)")
+_DATE_LIKE = re.compile(r"\d{4}[-/.年]\d{1,2}|^\d{8}$|^\d{6,}$")
+
+
+def _is_sub_header(cells: list[str]) -> bool:
+    vals = [str(c).strip() for c in cells if str(c).strip()]
+    if len(vals) < 2 or any(_DATE_LIKE.search(v) or re.fullmatch(r"-?[\d,]+(\.\d+)?", v) for v in vals):
+        return False
+    known = sum(1 for v in vals if _norm(v) in _SUB_HEAD or _lookup(v))
+    return known >= max(2, (len(vals) + 1) // 2)
+
+
+def merge_two_row_header(df: pd.DataFrame, hr: int) -> tuple[pd.DataFrame, int]:
+    """表头占两行(上一行是大类、合并单元格,下一行是 借方 / 贷方、户名 / 账号 这类小项)时,
+    合成一行:「发生额」+「借方」→「借方」,「对方信息」+「户名」→「对方户名」。返回 (新表, 表头行)。
+    不是两行表头时原样返回。"""
+    if hr < 0 or hr + 1 >= len(df):
+        return df, hr
+    top = [str(c).strip() for c in df.iloc[hr].tolist()]
+    sub = [str(c).strip() for c in df.iloc[hr + 1].tolist()]
+    if not _is_sub_header(sub):
+        return df, hr
+    merged, parent = [], ""
+    for t, b in zip(top, sub):
+        if t:
+            parent = t
+        elif not b:
+            parent = ""
+        p = t or parent
+        if not b:
+            merged.append(t)
+            continue
+        m = _PARTY.search(p or "")
+        if m and not _PARTY.search(b):
+            word = "对方" if m.group(1) in ("对方", "对手", "交易对方") else m.group(1)
+            merged.append(word + b)
+        elif p and not _lookup(b) and _lookup(p + b):
+            merged.append(p + b)
+        else:
+            merged.append(b)
+    out = df.drop(index=df.index[hr + 1]).copy()
+    out.iloc[hr] = merged
+    return out, hr
 
 
 def find_header(df: pd.DataFrame, max_scan: int = 40) -> tuple[int, int]:
@@ -851,6 +899,12 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
             found.append((name, df, pos, _header_score(df.iloc[pos].tolist())))
         else:
             hr, hits = find_header(df)
+            if hr >= 1 and _is_sub_header(df.iloc[hr].tolist()) and \
+                    _header_score(df.iloc[hr - 1].tolist()) >= 2:
+                hr -= 1                     # 认成了两行表头的下一行:从上一行起算
+            df, hr = merge_two_row_header(df, hr)
+            if hr >= 0:
+                hits = max(hits, _header_score(df.iloc[hr].tolist()))
             found.append((name, df, hr, hits))
     if not found:
         raise ValueError(f"没有名为「{opts.get('sheet')}」的工作表")

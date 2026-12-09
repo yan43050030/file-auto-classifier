@@ -498,6 +498,9 @@ def _tables(b: bytes, filename: str):
         hr, hits = SP.find_header(df)
         if hr < 0 or hits < 2:
             continue
+        if hr >= 1 and SP._is_sub_header(df.iloc[hr].tolist()) and SP._header_score(df.iloc[hr - 1].tolist()) >= 2:
+            hr -= 1
+        df, hr = SP.merge_two_row_header(df, hr)
         above = [" ".join(x for x in df.iloc[i].tolist() if x) for i in range(hr)]
         headers = [str(h) or f"列{j + 1}" for j, h in enumerate(df.iloc[hr].tolist())]
         seen = defaultdict(int)

@@ -103,6 +103,29 @@ def _strip_generated(b):
     return buf.getvalue()
 
 
+def own_from_header(p):
+    """对公账户明细常把账号、户名写在表头上面几行(「账号:1202…」),表里没有本方账号列:
+    用表头上面写的补上,汇总表才有账号,人员往来也才认得出这个账户。"""
+    from .flowcore import statement_parser as SP
+    if not p.res or any(r.get('own_account') or r.get('own_card') for r in p.res.records):
+        return
+    kv = {k: (v.get('value') if isinstance(v, dict) else v)
+          for k, v in (p.res.meta.get('opening_header') or {}).items()}
+    acct = (kv.get('account_no') or '').strip()
+    card = (kv.get('card_no') or '').strip()
+    num = acct or card
+    if len(SP._norm_acct(num).strip('*')) < 6:
+        return
+    for r in p.res.records:
+        r['own_account'] = num
+        if card and card != num:
+            r['own_card'] = card
+    p.res.meta['own_accounts'] = [{'account': num, 'card': card if card != num else '',
+                                   'name': (kv.get('open_name') or '').strip(),
+                                   'bank': _bank_of(kv.get('bank_name')) or (kv.get('bank_name') or ''),
+                                   'rows': len(p.res.records), 'id': ''}]
+
+
 # ---------- 读流水 + 跨文件去重 ----------
 
 def _rec_key(r):
@@ -201,8 +224,9 @@ def summarize(paths, log=None, who_name=''):
     from .flowcore import quick_tools as QT
     from .flowcore import statement_parser as SP
 
-    parsed, opened, file_rows, flow_paths = [], [], [], []
+    parsed, opened, file_rows, flow_paths, dup_paths = [], [], [], [], []
     seen_digest = {}
+    flow_digest = set()
     for path in paths:
         name = os.path.basename(path)
         b = _read(path)
@@ -213,6 +237,8 @@ def summarize(paths, log=None, who_name=''):
         if h in seen_digest:
             file_rows.append({'file': name, 'ok': False,
                               'error': f'与 {seen_digest[h]} 内容相同,未重复计算'})
+            if h in flow_digest:
+                dup_paths.append(path)        # 同样是流水:照样整理,只是不重复计算
             continue
         seen_digest[h] = name
         try:
@@ -221,8 +247,10 @@ def summarize(paths, log=None, who_name=''):
             pass
         p = QT.parse_all([(name, b)])[0]
         if p.res:
+            own_from_header(p)
             parsed.append(p)
             flow_paths.append(path)
+            flow_digest.add(h)
             recs = p.res.meta.get('opening_records') or []
             if recs:
                 opened.append((name, recs))
@@ -321,6 +349,7 @@ def summarize(paths, log=None, who_name=''):
     accts.sort(key=lambda a: (not _cny(a['currency']), a['status'] != '有流水',
                               a['bank'], a['account'] or a['card']))
     return {'accounts': accts, 'total': t, 'files': files, 'flow_paths': flow_paths,
+            'dup_paths': dup_paths,
             'between': r.get('between') or []}
 
 
@@ -448,7 +477,7 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
     n = 0
     if tidy and r:
         renamed = {}
-        for fp in r['flow_paths']:
+        for fp in r['flow_paths'] + r.get('dup_paths', []):
             st, dst = tidy_file(fp, flow_dir, log=log)
             if st == 'pivot':
                 n += 1

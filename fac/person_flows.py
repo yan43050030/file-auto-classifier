@@ -88,6 +88,7 @@ def load_person(person_dir, log=None):
         fname = os.path.basename(path)
         x = QT.parse_all([(fname, b)])[0]
         if x.res:
+            A.own_from_header(x)
             parsed.append(x)
             if x.res.meta.get('opening_records'):
                 opened.append(x.res.meta['opening_records'])
