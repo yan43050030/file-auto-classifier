@@ -400,3 +400,43 @@ def test_person_flows_matches_company_account_from_header(tmp_path):
         ('2024-01-05', '10:00:00', '80000.00', '', '90000.00', '某某科技', '1202020209000012345', '报销款')]))
     r = PF.run(str(lib), ['张三'], ['某某科技有限公司_91110108MA01AB2C3T'])
     assert r['summary']['b2a'] == '80000.00' and r['paired'] == 1
+
+
+def test_build_reports_progress_per_file_and_cancels(tmp_path):
+    """清洗时进度里写着正在处理哪个人、哪份文件;点取消在两份文件之间停下。"""
+    import threading
+    p = _person(tmp_path)
+    seen = []
+    A.build(str(p), tidy=True, log=lambda m: None, progress=lambda ph, k, n: seen.append(ph))
+    assert any('读取流水' in s for s in seen) and any('整理' in s and '笔' in s for s in seen)
+    assert all(s.startswith('清洗银行流水 · 张三') for s in seen)
+
+    p2 = _person(tmp_path / 'b')
+    stop = threading.Event()
+
+    def prog(ph, k, n):
+        if '整理' in ph and k == 0:
+            stop.set()
+    raw = {f.name: f.read_bytes() for f in (p2 / '银行流水').iterdir() if f.is_file()}
+    with pytest.raises(A.Cancelled):
+        A.build(str(p2), tidy=True, log=lambda m: None, progress=prog, cancel=stop)
+    changed = [n for n, b in raw.items() if not (p2 / '银行流水' / n).exists()
+               or (p2 / '银行流水' / n).read_bytes() != b]
+    assert len(changed) == 1                         # 只整理完了第一份,其余没动
+
+
+def test_large_flow_tidy_keeps_formats_beyond_2000_rows(tmp_path):
+    """几千行的流水:2000 行以后不逐格排版(太慢),但金额格式照设,透视表照做。"""
+    import openpyxl
+    from flow_samples import simple_csv
+    rows = [(f'2024-{i % 12 + 1:02d}-{i % 28 + 1:02d}', '10:00:00', f'{i + 1}.50', '', f'{i * 2}.00',
+             f'对手{i % 30}', f'6222{i % 30:012d}', '转账') for i in range(2600)]
+    d = tmp_path / '王五' / '银行流水'; d.mkdir(parents=True)
+    (d / '流水.csv').write_bytes(simple_csv('王五', '6222333344445555', rows))
+    _out, r, n = A.build(str(d.parent), tidy=True, log=lambda m: None)
+    assert n == 1
+    wb = openpyxl.load_workbook(d / '流水.xlsx')
+    ws = wb['整理后流水']
+    money_col = next(c.column for c in ws[1] if c.value in ('收入金额', '交易金额', '金额'))
+    assert ws.cell(2500, money_col).number_format == '#,##0.00'
+    assert wb['透视表']._pivots and wb['透视数据'].max_row == 2601

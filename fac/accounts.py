@@ -31,6 +31,10 @@ TIDY_SUFFIX = '_整理'
 ORIG_DIR = '流水原件'            # 流水整理前的原件留底
 GEN_SHEETS = ('整理后流水', '对手透视', '透视数据', '透视表')
 _SKIP_DIRS = (TIDY_DIR, ORIG_DIR)
+
+
+class Cancelled(Exception):
+    """清洗过程中点了「取消」(在两份文件之间停下,正在写的文件不会写一半)。"""
 FLOW_EXTS = ('.xlsx', '.xlsm', '.xls', '.csv', '.txt', '.htm', '.html', '.et')
 _MAX_BYTES = 200 * 1024 * 1024
 
@@ -126,6 +130,14 @@ def own_from_header(p):
                                    'rows': len(p.res.records), 'id': ''}]
 
 
+class _ParsedView:
+    """一份流水的识别结果(meta + 全部交易),给整理 / 透视表复用。"""
+    __slots__ = ('meta', 'records')
+
+    def __init__(self, meta, records):
+        self.meta, self.records = meta, records
+
+
 # ---------- 读流水 + 跨文件去重 ----------
 
 def _rec_key(r):
@@ -218,7 +230,7 @@ def _bank_of(text):
         return ''
 
 
-def summarize(paths, log=None, who_name=''):
+def summarize(paths, log=None, who_name='', step=None, cancel=None):
     """读一组文件,返回汇总 dict:accounts(有流水的 + 仅开户信息的)、total、files。
     who_name:户名空着时补上的名字(文件都在此人文件夹里)。"""
     from .flowcore import quick_tools as QT
@@ -226,9 +238,14 @@ def summarize(paths, log=None, who_name=''):
 
     parsed, opened, file_rows, flow_paths, dup_paths = [], [], [], [], []
     seen_digest = {}
-    flow_digest = set()
-    for path in paths:
+    flow_digest = {}               # sha1 → 这份流水的识别结果(整理 / 透视表直接用,不再读一遍)
+    by_path = {}
+    for k, path in enumerate(paths):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled
         name = os.path.basename(path)
+        if step:
+            step(f'读取流水:{name}', k, len(paths))
         b = _read(path)
         if b is None:
             file_rows.append({'file': name, 'ok': False, 'error': '读取失败或文件过大'})
@@ -239,6 +256,7 @@ def summarize(paths, log=None, who_name=''):
                               'error': f'与 {seen_digest[h]} 内容相同,未重复计算'})
             if h in flow_digest:
                 dup_paths.append(path)        # 同样是流水:照样整理,只是不重复计算
+                by_path[path] = flow_digest[h]
             continue
         seen_digest[h] = name
         try:
@@ -250,7 +268,8 @@ def summarize(paths, log=None, who_name=''):
             own_from_header(p)
             parsed.append(p)
             flow_paths.append(path)
-            flow_digest.add(h)
+            # 跨文件去重会删掉这份里与别的文件重叠的交易;透视表要这份文件自己的全部交易,先留一份
+            flow_digest[h] = by_path[path] = _ParsedView(p.res.meta, list(p.res.records))
             recs = p.res.meta.get('opening_records') or []
             if recs:
                 opened.append((name, recs))
@@ -349,6 +368,7 @@ def summarize(paths, log=None, who_name=''):
     accts.sort(key=lambda a: (not _cny(a['currency']), a['status'] != '有流水',
                               a['bank'], a['account'] or a['card']))
     return {'accounts': accts, 'total': t, 'files': files, 'flow_paths': flow_paths,
+            'parsed_by_path': by_path,
             'dup_paths': dup_paths,
             'between': r.get('between') or []}
 
@@ -463,7 +483,8 @@ def write_xlsx(r, path, who=''):
     os.replace(long_path(tmp), long_path(path))
 
 
-def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=print, fill_name=True):
+def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=print, fill_name=True,
+          progress=None, cancel=None):
     """为一个人员 / 企业文件夹生成(覆盖)账户汇总表,并按需做流水整理。
     flow_sub='' 时直接读 person_dir 本身(普通文件夹);fill_name=False 时户名不拿文件夹名补。
     返回 (汇总表路径或 None, 汇总 dict 或 None, 新整理的流水份数)。"""
@@ -473,12 +494,28 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
     who = who_name or os.path.basename(os.path.normpath(person_dir))
     out = os.path.join(flow_dir, f'{SUMMARY_PREFIX}{who}.xlsx')
     paths = flow_files(flow_dir)
-    r = summarize(paths, log, who_name if fill_name else '') if paths else None
+    short = who_name or os.path.basename(os.path.normpath(person_dir))
+
+    def step(what, k, n):
+        if progress:
+            progress(f'清洗银行流水 · {short} · {what}', k, n)
+    r = summarize(paths, log, who_name if fill_name else '', step, cancel) if paths else None
     n = 0
     if tidy and r:
         renamed = {}
-        for fp in r['flow_paths'] + r.get('dup_paths', []):
-            st, dst = tidy_file(fp, flow_dir, log=log)
+        todo = r['flow_paths'] + r.get('dup_paths', [])
+        for k, fp in enumerate(todo):
+            if cancel is not None and cancel.is_set():
+                raise Cancelled
+            pv = r.get('parsed_by_path', {}).get(fp)
+            nrec = len(pv.records) if pv is not None else 0
+            big = nrec >= 20000
+            step(f'整理 {os.path.basename(fp)}({nrec:,} 笔' + (',较大,请稍候' if big else '') + ')',
+                 k, len(todo))
+            if big and log:
+                log(f'  {short}:{os.path.basename(fp)} 有 {nrec:,} 笔,整理加透视表约需 '
+                    f'{max(1, nrec // 40000)} 分钟,请稍候……')
+            st, dst = tidy_file(fp, flow_dir, log=log, parsed=pv)
             if st == 'pivot':
                 n += 1
             if st == 'new':
@@ -524,7 +561,7 @@ def _ledger_moved(person_dir, old, new):
         pass
 
 
-def tidy_file(path, flow_dir, log=None):
+def tidy_file(path, flow_dir, log=None, parsed=None):
     """流水整理,结果写回这份流水文件:原工作表原样保留,加「整理后流水」「对手透视」;
     xls / csv / 网页表格转成同名 .xlsx(原内容放「原始流水」)。
     动手之前,原件按原路径移到 流水原件/ 留底(改名移动,不额外占空间)。
@@ -543,7 +580,7 @@ def tidy_file(path, flow_dir, log=None):
         if any(n.startswith(PV.PIVOT_SHEET) for n in gen):
             return 'kept', path
         return _add_pivot_in_place(path, b, name, log)      # 5.3 整理过的:补上透视表
-    on_book, pv = PV.hook(b, name, _bank_of(name))
+    on_book, pv = PV.hook(b, name, _bank_of(name), parsed=parsed)
     try:
         body, _rep = QT.tidy_one(name, b, on_book=on_book)
     except Exception as e:
@@ -668,7 +705,11 @@ def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cance
         who = os.path.basename(pdir)
         try:
             out, r, n = build(pdir, summary=summary, tidy=tidy, flow_sub=sub, log=log,
-                              fill_name=fill)
+                              fill_name=fill, progress=progress, cancel=cancel)
+        except Cancelled:
+            res['cancelled'] = True
+            log('已取消。已清洗的保留,正在处理的那份没有改动。')
+            break
         except Exception as e:
             res['failed'].append(who)
             log(f'  [提示] {who}: 生成失败 {e}')

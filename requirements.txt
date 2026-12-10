@@ -15,6 +15,7 @@ olefile         # 旧版 Word(.doc)内容提取(缺失时自动退回字节扫�
 
 # 银行流水:账户汇总表 / 流水整理版(fac/flowcore,与 Case Intel 同一套识别)
 pandas          # 读各银行流水表格
+python-calamine # 快速读 xlsx(几万行对公流水快 5~10 倍;没装时自动用 openpyxl)
 lxml            # 网页格式导出的 .xls 流水
 
 # 界面框架

@@ -309,6 +309,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
     def ck():
         if cancel_event is not None and cancel_event.is_set():
             raise Cancelled
+    ck.event = cancel_event
 
     seen_hashes = {}     # (folder, sha1) -> 已放入的文件名
     flow_touched = set()  # 本次放入了银行流水的人员 / 企业文件夹(之后重做账户汇总)
@@ -825,7 +826,10 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
         try:
             out, r, n = accounts.build(os.path.join(opts.out_dir, folder),
                                        summary=opts.account_summary,
-                                       tidy=opts.tidy_flows, log=tee)
+                                       tidy=opts.tidy_flows, log=tee, progress=progress,
+                                       cancel=getattr(ck, 'event', None))
+        except accounts.Cancelled:
+            raise Cancelled
         except Exception as e:
             tee(f'  [提示] {folder} 的账户汇总生成失败: {e}')
             continue

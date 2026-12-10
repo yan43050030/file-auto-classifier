@@ -33,6 +33,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+from collections import OrderedDict
 import re
 import unicodedata
 from datetime import date as _date
@@ -226,13 +227,43 @@ def _text_to_df(text: str, delim: str) -> pd.DataFrame:
     return pd.DataFrame([[c.strip() for c in r] + [""] * (w - len(r)) for r in rows], dtype=str)
 
 
+def _read_xlsx(file_bytes: bytes) -> dict:
+    """xlsx:优先用 calamine 读(比 openpyxl 快 5~10 倍,几万行的对公流水差别很大),
+    没装或读不了再用 openpyxl;两者读出的文字一样。"""
+    try:
+        import python_calamine  # noqa: F401
+        return pd.read_excel(io.BytesIO(file_bytes), sheet_name=None, header=None, dtype=str, engine="calamine")
+    except Exception:  # noqa: BLE001 —— 没装 / 个别文件读不了:退回 openpyxl
+        return pd.read_excel(io.BytesIO(file_bytes), sheet_name=None, header=None, dtype=str)
+
+
+# 同一份文件常被连着读几遍(识别、整理、透视……):记住最近几份的读取结果
+_SHEETS_CACHE: "OrderedDict[tuple, tuple]" = OrderedDict()
+_SHEETS_CACHE_MAX = 4
+
+
 def read_sheets(file_bytes: bytes, filename: str = "") -> tuple[list[tuple[str, pd.DataFrame]], dict]:
     """按文件内容（不按扩展名）判断格式，返回 [(工作表名, 原始表)] 和读取信息。"""
+    import hashlib
+    key = (hashlib.sha1(file_bytes).hexdigest(), len(file_bytes), filename)
+    hit = _SHEETS_CACHE.get(key)
+    if hit is None:
+        hit = _read_sheets_uncached(file_bytes, filename)
+        _SHEETS_CACHE[key] = hit
+        while len(_SHEETS_CACHE) > _SHEETS_CACHE_MAX:
+            _SHEETS_CACHE.popitem(last=False)
+    else:
+        _SHEETS_CACHE.move_to_end(key)
+    sheets, meta = hit
+    return [(n, df.copy()) for n, df in sheets], dict(meta)
+
+
+def _read_sheets_uncached(file_bytes: bytes, filename: str = "") -> tuple[list[tuple[str, pd.DataFrame]], dict]:
     head = file_bytes[:2048]
     meta: dict = {}
     if head.startswith(b"PK\x03\x04"):
         meta["format"] = "Excel（xlsx）"
-        book = pd.read_excel(io.BytesIO(file_bytes), sheet_name=None, header=None, dtype=str)
+        book = _read_xlsx(file_bytes)
     elif head.startswith(b"\xd0\xcf\x11\xe0"):
         meta["format"] = "Excel（xls 老格式）"
         try:

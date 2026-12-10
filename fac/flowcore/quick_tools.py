@@ -765,7 +765,16 @@ def _style(ws, header_row: int = 1, money_cols: set = frozenset(), text_cols: se
         c.border = Border(top=thin, bottom=thin, left=thin, right=thin)
     ws.row_dimensions[header_row].height = 30
     red, green = Font(color="C00000"), Font(color="00703C")
-    for row in ws.iter_rows(min_row=header_row + 1, max_row=ws.max_row):
+    # 几万行的流水逐格加边框、对齐要好几分钟:前 2000 行完整排版,后面只设金额 / 文本格式
+    full_to = min(ws.max_row, header_row + 2000)
+    if ws.max_row > full_to:
+        fmt_cols = sorted(money_cols | text_cols)
+        for j in fmt_cols:
+            fmt = "#,##0.00" if j in money_cols else "@"
+            for (c,) in ws.iter_rows(min_row=full_to + 1, max_row=ws.max_row, min_col=j, max_col=j):
+                if j in text_cols or isinstance(c.value, (int, float)):
+                    c.number_format = fmt
+    for row in ws.iter_rows(min_row=header_row + 1, max_row=full_to):
         lines = 1
         for c in row:
             j = c.column

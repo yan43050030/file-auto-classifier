@@ -244,7 +244,7 @@ def has_pivot(wb):
     return any(n.startswith(PIVOT_SHEET) for n in wb.sheetnames)
 
 
-def hook(flow_bytes, fname, bank=''):
+def hook(flow_bytes, fname, bank='', parsed=None):
     """给 quick_tools.tidy_one(on_book=…) 用:在整理结果保存之前把透视表加进同一个工作簿。
     返回 (钩子, 状态);状态['added'] 为 True 表示加上了(之后要过一遍 clean_package)。"""
     state = {'added': False, 'error': ''}
@@ -252,7 +252,8 @@ def hook(flow_bytes, fname, bank=''):
     def on_book(wb):
         try:
             from .flowcore import statement_parser as SP
-            rows = rows_from_records(SP.parse_statement(flow_bytes, fname), bank)
+            res = parsed if parsed is not None else SP.parse_statement(flow_bytes, fname)
+            rows = rows_from_records(res, bank)
             if rows and not has_pivot(wb):
                 add_pivot(wb, rows)
                 state['added'] = True

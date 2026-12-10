@@ -239,7 +239,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         main.addLayout(mr)
         main.addWidget(self.cmb_mode)
 
-        # ── 中部:左 = ① 材料 + ② 结果放哪;右 = 设置(随模式切换) ──
+        # ── 中部:左 = 材料 + 结果放哪;右 = 设置(随模式切换) ──
         mid = QHBoxLayout(); mid.setSpacing(10)
         lw = QWidget()
         left = QVBoxLayout(lw); left.setSpacing(8); left.setContentsMargins(0, 0, 0, 0)
@@ -382,7 +382,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         return lbl
 
     def _build_input_card(self):
-        self._gb_input = gb = QGroupBox('①  要归档的材料')
+        self._gb_input = gb = QGroupBox('要归档的材料')
         gb.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         lay = QVBoxLayout(gb); lay.setSpacing(6)
         self.lst_inputs = _DropList(self._add_input)
@@ -422,7 +422,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         return r
 
     def _build_output_card(self):
-        gb = QGroupBox('②  结果放到')
+        gb = QGroupBox('结果放到')
         lay = QVBoxLayout(gb); lay.setSpacing(6)
         self._stack_out = QStackedWidget()
 
@@ -497,7 +497,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         page = QWidget()
         lay = QVBoxLayout(page); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(8)
 
-        gb = QGroupBox('③  认人')
+        gb = QGroupBox('认人(一般不用改)')
         gl = QVBoxLayout(gb); gl.setSpacing(4)
         r = QHBoxLayout()
         self.lbl_roster_sum = QLabel('')
@@ -519,7 +519,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self._ck['lib_roster'].toggled.connect(lambda _v: self._refresh_roster_summary())
         lay.addWidget(gb)
 
-        gb = QGroupBox('④  怎么放')
+        gb = QGroupBox('怎么放(一般不用改)')
         gl = QVBoxLayout(gb); gl.setSpacing(4)
         r = QHBoxLayout(); r.setSpacing(6)
         r.addWidget(QLabel('每人文件夹里:'))
@@ -572,7 +572,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
     def _build_organize_settings(self):
         page = QWidget()
         lay = QVBoxLayout(page); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(8)
-        gb = QGroupBox('③  怎么整理')
+        gb = QGroupBox('怎么整理(一般不用改)')
         gl = QVBoxLayout(gb); gl.setSpacing(5)
         gl.addWidget(self._hint('把下载目录 / 移动硬盘里的杂乱文件按类型 + 时间整理好,'
                                 '同时挑出重复、旧版本和垃圾文件。全过程记入台账,可一键撤销。'))
@@ -1001,7 +1001,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         from . import accounts
         summ, tidy = self._flow_opts()
         if not (summ or tidy):
-            QMessageBox.information(self, '提示', '「④ 怎么放」里的「账户汇总表」「流水整理」都没勾选。')
+            QMessageBox.information(self, '提示', '「怎么放」里的「账户汇总表」「流水整理」都没勾选。')
             return
         what = '、'.join(x for x, on in (('生成账户汇总表', summ),
                                           ('整理流水(加整理页、对手透视、透视表,原件留底在「流水原件」)', tidy)) if on)
@@ -1451,12 +1451,10 @@ class MainWindow(OrganizeMixin, QMainWindow):
     # ---------- 点「开始」会做什么 / 会怎么分 ----------
 
     _PLACEHOLDER = {
-        'person': ('第一次用:\n'
-                   '1. 把单位反馈的压缩包、装压缩包的文件夹,或自己解压过的材料文件夹拖到这里\n'
-                   '2. 下面「② 结果放到」选归档库(没选就放在材料旁边的「分类结果」)\n'
-                   '3. 点「开始归档」:每人 / 每个企业一个文件夹,分 银行流水 / 其他数据 / 疑似空值;\n'
-                   '   银行流水自动清洗 —— 账户汇总表,流水里加整理页、对手透视、透视表\n'
-                   '不清楚会怎么分,点下面的「❓ 会怎么分?」看示例。'),
+        'person': ('把压缩包、装压缩包的文件夹,或自己解压过的材料文件夹拖到这里,\n'
+                   '然后点下面的「▶ 开始归档」就行 —— 解压、按人归档、清洗银行流水一次做完。\n\n'
+                   '结果默认放在材料旁边的「分类结果」(要放到以前的归档库,在下面「结果放到」里更换);\n'
+                   '右边的选项一般不用改。不清楚会怎么分,点「❓ 会怎么分?」看示例。'),
         'organize': ('把要整理的文件夹(下载目录、移动硬盘……)拖到这里,\n'
                      '点「开始整理」:按类型、时间分好,挑出重复、旧版本、垃圾文件;默认移动,全程可撤销。'),
     }
@@ -1499,11 +1497,11 @@ class MainWindow(OrganizeMixin, QMainWindow):
             summ, tidy = self._flow_opts()
             clean = '、'.join(x for x, on in (('生成账户汇总表', summ),
                                               ('流水里加整理页、对手透视、透视表', tidy)) if on)
-            steps.append(f'<b>银行流水清洗</b>:{clean}' if clean else '银行流水不清洗(「④」里没勾)')
+            steps.append(f'<b>银行流水清洗</b>:{clean}' if clean else '银行流水不清洗(「怎么放」里没勾)')
         else:
             steps.append('按人 / 企业归档:每人一个文件夹(' + self.cmb_unit.currentText() + ')'
                          '<span>;银行流水清洗只在「按资料类型分」时有</span>')
-        text = '点「开始归档」:' + ' → '.join(f'{i}. {s}' for i, s in enumerate(steps, 1))
+        text = '点「开始归档」后一次做完:' + ' → '.join(steps)
         if self._ck['preview'].isChecked():
             text += '。先弹出预览清单,确认后才动文件。'
         self.lbl_plan.setText(text)
@@ -1513,7 +1511,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         lay = QVBoxLayout(dlg)
         if self._mode() == 'organize':
             html = ('<h3>文件整理:按类型、时间分</h3>'
-                    '<p>目录布局按「③ 怎么整理」里选的,例如 {类别}/{年}:</p><pre>'
+                    '<p>目录布局按「怎么整理」里选的,例如 {类别}/{年}:</p><pre>'
                     '整理结果_20261209/\n  文档/2024/年度报告.docx\n  图片/2023/IMG_0001.jpg\n'
                     '  压缩包/2022/资料.zip\n  重复文件/…   旧版本/…   可清理/…\n</pre>'
                     '<p>默认<b>移动</b>,每一步记入台账,不满意点「↩ 撤销上次整理」全部还原。</p>')
@@ -1536,9 +1534,9 @@ class MainWindow(OrganizeMixin, QMainWindow):
                     '  未分类/\n'
                     '  反馈核对表.xlsx                 ← 人 × 单位:哪个单位还没反馈谁\n'
                     '</pre>'
-                    '<p><b>银行流水清洗</b>(「④ 怎么放」里可关):归档后自动给每人的银行流水做账户汇总表,'
+                    '<p><b>银行流水清洗</b>(「怎么放」里可关):归档后自动给每人的银行流水做账户汇总表,'
                     '并在流水文件里加「整理后流水」「对手透视」和可拖动的「透视表」;理财等反复买进赎回不算收支。'
-                    '以前归档的,点「② 结果放到」里的「🏦 清洗银行流水」补做。</p>'
+                    '以前归档的,点「结果放到」里的「🏦 清洗银行流水」补做。</p>'
                     '<p>勾着「先预览清单」时,开始后先弹出「哪个文件 → 哪个文件夹」的清单,确认后才动文件,'
                     '分错的可以在清单里直接改。</p>')
         t = QTextEdit()
@@ -1847,7 +1845,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
                              'organize' if organize else 'off')
         self._stack_out.setCurrentIndex(1 if organize else 0)
         self._stack_settings.setCurrentIndex(1 if organize else 0)
-        self._gb_input.setTitle('①  要整理的文件夹' if organize else '①  要归档的材料')
+        self._gb_input.setTitle('要整理的文件夹' if organize else '要归档的材料')
         self.btn_add_archives.setVisible(not organize)
         self.btn_pw.setVisible(not organize)
         # 开始按钮:按人归档蓝色,文件整理橙色
