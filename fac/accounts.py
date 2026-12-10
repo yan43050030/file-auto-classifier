@@ -680,7 +680,8 @@ def plan_folder(path):
     return 'plain', [(path, '', False)]
 
 
-def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cancel=None, workers=None):
+def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cancel=None, workers=None,
+                  monitor=None):
     """对已经分类好的文件夹补做账户汇总 / 流水整理(不写归档记录;整理时原件留底在「流水原件」)。
     返回 {'kind', 'people', 'summaries': [...], 'tidied', 'no_flow': [...], 'failed': [...],
           'cancelled'}。"""
@@ -697,7 +698,7 @@ def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cance
     log(f'生成{what}:{path}\n  识别为{desc}')
     try:
         got = clean_many(items, summary=summary, tidy=tidy, log=log, progress=progress,
-                         cancel=cancel, workers=workers)
+                         cancel=cancel, workers=workers, monitor=monitor)
     except Cancelled:
         res['cancelled'] = True
         log('已取消。已清洗的保留,没做完的流水没有改动。')
@@ -706,6 +707,7 @@ def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cance
         g = got[pdir]
         who = os.path.basename(pdir)
         res['tidied'] += g['tidied']
+        res.setdefault('skipped', []).extend(g['skipped'])
         if g['error']:
             res['failed'].append(who)
         elif not g['r'] or not (g['r']['accounts'] or g['r']['flow_paths']):
@@ -798,30 +800,151 @@ def _job_tidy(path, flow_dir):
     return st, dst, logs
 
 
-def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=None, workers=None):
+# ---------- 大流水:预估时间、可跳过 ----------
+
+BIG_ROWS = 20000                 # 这么多笔以上(或文件 3 MB 以上)算大流水:单独进程整理,可跳过
+BIG_SIZE = 3 << 20
+
+
+def _is_big(nrec, size):
+    return nrec >= BIG_ROWS or size >= BIG_SIZE
+
+
+class FlowMonitor:
+    """大流水的清洗进度(给界面看、让人选跳过)。清洗线程和界面线程都会用,内部加锁。
+
+    每份大流水:人员、文件、笔数、预计用时、状态(等待 / 进行中 / 完成 / 已跳过 / 失败)、已用时间。
+    预计用时按笔数估(每笔约 1.5 毫秒 + 几秒启动),做完一份就按这台电脑实际的速度校准。"""
+
+    def __init__(self):
+        import threading
+        self._lock = threading.Lock()
+        self._jobs = {}               # 路径 → dict
+        self._order = []
+        self._skip = set()
+        self.per_row = 0.0015         # 秒 / 笔,随实际速度校准
+        self.workers = 1
+        self.version = 0
+
+    def estimate(self, nrec):
+        return 4 + nrec * self.per_row
+
+    def add(self, path, person, nrec, size):
+        import time
+        with self._lock:
+            self._jobs[path] = {'path': path, 'person': person, 'file': os.path.basename(path),
+                                'rows': nrec, 'size': size, 'status': '等待', 'start': None,
+                                'end': None, 'added': time.time()}
+            self._order.append(path)
+            self.version += 1
+
+    def set(self, path, status):
+        import time
+        with self._lock:
+            j = self._jobs.get(path)
+            if not j:
+                return
+            j['status'] = status
+            if status == '进行中':
+                j['start'] = time.time()
+            elif status in ('完成', '已跳过', '失败') and j['end'] is None:
+                j['end'] = time.time()
+                if status == '完成' and j['start'] and j['rows'] >= 5000:
+                    actual = (j['end'] - j['start']) / j['rows']
+                    self.per_row = 0.5 * self.per_row + 0.5 * actual
+            self.version += 1
+
+    def request_skip(self, paths):
+        with self._lock:
+            for p in paths:
+                j = self._jobs.get(p)
+                if j and j['status'] in ('等待', '进行中'):
+                    self._skip.add(p)
+                    j['status'] = '跳过中' if j['status'] == '进行中' else j['status']
+            self.version += 1
+
+    def take_skips(self):
+        with self._lock:
+            s, self._skip = self._skip, set()
+            return s
+
+    def snapshot(self):
+        """[(路径, 人员, 文件, 笔数, 预计秒, 状态, 已用秒)] 和 剩余总预计秒。"""
+        import time
+        with self._lock:
+            rows, left = [], 0.0
+            now = time.time()
+            for p in self._order:
+                j = self._jobs[p]
+                est = self.estimate(j['rows'])
+                used = ((j['end'] or now) - j['start']) if j['start'] else 0.0
+                rows.append((p, j['person'], j['file'], j['rows'], est, j['status'], used))
+                if j['status'] in ('等待', '进行中', '跳过中'):
+                    left += max(est - used, 2.0)
+            return rows, left / max(1, self.workers)
+
+    def has_jobs(self):
+        with self._lock:
+            return bool(self._order)
+
+
+def recover_tidy(path, flow_dir):
+    """整理到一半被停下(跳过正在做的大流水):清掉半成品;原件已挪进「流水原件」而新文件没写成的,放回原处。
+    返回 True 表示已经整理完成(停得太晚,结果已写好)。"""
+    d = os.path.dirname(path)
+    stem, ext = os.path.splitext(os.path.basename(path))
+    dst = path if ext.lower() == '.xlsx' else os.path.join(d, stem + '.xlsx')
+    try:
+        os.remove(long_path(dst + '.整理中.tmp'))
+    except OSError:
+        pass
+    orig = os.path.join(flow_dir, ORIG_DIR, os.path.relpath(path, flow_dir))
+    done = os.path.exists(long_path(dst)) and bool(_tidied_sheets(_read(dst) or b''))
+    if done:
+        return True
+    if not os.path.exists(long_path(path)) and os.path.exists(long_path(orig)):
+        os.replace(long_path(orig), long_path(path))
+    return False
+
+
+def _proc_tidy(conn, path, flow_dir):
+    """(单独进程里)整理一份大流水,结果从管道送回。"""
+    try:
+        conn.send(('ok', _job_tidy(path, flow_dir)))
+    except Exception as e:  # noqa: BLE001
+        conn.send(('err', str(e)[:200]))
+    finally:
+        conn.close()
+
+
+def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=None, workers=None,
+               monitor=None):
     """多个人员 / 企业的银行流水一起清洗。items:[(人员文件夹, 'banks子目录' 或 '', 户名可补)]。
 
     - 先给每个人写账户汇总表(小的人先做),再整理各份流水:小文件先整理,几份同时进行;
-      一份几万笔的大流水在后台慢慢做,不挡住其他人的;
-    - 同时做几份看 CPU 核数(最多 4),并按可用内存控制:大流水整理时要把整份工作簿读进内存
-      (5 万笔约 1.6 GB),内存不够时等前面的做完再开始,不会把电脑卡死;
+    - 大流水(2 万笔以上或 3 MB 以上)各用单独的进程整理,预估用时记在 monitor 里,
+      界面可以选跳过(还没开始的不做;正在做的停下来,文件恢复原样);
+    - 同时做几份看 CPU 核数(最多 4),并按可用内存控制(大流水整理时 5 万笔约 1.6 GB);
     - 取消:不再开始新的,正在做的做完为止(不会写一半)。
-    返回 {人员文件夹: {'out', 'r', 'tidied', 'error'}};取消时抛 Cancelled。"""
+    返回 {人员文件夹: {'out', 'r', 'tidied', 'skipped', 'error'}};取消时抛 Cancelled。"""
     import heapq
+    import time
     workers = workers or auto_workers()
-    results = {pdir: {'out': None, 'r': None, 'tidied': 0, 'error': ''} for pdir, _s, _f in items}
+    monitor = monitor or FlowMonitor()
+    monitor.workers = workers
+    results = {pdir: {'out': None, 'r': None, 'tidied': 0, 'skipped': [], 'error': ''} for pdir, _s, _f in items}
     flow_dir_of = {pdir: (os.path.join(pdir, sub) if sub else pdir) for pdir, sub, _f in items}
     item_of = {it[0]: it for it in items}
     renamed = {pdir: {} for pdir, _s, _f in items}
     pending_tidy = {pdir: 0 for pdir, _s, _f in items}
     tidy_heap = []                           # (大小, 序号, 人员, 路径, 笔数)
     seq = [0]
-    sum_queue = sorted(items, key=lambda it: sum(_fsize(f) for f in flow_files(flow_dir_of[it[0]])))
-    sum_queue = [(it, sum(_fsize(f) for f in flow_files(flow_dir_of[it[0]]))) for it in sum_queue]
+    sizes = {it[0]: sum(_fsize(f) for f in flow_files(flow_dir_of[it[0]])) for it in items}
+    sum_queue = [(it, sizes[it[0]]) for it in sorted(items, key=lambda it: sizes[it[0]])]
     total_jobs = [len(items)]
     done = [0]
     budget = max(1 << 30, int(_avail_ram() * 0.6))
-    running = {}                             # future → (种类, 人员, 说明, 估算内存)
+    running = {}                             # 句柄 → (种类, 键, 说明, 估算内存);句柄是 future 或 (进程, 管道)
 
     def short(pdir):
         return os.path.basename(os.path.normpath(pdir))
@@ -829,7 +952,12 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
     def report():
         if progress:
             now = '、'.join(x[2] for x in list(running.values())[:3])
-            progress(f'清洗银行流水:已完成 {done[0]}/{total_jobs[0]} 项' + (f' · 正在处理 {now}' if now else ''),
+            left = ''
+            if monitor.has_jobs():
+                _rows, secs = monitor.snapshot()
+                if secs >= 20:
+                    left = f' · 大流水预计还需约 {_fmt_secs(secs)}'
+            progress(f'清洗银行流水:已完成 {done[0]}/{total_jobs[0]} 项' + (f' · 正在处理 {now}' if now else '') + left,
                      done[0], max(1, total_jobs[0]))
 
     def on_summary(pdir, out, light, jobs, logs):
@@ -848,11 +976,12 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                 heapq.heappush(tidy_heap, (size, seq[0], pdir, fp, nrec))
                 pending_tidy[pdir] += 1
                 total_jobs[0] += 1
-                if nrec >= 20000:
-                    log(f'  {short(pdir)}:{os.path.basename(fp)} 有 {nrec:,} 笔,较大,'
-                        f'在后台整理(约 {max(1, nrec // 40000)} 分钟),其他流水照常先做')
+                if _is_big(nrec, size):
+                    monitor.add(fp, short(pdir), nrec, size)
+                    log(f'  {short(pdir)}:{os.path.basename(fp)} 有 {nrec:,} 笔,较大,预计整理约 '
+                        f'{_fmt_secs(monitor.estimate(nrec))};在后台做,其他流水照常先做,不想等可以跳过')
 
-    def on_tidy(pdir, fp, st, dst, logs):
+    def finish_tidy(pdir, fp, st, dst, logs):
         for m in logs:
             log(m)
         if st in ('new', 'pivot'):
@@ -860,15 +989,38 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
             if dst != fp:
                 renamed[pdir][os.path.basename(fp)] = os.path.basename(dst)
                 _ledger_moved(pdir, fp, dst)
+        monitor.set(fp, '完成' if st else '失败')
+        close_person(pdir)
+
+    def skipped_tidy(pdir, fp, why):
+        results[pdir]['skipped'].append(fp)
+        monitor.set(fp, '已跳过')
+        log(f'  跳过整理:{os.path.basename(fp)}({why};账户汇总照常算进去,以后可点「清洗银行流水」再整理)')
+        close_person(pdir)
+
+    def close_person(pdir):
         pending_tidy[pdir] -= 1
         if pending_tidy[pdir] == 0 and renamed[pdir] and results[pdir]['out'] and results[pdir]['r']:
             _rewrite_summary_names(results[pdir]['out'], results[pdir]['r'], renamed[pdir])
 
+    def drop_skipped_waiting(skips):
+        """还没开始的大流水:从队列里拿掉。"""
+        keep = []
+        for job in tidy_heap:
+            if job[3] in skips:
+                done[0] += 1
+                skipped_tidy(job[2], job[3], '你选了跳过')
+            else:
+                keep.append(job)
+        tidy_heap[:] = keep
+        heapq.heapify(tidy_heap)
+
     def run_inline():
-        """一份一份做(只开 1 个,或进程池用不了时)。"""
+        """一份一份做(只开 1 个,或开不了工作进程时)。大流水只能跳过还没开始的。"""
         while sum_queue or tidy_heap:
             if cancel is not None and cancel.is_set():
                 raise Cancelled
+            drop_skipped_waiting(monitor.take_skips())
             if sum_queue:
                 (pdir, sub, fill), _sz = sum_queue.pop(0)
                 running[object()] = ('s', pdir, f'{short(pdir)} 账户汇总', 0)
@@ -878,14 +1030,16 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                 except Exception as e:
                     results[pdir]['error'] = str(e)[:200]
                     log(f'  [提示] {short(pdir)} 的账户汇总生成失败: {e}')
-            else:
+            elif tidy_heap:
                 _sz, _n, pdir, fp, nrec = heapq.heappop(tidy_heap)
-                running[object()] = ('t', pdir, f'{short(pdir)} · {os.path.basename(fp)}({nrec:,} 笔)', 0)
+                running[object()] = ('t', (pdir, fp), f'{short(pdir)} · {os.path.basename(fp)}({nrec:,} 笔)', 0)
+                monitor.set(fp, '进行中')
                 report()
                 try:
-                    on_tidy(pdir, fp, *_job_tidy(fp, flow_dir_of[pdir]))
+                    finish_tidy(pdir, fp, *_job_tidy(fp, flow_dir_of[pdir]))
                 except Exception as e:
-                    pending_tidy[pdir] -= 1
+                    monitor.set(fp, '失败')
+                    close_person(pdir)
                     log(f'  [提示] {os.path.basename(fp)} 整理失败: {e}')
             running.clear()
             done[0] += 1
@@ -897,19 +1051,45 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
 
     import concurrent.futures as cf
     import multiprocessing as mp
+    ctx = mp.get_context('spawn')
     try:
-        pool = cf.ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context('spawn'))
+        pool = cf.ProcessPoolExecutor(max_workers=workers, mp_context=ctx)
     except Exception as e:
         log(f'  [提示] 不能同时清洗多份({e}),改为一份一份做。')
         run_inline()
         return results
     used = 0
     stopping = False
+
+    def start_big(pdir, fp, nrec, cost):
+        a, b = ctx.Pipe(duplex=False)
+        p = ctx.Process(target=_proc_tidy, args=(b, fp, flow_dir_of[pdir]), daemon=True)
+        p.start()
+        b.close()
+        running[(p, a)] = ('b', (pdir, fp), f'{short(pdir)} · {os.path.basename(fp)}({nrec:,} 笔)', cost)
+        monitor.set(fp, '进行中')
+
     try:
         while sum_queue or tidy_heap or running:
             if cancel is not None and cancel.is_set() and not stopping:
                 stopping = True
                 log('正在取消:不再开始新的,等正在处理的几份做完(不会写一半)……')
+            skips = monitor.take_skips()
+            if skips:
+                drop_skipped_waiting(skips)
+                for h, (kind, key, label, cost) in list(running.items()):
+                    if kind == 'b' and key[1] in skips:          # 正在做的大流水:停下,恢复原样
+                        p, conn = h
+                        p.terminate()
+                        p.join(5)
+                        conn.close()
+                        running.pop(h)
+                        used -= cost
+                        done[0] += 1
+                        if recover_tidy(key[1], flow_dir_of[key[0]]):
+                            finish_tidy(key[0], key[1], 'new', key[1], [])      # 停晚了,其实已经整理好
+                        else:
+                            skipped_tidy(key[0], key[1], '你选了跳过,已停下,文件恢复原样')
             # 能开就开:先做账户汇总,再按从小到大整理;内存不够时等
             while not stopping and len(running) < workers and (sum_queue or tidy_heap):
                 if sum_queue:
@@ -925,21 +1105,55 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                     if running and used + cost > budget:
                         break
                     heapq.heappop(tidy_heap)
-                    f = pool.submit(_job_tidy, fp, flow_dir_of[pdir])
-                    running[f] = ('t', (pdir, fp), f'{short(pdir)} · {os.path.basename(fp)}({nrec:,} 笔)', cost)
+                    if _is_big(nrec, size):
+                        start_big(pdir, fp, nrec, cost)          # 大流水单独进程:可以单独停下
+                    else:
+                        f = pool.submit(_job_tidy, fp, flow_dir_of[pdir])
+                        running[f] = ('t', (pdir, fp), f'{short(pdir)} · {os.path.basename(fp)}({nrec:,} 笔)', cost)
                 used += cost
             report()
             if not running:
                 break
-            finished, _ = cf.wait(list(running), timeout=1.0, return_when=cf.FIRST_COMPLETED)
-            for f in finished:
-                kind, key, label, cost = running.pop(f)
+            futs = [h for h in running if isinstance(h, cf.Future)]
+            if futs:
+                cf.wait(futs, timeout=0.5, return_when=cf.FIRST_COMPLETED)
+            else:
+                time.sleep(0.3)
+            for h in list(running):
+                kind, key, label, cost = running[h]
+                if kind == 'b':
+                    p, conn = h
+                    if conn.poll():
+                        try:
+                            tag, val = conn.recv()
+                        except (EOFError, OSError):
+                            tag, val = 'err', '进程意外退出'
+                    elif not p.is_alive():
+                        tag, val = 'err', '进程意外退出(可能内存不够)'
+                    else:
+                        continue
+                    running.pop(h)
+                    used -= cost
+                    done[0] += 1
+                    p.join(5)
+                    conn.close()
+                    if tag == 'ok':
+                        finish_tidy(key[0], key[1], *val)
+                    else:
+                        recover_tidy(key[1], flow_dir_of[key[0]])
+                        monitor.set(key[1], '失败')
+                        close_person(key[0])
+                        log(f'  [提示] {os.path.basename(key[1])} 整理失败: {val}')
+                    continue
+                if not h.done():
+                    continue
+                running.pop(h)
                 used -= cost
                 done[0] += 1
                 try:
-                    out = f.result()
+                    out = h.result()
                 except cf.process.BrokenProcessPool:
-                    running[f] = (kind, key, label, cost)     # 这份没做成:放回去,下面改为一份一份做
+                    running[h] = (kind, key, label, cost)     # 这份没做成:放回去,下面改为一份一份做
                     done[0] -= 1
                     raise
                 except Exception as e:
@@ -947,22 +1161,29 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                         results[key]['error'] = str(e)[:200]
                         log(f'  [提示] {short(key)} 的账户汇总生成失败: {e}')
                     else:
-                        pending_tidy[key[0]] -= 1
+                        monitor.set(key[1], '失败')
+                        close_person(key[0])
                         log(f'  [提示] {os.path.basename(key[1])} 整理失败: {e}')
                     continue
                 if kind == 's':
                     on_summary(key, *out)
                 else:
-                    on_tidy(key[0], key[1], *out)
+                    finish_tidy(key[0], key[1], *out)
         report()
     except cf.process.BrokenProcessPool:
         # 工作进程被系统结束(多半是内存不够):剩下的一份一份做
         log('  [提示] 同时清洗的进程意外退出(可能内存不够),剩下的改为一份一份做。')
-        for f, (kind, key, label, cost) in list(running.items()):
+        for h, (kind, key, label, cost) in list(running.items()):
             if kind == 's':
                 sum_queue.insert(0, (item_of[key], 0))
-            else:
+            elif kind == 't':
                 heapq.heappush(tidy_heap, (0, 0, key[0], key[1], 0))
+            else:
+                p, conn = h
+                p.terminate()
+                p.join(5)
+                recover_tidy(key[1], flow_dir_of[key[0]])
+                heapq.heappush(tidy_heap, (0, 0, key[0], key[1], BIG_ROWS))
         running.clear()
         pool.shutdown(wait=False, cancel_futures=True)
         pool = None
@@ -973,6 +1194,17 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
     if stopping:
         raise Cancelled
     return results
+
+
+def _fmt_secs(s):
+    s = int(round(s))
+    if s < 60:
+        return f'{s} 秒'
+    m, s = divmod(s, 60)
+    if m < 60:
+        return f'{m} 分 {s} 秒' if s and m < 10 else f'{m} 分钟'
+    h, m = divmod(m, 60)
+    return f'{h} 小时 {m} 分'
 
 
 def _rewrite_summary_names(out, light, renamed):

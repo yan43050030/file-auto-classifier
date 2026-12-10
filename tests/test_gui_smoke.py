@@ -799,3 +799,28 @@ def test_clean_button_confirm_lists_people(win, tmp_path, monkeypatch):
     win.txt_lib.setText(str(tmp_path))
     win._accounts_only()
     assert str(tmp_path) in asked[-1] and '张三' in asked[-1] and '李四' in asked[-1]
+
+
+def test_big_flow_dialog_shows_estimates_and_skips(win, app):
+    """有大流水时弹出「大流水清洗」小窗:列出预计用时、状态,勾选后可跳过。"""
+    from PySide6.QtCore import Qt
+    win._begin_job()
+    m = win._flow_mon
+    m.add('/x/某某公司/银行流水/对公.xlsx', '某某公司', 50000, 5 << 20)
+    m.add('/x/某某公司/银行流水/对公2.xlsx', '某某公司', 80000, 8 << 20)
+    m.set('/x/某某公司/银行流水/对公.xlsx', '进行中')
+    win._check_big_flows()
+    dlg = win._big_dlg
+    assert dlg is not None and dlg.isVisible() and not dlg.isModal()
+    assert win._big_tree.topLevelItemCount() == 2
+    it = win._big_rows['/x/某某公司/银行流水/对公2.xlsx']
+    assert it.text(1) == '80,000' and '分' in it.text(2) and it.text(0) == '等待' and it.text(4) == '某某公司'
+    assert '预计还需约' in win._big_lbl.text()
+    it.setCheckState(0, Qt.Checked)
+    win._skip_big(False)
+    assert m.take_skips() == {'/x/某某公司/银行流水/对公2.xlsx'}
+    win._skip_big(True)
+    assert len(m.take_skips()) == 2
+    dlg.hide()
+    win._check_big_flows()                      # 关掉后不再自己弹出
+    assert not dlg.isVisible()

@@ -85,6 +85,8 @@ class JobOptions:
         self.lib_roster = lib_roster
         # 同时清洗几份银行流水(None = 自动:CPU 核数 - 1,最多 4,并按内存控制)
         self.flow_workers = None
+        # 大流水清洗进度(界面传进来:显示预计用时、让人选跳过)
+        self.flow_monitor = None
 
 
 class PlanItem:
@@ -826,11 +828,16 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
     try:
         got = accounts.clean_many(items, summary=opts.account_summary, tidy=opts.tidy_flows,
                                   log=tee, progress=progress, cancel=getattr(ck, 'event', None),
-                                  workers=opts.flow_workers)
+                                  workers=opts.flow_workers, monitor=opts.flow_monitor)
     except accounts.Cancelled:
         raise Cancelled
     made = [g['out'] for g in got.values() if g['out']]
     tidied = sum(g['tidied'] for g in got.values())
+    skipped = [p for g in got.values() for p in g['skipped']]
+    if skipped:
+        summary['flow_skipped'] = skipped
+        tee(f'有 {len(skipped)} 份大流水按你的选择跳过了整理(账户汇总照常算进去),'
+            f'以后可点「清洗银行流水」再整理。')
     summary['account_summaries'] = made
     summary['tidied'] = tidied
     if opts.account_summary:

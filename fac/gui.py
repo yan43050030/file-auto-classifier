@@ -168,6 +168,9 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self._log_lock = threading.Lock()
         self._prog_state = None
         self._manual = {'person': False, 'organize': False}
+        self._flow_mon = None
+        self._big_dlg = None
+        self._big_seen = False
         self._last_out = ''
         self._last_report = ''
         self._setup_ui()
@@ -176,6 +179,10 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self._ui_timer = QTimer(self)
         self._ui_timer.setInterval(100)
         self._ui_timer.timeout.connect(self._flush_ui)
+        self._big_timer = QTimer(self)
+        self._big_timer.setInterval(1000)
+        self._big_timer.timeout.connect(self._check_big_flows)
+        self._big_timer.start()
         self._ui_timer.start()
         # Python 的循环垃圾回收可能恰好在后台线程里触发,顺手释放掉已不用的
         # 对话框等 Qt 对象 —— Qt 要求它们只能在主线程销毁,否则直接闪退。
@@ -273,6 +280,11 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.clicked.connect(self._cancel_job)
         btn_row.addWidget(self.btn_cancel)
+        self.btn_big = QPushButton('⏳ 大流水')
+        self.btn_big.setToolTip('打开「大流水清洗」小窗:看每份大流水的预计用时、进度,不想等可以选择跳过。')
+        self.btn_big.clicked.connect(self._show_big_dialog)
+        self.btn_big.setVisible(False)
+        btn_row.addWidget(self.btn_big)
         pv = QVBoxLayout(); pv.setSpacing(2)
         self.progress = QProgressBar()
         self.progress.setFixedHeight(8)
@@ -1052,7 +1064,8 @@ class MainWindow(OrganizeMixin, QMainWindow):
         def work():
             try:
                 res = accounts.run_on_folder(d, summary=summ, tidy=tidy, log=self._log,
-                                             progress=self._on_progress, cancel=self._cancel)
+                                             progress=self._on_progress, cancel=self._cancel,
+                                             monitor=self._flow_mon)
             except Exception as e:
                 self._log(f'生成失败: {e}')
                 res = {'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [d],
@@ -1204,6 +1217,8 @@ class MainWindow(OrganizeMixin, QMainWindow):
         msg = f'账户汇总表 {len(res["summaries"])} 份'
         if res['tidied']:
             msg += f',新整理流水 {res["tidied"]} 份(原件在「流水原件」)'
+        if res.get('skipped'):
+            msg += f';{len(res["skipped"])} 份大流水按你的选择跳过了整理'
         msg += '。'
         if res['no_flow']:
             msg += f'\n{len(res["no_flow"])} 个没有认出流水(可能是 PDF / 扫描件 / 回函)。'
@@ -1661,6 +1676,116 @@ class MainWindow(OrganizeMixin, QMainWindow):
         if in_main_thread():
             self._flush_ui()
 
+    # ---------- 大流水清洗小窗:预计用时、选择跳过 ----------
+
+    def _show_big_dialog(self):
+        if getattr(self, '_big_dlg', None) is None:
+            if getattr(self, '_flow_mon', None) is not None and self._flow_mon.has_jobs():
+                self._open_big_dialog()
+            return
+        self._refresh_big_dialog()
+        self._big_dlg.show()
+        self._big_dlg.raise_()
+
+    def _check_big_flows(self):
+        mon = getattr(self, '_flow_mon', None)
+        if mon is None or not mon.has_jobs():
+            self.btn_big.setVisible(False)
+            return
+        rows, _left = mon.snapshot()
+        active = sum(1 for r in rows if r[5] in ('等待', '进行中', '跳过中'))
+        self.btn_big.setVisible(True)
+        self.btn_big.setText(f'⏳ 大流水(还剩 {active} 份)' if active else '⏳ 大流水(已完成)')
+        dlg = getattr(self, '_big_dlg', None)
+        if dlg is None and not self._big_seen:
+            self._big_seen = True
+            self._open_big_dialog()
+        elif dlg is not None and dlg.isVisible():
+            self._refresh_big_dialog()
+
+    def _open_big_dialog(self):
+        from .accounts import _fmt_secs  # noqa: F401
+        dlg = self._big_dlg = QDialog(self)
+        dlg.setWindowTitle('大流水清洗(在后台进行)')
+        dlg.setModal(False)
+        roomy_dialog(dlg, 860, 420)
+        lay = QVBoxLayout(dlg)
+        self._big_lbl = QLabel('')
+        self._big_lbl.setWordWrap(True)
+        lay.addWidget(self._big_lbl)
+        t = self._big_tree = QTreeWidget()
+        t.setHeaderLabels(['状态', '笔数', '预计用时', '已用', '人员 / 企业', '文件'])
+        t.setRootIsDecorated(False)
+        t.setAlternatingRowColors(True)
+        lay.addWidget(t, 1)
+        lay.addWidget(self._hint('跳过的流水不整理(原文件不动;正在做的会停下并恢复原样),账户汇总照常把它算进去;'
+                                 '以后想整理,在「结果放到」里点「🏦 清洗银行流水」再做。'))
+        box = QDialogButtonBox()
+        b1 = box.addButton('跳过勾选的', QDialogButtonBox.ActionRole)
+        b1.setToolTip('勾选的大流水不整理了:还没开始的直接跳过,正在做的停下来、文件恢复原样。')
+        b1.clicked.connect(lambda: self._skip_big(False))
+        b2 = box.addButton('剩下的大流水全部跳过', QDialogButtonBox.ActionRole)
+        b2.setToolTip('还没做完的大流水全部不整理了(账户汇总照常)。')
+        b2.clicked.connect(lambda: self._skip_big(True))
+        b3 = box.addButton('关闭(后台继续)', QDialogButtonBox.RejectRole)
+        b3.setToolTip('关掉这个小窗,大流水在后台照常整理。')
+        box.rejected.connect(dlg.hide)
+        lay.addWidget(box)
+        self._big_rows = {}
+        self._big_ver = -1
+        self._refresh_big_dialog()
+        dlg.show()
+
+    def _refresh_big_dialog(self):
+        from .accounts import _fmt_secs
+        mon = self._flow_mon
+        rows, left = mon.snapshot()
+        t = self._big_tree
+        for path, person, fname, nrec, est, status, used in rows:
+            it = self._big_rows.get(path)
+            if it is None:
+                from .library import parse_folder
+                it = QTreeWidgetItem(t, ['', f'{nrec:,}', '', '', parse_folder(person)[0] or person, fname])
+                it.setData(0, Qt.UserRole, path)
+                it.setToolTip(5, path)
+                it.setToolTip(4, person)
+                it.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+                self._big_rows[path] = it
+            it.setText(0, status)
+            it.setText(2, _fmt_secs(est))
+            it.setText(3, _fmt_secs(used) if used else '')
+            can = status in ('等待', '进行中')
+            if can:
+                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                if it.data(0, Qt.CheckStateRole) is None:
+                    it.setCheckState(0, Qt.Unchecked)
+            elif it.data(0, Qt.CheckStateRole) is not None:
+                it.setData(0, Qt.CheckStateRole, None)
+        if self._big_ver != mon.version:
+            self._big_ver = mon.version
+            fit_tree_columns(t)
+        active = [r for r in rows if r[5] in ('等待', '进行中', '跳过中')]
+        if active:
+            self._big_lbl.setText(
+                f'有 {len(rows)} 份大流水,在后台整理(同时最多 {mon.workers} 份),其他流水照常先做。'
+                f'<br>还剩 {len(active)} 份,<b>预计还需约 {_fmt_secs(left)}</b>(按这台电脑的实际速度校准)。'
+                '不想等可以勾选后跳过。')
+        else:
+            self._big_lbl.setText(f'{len(rows)} 份大流水都处理完了(完成 '
+                                  f'{sum(1 for r in rows if r[5] == "完成")} 份,跳过 '
+                                  f'{sum(1 for r in rows if r[5] == "已跳过")} 份)。')
+
+    def _skip_big(self, all_left):
+        paths = []
+        for path, it in self._big_rows.items():
+            if all_left or it.checkState(0) == Qt.Checked:
+                paths.append(path)
+        if not paths:
+            QMessageBox.information(self._big_dlg, '提示', '先勾选要跳过的大流水。')
+            return
+        self._flow_mon.request_skip(paths)
+        self._refresh_big_dialog()
+
     def _flush_ui(self):
         """(主线程)把缓冲的日志和最新进度刷到界面。"""
         with self._log_lock:
@@ -1865,6 +1990,14 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.lbl_prog.setVisible(True)
         self.log.clear()
         self._cancel.clear()
+        # 大流水清洗进度:清洗时有大流水就弹出「大流水清洗」小窗,显示预计用时、可选跳过
+        from .accounts import FlowMonitor
+        self._flow_mon = FlowMonitor()
+        self._big_seen = False
+        if getattr(self, '_big_dlg', None) is not None:
+            self._big_dlg.hide()
+            self._big_dlg.deleteLater()
+        self._big_dlg = None
         self.lbl_result.setText('正在处理……(进度见上方;点「详细日志」看每一步)')
         self.btn_res_unclassified.setVisible(False)
         self.btn_res_report.setVisible(False)
@@ -1920,6 +2053,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
             **{k: cb.isChecked() for k, cb in self._ck.items()})
 
         self._begin_job()
+        opts.flow_monitor = self._flow_mon
 
         summary = {}
 
@@ -1995,6 +2129,8 @@ class MainWindow(OrganizeMixin, QMainWindow):
             chips.append(self._chip(len(summary['account_summaries']), '份账户汇总'))
         if summary.get('tidied'):
             chips.append(self._chip(summary['tidied'], '份流水已清洗'))
+        if summary.get('flow_skipped'):
+            chips.append(self._chip(len(summary['flow_skipped']), '份大流水跳过', TEXT_SEC))
         bad = summary.get('failed', 0) + summary.get('skipped_pw', 0)
         if bad:
             chips.append(self._chip(bad, '个包未解开', '#DC2626'))
@@ -2034,6 +2170,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         if app is not None:
             app.removeEventFilter(self)
         try:
+            self._big_timer.stop()
             self._ui_timer.stop()
             self._gc_timer.stop()
         except Exception:

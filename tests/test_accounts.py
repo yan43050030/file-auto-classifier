@@ -521,3 +521,71 @@ def test_clean_many_requeues_when_pool_breaks(tmp_path, monkeypatch):
     got = A.clean_many([(str(p), A.FLOW_SUB, True) for p in sorted(lib.iterdir())], log=logs.append, workers=3)
     assert any('一份一份做' in m for m in logs)
     assert all(g['out'] and g['tidied'] == 1 for g in got.values()), got
+
+
+def test_monitor_estimates_and_calibrates():
+    m = A.FlowMonitor()
+    assert 70 < m.estimate(50000) < 90                      # 5 万笔约 1 分多钟
+    m.add('a.xlsx', '张三', 50000, 5 << 20)
+    m.set('a.xlsx', '进行中')
+    m._jobs['a.xlsx']['start'] -= 150                         # 这台电脑慢一倍
+    m.set('a.xlsx', '完成')
+    assert m.per_row > 0.002
+    rows, left = m.snapshot()
+    assert rows[0][5] == '完成' and left == 0
+
+
+def _big_people(tmp_path, monkeypatch, big_rows=9000):
+    monkeypatch.setattr(A, 'BIG_ROWS', 1000)
+    monkeypatch.setattr(A, 'BIG_SIZE', 1 << 40)
+    return _people_with_big(tmp_path, big_rows=big_rows)
+
+
+def test_skip_waiting_big_flow(tmp_path, monkeypatch):
+    """还没开始的大流水选了跳过:不整理,原文件不动,账户汇总照常有它。"""
+    lib, big, smalls = _big_people(tmp_path, monkeypatch, big_rows=3000)
+    m = A.FlowMonitor()
+    m.request_skip([str(big)])                    # 还没登记:不会误跳
+    orig_add = m.add
+
+    def add_and_skip(path, *a):
+        orig_add(path, *a)
+        m.request_skip([path])
+    m.add = add_and_skip
+    raw = big.read_bytes()
+    got = A.clean_many([(str(p), A.FLOW_SUB, True) for p in sorted(lib.iterdir())],
+                       log=lambda x: None, workers=2, monitor=m)
+    co = got[str(lib / '某某公司')]
+    assert co['skipped'] == [str(big)] and co['tidied'] == 0 and co['out']
+    assert big.read_bytes() == raw and not (big.parent / A.ORIG_DIR).exists()
+    assert all(got[str(s.parent.parent)]['tidied'] == 1 for s in smalls)
+    assert m.snapshot()[0][0][5] == '已跳过'
+
+
+def test_skip_running_big_flow_restores_file(tmp_path, monkeypatch):
+    """正在整理的大流水选了跳过:停下来,文件恢复原样,不留半成品。"""
+    import threading
+    import time
+    lib, big, smalls = _big_people(tmp_path, monkeypatch, big_rows=12000)
+    m = A.FlowMonitor()
+    raw = big.read_bytes()
+
+    def skipper():
+        t0 = time.time()
+        while time.time() - t0 < 60:
+            rows, _ = m.snapshot()
+            if rows and rows[0][5] == '进行中' and rows[0][6] > 2:
+                m.request_skip([rows[0][0]])
+                return
+            time.sleep(0.2)
+    th = threading.Thread(target=skipper)
+    th.start()
+    got = A.clean_many([(str(p), A.FLOW_SUB, True) for p in sorted(lib.iterdir())],
+                       log=lambda x: None, workers=2, monitor=m)
+    th.join()
+    co = got[str(lib / '某某公司')]
+    assert co['skipped'] == [str(big)], co
+    assert big.read_bytes() == raw
+    assert not list(big.parent.glob('*.tmp')) and not big.with_suffix('.xlsx').exists()
+    assert not (big.parent / A.ORIG_DIR / big.name).exists()
+    assert co['out']                                             # 账户汇总照常
