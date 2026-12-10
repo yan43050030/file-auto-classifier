@@ -83,6 +83,8 @@ class JobOptions:
         # 归档库里已有的人员 / 企业自动算进名单(只写了姓名的新文件也能并进去)
         # (界面/命令行/配置默认开启;库接口默认关闭以保持旧行为)
         self.lib_roster = lib_roster
+        # 同时清洗几份银行流水(None = 自动:CPU 核数 - 1,最多 4,并按内存控制)
+        self.flow_workers = None
 
 
 class PlanItem:
@@ -819,28 +821,16 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
     what = '、'.join(x for x, on in (('账户汇总表', opts.account_summary),
                                       ('流水整理', opts.tidy_flows)) if on)
     tee(f'\n正在为 {len(folders)} 个人员/企业生成{what}(读取各自银行流水目录里的全部流水)...')
-    made, tidied = [], 0
-    for i, folder in enumerate(folders, 1):
-        ck()
-        progress('accounts', i, len(folders))
-        try:
-            out, r, n = accounts.build(os.path.join(opts.out_dir, folder),
-                                       summary=opts.account_summary,
-                                       tidy=opts.tidy_flows, log=tee, progress=progress,
-                                       cancel=getattr(ck, 'event', None))
-        except accounts.Cancelled:
-            raise Cancelled
-        except Exception as e:
-            tee(f'  [提示] {folder} 的账户汇总生成失败: {e}')
-            continue
-        tidied += n
-        if out and r:
-            t = r['total']
-            made.append(out)
-            bad = sum(1 for f in r['files'] if not f['ok'])
-            tee(f'  {folder}: {t["accounts"]} 个账户(有流水 {t["with_flow"]} 个),'
-                f'合计余额 {float(t["balance"]):,.2f} 元'
-                + (f';{bad} 个文件不是流水表格,未计入' if bad else ''))
+    ck()
+    items = [(os.path.join(opts.out_dir, f), CAT_FLOW, True) for f in folders]
+    try:
+        got = accounts.clean_many(items, summary=opts.account_summary, tidy=opts.tidy_flows,
+                                  log=tee, progress=progress, cancel=getattr(ck, 'event', None),
+                                  workers=opts.flow_workers)
+    except accounts.Cancelled:
+        raise Cancelled
+    made = [g['out'] for g in got.values() if g['out']]
+    tidied = sum(g['tidied'] for g in got.values())
     summary['account_summaries'] = made
     summary['tidied'] = tidied
     if opts.account_summary:

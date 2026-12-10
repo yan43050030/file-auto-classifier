@@ -680,7 +680,7 @@ def plan_folder(path):
     return 'plain', [(path, '', False)]
 
 
-def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cancel=None):
+def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cancel=None, workers=None):
     """对已经分类好的文件夹补做账户汇总 / 流水整理(不写归档记录;整理时原件留底在「流水原件」)。
     返回 {'kind', 'people', 'summaries': [...], 'tidied', 'no_flow': [...], 'failed': [...],
           'cancelled'}。"""
@@ -695,43 +695,293 @@ def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cance
     desc = {'library': f'归档库,共 {len(items)} 个人员/企业有「银行流水」',
             'person': '单个人员/企业', 'plain': '普通文件夹(里面的流水当作同一个对象汇总)'}[kind]
     log(f'生成{what}:{path}\n  识别为{desc}')
-    for i, (pdir, sub, fill) in enumerate(items, 1):
-        if cancel is not None and cancel.is_set():
-            res['cancelled'] = True
-            log('已取消。已生成的保留。')
-            break
-        if progress:
-            progress('accounts', i - 1, len(items))
+    try:
+        got = clean_many(items, summary=summary, tidy=tidy, log=log, progress=progress,
+                         cancel=cancel, workers=workers)
+    except Cancelled:
+        res['cancelled'] = True
+        log('已取消。已清洗的保留,没做完的流水没有改动。')
+        return res
+    for pdir, _sub, _fill in items:
+        g = got[pdir]
         who = os.path.basename(pdir)
-        try:
-            out, r, n = build(pdir, summary=summary, tidy=tidy, flow_sub=sub, log=log,
-                              fill_name=fill, progress=progress, cancel=cancel)
-        except Cancelled:
-            res['cancelled'] = True
-            log('已取消。已清洗的保留,正在处理的那份没有改动。')
-            break
-        except Exception as e:
+        res['tidied'] += g['tidied']
+        if g['error']:
             res['failed'].append(who)
-            log(f'  [提示] {who}: 生成失败 {e}')
-            continue
-        res['tidied'] += n
-        if not r or not (r['accounts'] or r['flow_paths']):
+        elif not g['r'] or not (g['r']['accounts'] or g['r']['flow_paths']):
             res['no_flow'].append(who)
             log(f'  {who}: 没有认出流水或开户信息')
-            continue
-        if out:
-            res['summaries'].append(out)
-            t = r['total']
-            bad = sum(1 for f in r['files'] if not f['ok'])
-            log(f'  {who}: {t["accounts"]} 个账户(有流水 {t["with_flow"]} 个),'
-                f'合计余额 {float(t["balance"]):,.2f} 元'
-                + (f';新整理流水 {n} 份' if tidy else '')
-                + (f';{bad} 个文件不是流水表格,未计入' if bad else ''))
-        elif tidy:
-            log(f'  {who}: 新整理流水 {n} 份')
-    if progress:
-        progress('accounts', len(items), len(items))
+        if g['out']:
+            res['summaries'].append(g['out'])
     log(f'完成:账户汇总表 {len(res["summaries"])} 份' + (f',新整理流水 {res["tidied"]} 份' if tidy else '')
         + (f';{len(res["no_flow"])} 个没认出流水' if res['no_flow'] else '')
         + (f';{len(res["failed"])} 个失败' if res['failed'] else '') + '。')
     return res
+
+
+# ---------- 并行清洗:多份流水同时处理,大流水不挡住其他的 ----------
+
+def _avail_ram():
+    """当前可用物理内存(字节);拿不到时按 4 GB 算。"""
+    try:
+        if os.name == 'nt':
+            import ctypes
+
+            class _MS(ctypes.Structure):
+                _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong),
+                            ('ullTotalPhys', ctypes.c_ulonglong), ('ullAvailPhys', ctypes.c_ulonglong),
+                            ('ullTotalPageFile', ctypes.c_ulonglong), ('ullAvailPageFile', ctypes.c_ulonglong),
+                            ('ullTotalVirtual', ctypes.c_ulonglong), ('ullAvailVirtual', ctypes.c_ulonglong),
+                            ('ullAvailExtendedVirtual', ctypes.c_ulonglong)]
+            m = _MS()
+            m.dwLength = ctypes.sizeof(_MS)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+            return int(m.ullAvailPhys)
+        return os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+    except Exception:
+        return 4 << 30
+
+
+def auto_workers():
+    """同时清洗几份:CPU 核数 - 1,最多 4。"""
+    return max(1, min(4, (os.cpu_count() or 2) - 1))
+
+
+def _fsize(p):
+    try:
+        return os.path.getsize(long_path(p))
+    except OSError:
+        return 0
+
+
+# 内存估算:整理时整份工作簿要读进内存,实测 5 MB 的 xlsx(5 万笔)峰值约 1.6 GB
+def _tidy_cost(size):
+    return max(200 << 20, size * 330)
+
+
+def _summary_cost(size):
+    return max(150 << 20, size * 60)
+
+
+def _job_summary(person_dir, flow_sub, fill_name, summary):
+    """(在工作进程里)读一个人的全部流水,写账户汇总表。返回 (汇总表路径, 精简汇总, 待整理清单, 日志)。"""
+    logs = []
+    flow_dir = os.path.join(person_dir, flow_sub) if flow_sub else person_dir
+    from .library import parse_folder
+    who_name = parse_folder(os.path.basename(os.path.normpath(person_dir)))[0]
+    who = who_name or os.path.basename(os.path.normpath(person_dir))
+    out = os.path.join(flow_dir, f'{SUMMARY_PREFIX}{who}.xlsx')
+    paths = flow_files(flow_dir)
+    r = summarize(paths, logs.append, who_name if fill_name else '') if paths else None
+    if summary and r and r['accounts']:
+        write_xlsx(r, out, who)
+    else:
+        if summary and os.path.isfile(long_path(out)):
+            try:
+                os.remove(long_path(out))
+            except OSError:
+                pass
+        out = None
+    if r is None:
+        return None, None, [], logs
+    pv = r.get('parsed_by_path', {})
+    jobs = [(fp, len(pv[fp].records) if fp in pv else 0, _fsize(fp))
+            for fp in r['flow_paths'] + r.get('dup_paths', [])]
+    light = {k: r[k] for k in ('accounts', 'total', 'files', 'between', 'flow_paths') if k in r}
+    return out, light, jobs, logs
+
+
+def _job_tidy(path, flow_dir):
+    """(在工作进程里)整理一份流水。返回 (状态, 结果路径, 日志)。"""
+    logs = []
+    st, dst = tidy_file(path, flow_dir, log=logs.append)
+    return st, dst, logs
+
+
+def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=None, workers=None):
+    """多个人员 / 企业的银行流水一起清洗。items:[(人员文件夹, 'banks子目录' 或 '', 户名可补)]。
+
+    - 先给每个人写账户汇总表(小的人先做),再整理各份流水:小文件先整理,几份同时进行;
+      一份几万笔的大流水在后台慢慢做,不挡住其他人的;
+    - 同时做几份看 CPU 核数(最多 4),并按可用内存控制:大流水整理时要把整份工作簿读进内存
+      (5 万笔约 1.6 GB),内存不够时等前面的做完再开始,不会把电脑卡死;
+    - 取消:不再开始新的,正在做的做完为止(不会写一半)。
+    返回 {人员文件夹: {'out', 'r', 'tidied', 'error'}};取消时抛 Cancelled。"""
+    import heapq
+    workers = workers or auto_workers()
+    results = {pdir: {'out': None, 'r': None, 'tidied': 0, 'error': ''} for pdir, _s, _f in items}
+    flow_dir_of = {pdir: (os.path.join(pdir, sub) if sub else pdir) for pdir, sub, _f in items}
+    item_of = {it[0]: it for it in items}
+    renamed = {pdir: {} for pdir, _s, _f in items}
+    pending_tidy = {pdir: 0 for pdir, _s, _f in items}
+    tidy_heap = []                           # (大小, 序号, 人员, 路径, 笔数)
+    seq = [0]
+    sum_queue = sorted(items, key=lambda it: sum(_fsize(f) for f in flow_files(flow_dir_of[it[0]])))
+    sum_queue = [(it, sum(_fsize(f) for f in flow_files(flow_dir_of[it[0]]))) for it in sum_queue]
+    total_jobs = [len(items)]
+    done = [0]
+    budget = max(1 << 30, int(_avail_ram() * 0.6))
+    running = {}                             # future → (种类, 人员, 说明, 估算内存)
+
+    def short(pdir):
+        return os.path.basename(os.path.normpath(pdir))
+
+    def report():
+        if progress:
+            now = '、'.join(x[2] for x in list(running.values())[:3])
+            progress(f'清洗银行流水:已完成 {done[0]}/{total_jobs[0]} 项' + (f' · 正在处理 {now}' if now else ''),
+                     done[0], max(1, total_jobs[0]))
+
+    def on_summary(pdir, out, light, jobs, logs):
+        for m in logs:
+            log(m)
+        results[pdir]['out'], results[pdir]['r'] = out, light
+        if light:
+            t = light['total']
+            bad = sum(1 for f in light['files'] if not f['ok'])
+            log(f'  {short(pdir)}: {t["accounts"]} 个账户(有流水 {t["with_flow"]} 个),'
+                f'合计余额 {float(t["balance"]):,.2f} 元'
+                + (f';{bad} 个文件不是流水表格,未计入' if bad else ''))
+        if tidy:
+            for fp, nrec, size in jobs:
+                seq[0] += 1
+                heapq.heappush(tidy_heap, (size, seq[0], pdir, fp, nrec))
+                pending_tidy[pdir] += 1
+                total_jobs[0] += 1
+                if nrec >= 20000:
+                    log(f'  {short(pdir)}:{os.path.basename(fp)} 有 {nrec:,} 笔,较大,'
+                        f'在后台整理(约 {max(1, nrec // 40000)} 分钟),其他流水照常先做')
+
+    def on_tidy(pdir, fp, st, dst, logs):
+        for m in logs:
+            log(m)
+        if st in ('new', 'pivot'):
+            results[pdir]['tidied'] += 1
+            if dst != fp:
+                renamed[pdir][os.path.basename(fp)] = os.path.basename(dst)
+                _ledger_moved(pdir, fp, dst)
+        pending_tidy[pdir] -= 1
+        if pending_tidy[pdir] == 0 and renamed[pdir] and results[pdir]['out'] and results[pdir]['r']:
+            _rewrite_summary_names(results[pdir]['out'], results[pdir]['r'], renamed[pdir])
+
+    def run_inline():
+        """一份一份做(只开 1 个,或进程池用不了时)。"""
+        while sum_queue or tidy_heap:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled
+            if sum_queue:
+                (pdir, sub, fill), _sz = sum_queue.pop(0)
+                running[object()] = ('s', pdir, f'{short(pdir)} 账户汇总', 0)
+                report()
+                try:
+                    on_summary(pdir, *_job_summary(pdir, sub, fill, summary))
+                except Exception as e:
+                    results[pdir]['error'] = str(e)[:200]
+                    log(f'  [提示] {short(pdir)} 的账户汇总生成失败: {e}')
+            else:
+                _sz, _n, pdir, fp, nrec = heapq.heappop(tidy_heap)
+                running[object()] = ('t', pdir, f'{short(pdir)} · {os.path.basename(fp)}({nrec:,} 笔)', 0)
+                report()
+                try:
+                    on_tidy(pdir, fp, *_job_tidy(fp, flow_dir_of[pdir]))
+                except Exception as e:
+                    pending_tidy[pdir] -= 1
+                    log(f'  [提示] {os.path.basename(fp)} 整理失败: {e}')
+            running.clear()
+            done[0] += 1
+        report()
+
+    if workers <= 1:
+        run_inline()
+        return results
+
+    import concurrent.futures as cf
+    import multiprocessing as mp
+    try:
+        pool = cf.ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context('spawn'))
+    except Exception as e:
+        log(f'  [提示] 不能同时清洗多份({e}),改为一份一份做。')
+        run_inline()
+        return results
+    used = 0
+    stopping = False
+    try:
+        while sum_queue or tidy_heap or running:
+            if cancel is not None and cancel.is_set() and not stopping:
+                stopping = True
+                log('正在取消:不再开始新的,等正在处理的几份做完(不会写一半)……')
+            # 能开就开:先做账户汇总,再按从小到大整理;内存不够时等
+            while not stopping and len(running) < workers and (sum_queue or tidy_heap):
+                if sum_queue:
+                    cost = _summary_cost(sum_queue[0][1])
+                    if running and used + cost > budget:
+                        break
+                    (pdir, sub, fill), _sz = sum_queue.pop(0)
+                    f = pool.submit(_job_summary, pdir, sub, fill, summary)
+                    running[f] = ('s', pdir, f'{short(pdir)} 账户汇总', cost)
+                else:
+                    size, _n, pdir, fp, nrec = tidy_heap[0]
+                    cost = _tidy_cost(size)
+                    if running and used + cost > budget:
+                        break
+                    heapq.heappop(tidy_heap)
+                    f = pool.submit(_job_tidy, fp, flow_dir_of[pdir])
+                    running[f] = ('t', (pdir, fp), f'{short(pdir)} · {os.path.basename(fp)}({nrec:,} 笔)', cost)
+                used += cost
+            report()
+            if not running:
+                break
+            finished, _ = cf.wait(list(running), timeout=1.0, return_when=cf.FIRST_COMPLETED)
+            for f in finished:
+                kind, key, label, cost = running.pop(f)
+                used -= cost
+                done[0] += 1
+                try:
+                    out = f.result()
+                except cf.process.BrokenProcessPool:
+                    running[f] = (kind, key, label, cost)     # 这份没做成:放回去,下面改为一份一份做
+                    done[0] -= 1
+                    raise
+                except Exception as e:
+                    if kind == 's':
+                        results[key]['error'] = str(e)[:200]
+                        log(f'  [提示] {short(key)} 的账户汇总生成失败: {e}')
+                    else:
+                        pending_tidy[key[0]] -= 1
+                        log(f'  [提示] {os.path.basename(key[1])} 整理失败: {e}')
+                    continue
+                if kind == 's':
+                    on_summary(key, *out)
+                else:
+                    on_tidy(key[0], key[1], *out)
+        report()
+    except cf.process.BrokenProcessPool:
+        # 工作进程被系统结束(多半是内存不够):剩下的一份一份做
+        log('  [提示] 同时清洗的进程意外退出(可能内存不够),剩下的改为一份一份做。')
+        for f, (kind, key, label, cost) in list(running.items()):
+            if kind == 's':
+                sum_queue.insert(0, (item_of[key], 0))
+            else:
+                heapq.heappush(tidy_heap, (0, 0, key[0], key[1], 0))
+        running.clear()
+        pool.shutdown(wait=False, cancel_futures=True)
+        pool = None
+        run_inline()
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+    if stopping:
+        raise Cancelled
+    return results
+
+
+def _rewrite_summary_names(out, light, renamed):
+    """csv / xls 整理后变成了 xlsx:汇总表里的来源文件名跟着改。"""
+    try:
+        for a in light['accounts']:
+            a['files'] = [renamed.get(f, f) for f in a['files']]
+        for f in light['files']:
+            f['file'] = renamed.get(f['file'], f['file'])
+        write_xlsx(light, out)
+    except Exception:
+        pass

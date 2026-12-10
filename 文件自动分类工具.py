@@ -27,4 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fac.main import main
 
 if __name__ == '__main__':
+    # 打包成 exe 后,并行清洗银行流水用的工作进程也是启动这个 exe:必须最先调用
+    import multiprocessing
+    multiprocessing.freeze_support()
     main()

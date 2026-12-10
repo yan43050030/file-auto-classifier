@@ -440,3 +440,84 @@ def test_large_flow_tidy_keeps_formats_beyond_2000_rows(tmp_path):
     money_col = next(c.column for c in ws[1] if c.value in ('收入金额', '交易金额', '金额'))
     assert ws.cell(2500, money_col).number_format == '#,##0.00'
     assert wb['透视表']._pivots and wb['透视数据'].max_row == 2601
+
+
+def _people_with_big(tmp_path, big_rows=8000):
+    from flow_samples import simple_csv
+    lib = tmp_path / 'lib'
+    big = lib / '某某公司' / '银行流水'; big.mkdir(parents=True)
+    rows = [(f'2024-{i % 12 + 1:02d}-{i % 28 + 1:02d}', '10:00:00', f'{i + 1}.50', '', f'{i * 2}.00',
+             f'对手{i % 50}', f'6222{i % 50:012d}', '转账') for i in range(big_rows)]
+    (big / '对公大流水.csv').write_bytes(simple_csv('某某公司', '1202020209000012345', rows))
+    smalls = []
+    for k in range(3):
+        d = lib / f'小人{k}' / '银行流水'; d.mkdir(parents=True)
+        (d / '流水.xlsx').write_bytes(ccb_xlsx())
+        smalls.append(d / '流水.xlsx')
+    return lib, big / '对公大流水.csv', smalls
+
+
+def test_clean_many_parallel_small_not_blocked_by_big(tmp_path):
+    """几份流水同时清洗:大流水在后台慢慢做,小的先做完;结果和一份一份做的一样。"""
+    import time
+    lib, big, smalls = _people_with_big(tmp_path)
+    items = [(str(p), A.FLOW_SUB, True) for p in sorted(lib.iterdir())]
+    t0 = time.time()
+    got = A.clean_many(items, log=lambda m: None, workers=2)
+    assert all(g['out'] and g['tidied'] == 1 for g in got.values()), got
+    big_x = big.with_suffix('.xlsx')
+    assert big_x.exists() and not big.exists()
+    assert max(s.stat().st_mtime for s in smalls) <= big_x.stat().st_mtime   # 小的先做完
+    # csv 转成 xlsx 后,汇总表里写的是新文件名
+    import openpyxl
+    ws = openpyxl.load_workbook(lib / '某某公司' / '银行流水' / '账户汇总_某某公司.xlsx')['账户汇总']
+    srcs = [row[-1] for row in ws.iter_rows(min_row=2, max_row=2, values_only=True)]
+    assert srcs == ['对公大流水.xlsx']
+
+
+def test_clean_many_cancel_before_start(tmp_path):
+    import threading
+    lib, big, smalls = _people_with_big(tmp_path, big_rows=50)
+    raw = {p: p.read_bytes() for p in smalls}
+    stop = threading.Event(); stop.set()
+    items = [(str(p), A.FLOW_SUB, True) for p in sorted(lib.iterdir())]
+    with pytest.raises(A.Cancelled):
+        A.clean_many(items, log=lambda m: None, cancel=stop, workers=2)
+    assert all(p.read_bytes() == b for p, b in raw.items())
+
+
+def test_clean_many_falls_back_when_no_process_pool(tmp_path, monkeypatch):
+    """进程池开不了(个别电脑限制):自动改为一份一份做。"""
+    import concurrent.futures as cf
+    lib, big, smalls = _people_with_big(tmp_path, big_rows=50)
+
+    def boom(*a, **k):
+        raise OSError('不允许开新进程')
+    monkeypatch.setattr(cf, 'ProcessPoolExecutor', boom)
+    logs = []
+    got = A.clean_many([(str(p), A.FLOW_SUB, True) for p in sorted(lib.iterdir())], log=logs.append, workers=3)
+    assert any('一份一份做' in m for m in logs)
+    assert all(g['tidied'] == 1 for g in got.values())
+
+
+def test_clean_many_requeues_when_pool_breaks(tmp_path, monkeypatch):
+    """工作进程意外退出(如内存不够):正在做的那几份放回去,改为一份一份做,一个都不漏。"""
+    import concurrent.futures as cf
+    lib, big, smalls = _people_with_big(tmp_path, big_rows=50)
+
+    class _Broken:
+        def __init__(self, *a, **k):
+            pass
+
+        def submit(self, fn, *a):
+            f = cf.Future()
+            f.set_exception(cf.process.BrokenProcessPool('进程被系统结束'))
+            return f
+
+        def shutdown(self, *a, **k):
+            pass
+    monkeypatch.setattr(cf, 'ProcessPoolExecutor', _Broken)
+    logs = []
+    got = A.clean_many([(str(p), A.FLOW_SUB, True) for p in sorted(lib.iterdir())], log=logs.append, workers=3)
+    assert any('一份一份做' in m for m in logs)
+    assert all(g['out'] and g['tidied'] == 1 for g in got.values()), got
