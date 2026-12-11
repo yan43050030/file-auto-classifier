@@ -147,7 +147,7 @@ pyinstaller --onefile --windowed --name 文件自动分类工具V5.4.1 ^
 | `tests/` | 单元测试(`python -m pytest tests/`,含界面无头冒烟) |
 | `使用说明.md` | 面向普通用户的详细使用说明 |
 | `评估与升级计划.md` | V1.2 评估报告与本次升级的规划 |
-| `UnRAR.exe` | RARLAB 官方免费解压器,用于 rar 支持 |
+| `UnRAR.exe` | RARLAB 官方免费解压器,用于 rar 支持(版本 7.23.0,来源 rarlab.com「UnRAR for Windows」;SHA256 `0d3715001790f0fd18d3e850f947b540530b2d2deb9a2e6a9e84f2ed7b234235`,由 `tests/test_unrar_integrity.py` 核对,升级时同时改) |
 
 ## 隐私说明
 
