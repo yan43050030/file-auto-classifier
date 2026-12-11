@@ -13,7 +13,7 @@ import gc
 import threading
 
 from PySide6.QtCore import Qt, Signal, QThread, QSize, QEvent, QRect, QPoint
-from PySide6.QtGui import QFont, QIcon, QAction
+from PySide6.QtGui import QFont, QIcon, QAction, QColor
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QGroupBox, QListWidget, QListWidgetItem, QPushButton, QLabel,
@@ -886,7 +886,18 @@ class MainWindow(OrganizeMixin, QMainWindow):
 
     def _refresh_pw_button(self):
         pf = self.txt_pwfile.text().strip()
-        self.btn_pw.setText(f'🔑 密码本:{os.path.basename(pf)}' if pf else '🔑 密码本…')
+        risk = ''
+        if pf:
+            from .pipeline import pw_book_risk
+            try:
+                risk = pw_book_risk(pf, self.txt_lib.text().strip(),
+                                    list(self.inputs))
+            except Exception:
+                risk = ''
+        self.btn_pw.setText((('⚠ ' if risk else '🔑 ') + f'密码本:{os.path.basename(pf)}') if pf
+                            else '🔑 密码本…')
+        self.btn_pw.setToolTip(risk or (pf or '加密压缩包先用密码本里的密码自动尝试'))
+        self.btn_pw.setStyleSheet('color:#B45309;' if risk else '')
 
     def _pw_menu(self):
         m = QMenu(self)
@@ -1857,7 +1868,19 @@ class MainWindow(OrganizeMixin, QMainWindow):
             tree.setSelectionMode(QTreeWidget.ExtendedSelection)
             tree.setEditTriggers(QTreeWidget.NoEditTriggers)
             rows = []       # (QTreeWidgetItem, PlanItem)
-            for item in plan:
+            # 需要核对的(不是靠名单 / 证号直接认出来的)排在最前,标黄;不拦流程
+            n_doubt = sum(1 for i in plan if getattr(i, 'doubt', ''))
+            if n_doubt:
+                warn = QLabel(f'⚠ 需要核对 {n_doubt} 个:不是靠名单或文件名里的证号直接认出来的,'
+                              f'已排在最前并标黄,看「命中方式」一列的原因。不改也可以直接执行,'
+                              f'事后在反馈核对表的「本次需要核对」页还能查到。')
+                warn.setWordWrap(True)
+                warn.setStyleSheet('background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;'
+                                   'border-radius:6px;padding:6px 10px;font-weight:bold;')
+                lay.addWidget(warn)
+            ordered = sorted(plan, key=lambda i: 0 if getattr(i, 'doubt', '') else 1)
+            doubt_bg = QColor('#FEF3C7')
+            for item in ordered:
                 cols = [item.fname, item.unit, item.display_target(),
                         getattr(item, 'preview_via', lambda: item.via)()]
                 if show_new:
@@ -1868,6 +1891,10 @@ class MainWindow(OrganizeMixin, QMainWindow):
                     it.setToolTip(4, cols[4])
                 if item.action == 'place':      # 拆分行不支持手改
                     it.setFlags(it.flags() | Qt.ItemIsEditable)
+                if getattr(item, 'doubt', ''):
+                    for c in range(len(cols)):
+                        it.setBackground(c, doubt_bg)
+                    it.setToolTip(3, '需要核对:' + item.doubt)
                 rows.append((it, item))
             # 列宽按内容定,文字多时出现横向滚动条,不再被截成省略号
             fit_tree_columns(tree)
@@ -1901,7 +1928,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
             btn_ok = btn_box.addButton('确认执行', QDialogButtonBox.AcceptRole)
             btn_no = btn_box.addButton('取消', QDialogButtonBox.RejectRole)
             n_un = sum(1 for i in plan if i.targets == ['未分类'])
-            lbl = QLabel(f'未分类: {n_un} 个')
+            lbl = QLabel(f'未分类: {n_un} 个' + (f' · 需要核对: {n_doubt} 个' if n_doubt else ''))
             lbl.setStyleSheet(f'color:{TEXT_SEC};')
             btn_box.layout().insertWidget(0, lbl)
             btn_box.accepted.connect(lambda: (setattr(dlg, '_ok', True), dlg.accept()))
@@ -2125,6 +2152,9 @@ class MainWindow(OrganizeMixin, QMainWindow):
         if summary.get('empty'):
             chips.append(self._chip(summary['empty'], '疑似空值', TEXT_SEC))
         chips.append(self._chip(unc, '未分类', '#DC2626' if unc else '#16A34A'))
+        if summary.get('doubts'):
+            # 不是靠名单 / 证号直接认出来的:核对表「本次需要核对」页有清单
+            chips.append(self._chip(len(summary['doubts']), '需要核对(见核对表)', '#B45309'))
         if summary.get('account_summaries'):
             chips.append(self._chip(len(summary['account_summaries']), '份账户汇总'))
         if summary.get('tidied'):
@@ -2136,6 +2166,8 @@ class MainWindow(OrganizeMixin, QMainWindow):
             chips.append(self._chip(bad, '个包未解开', '#DC2626'))
         if summary.get('backups'):
             chips.append('&nbsp;原文件已备份')
+        if summary.get('pw_risk'):
+            chips.append('&nbsp;<span style="color:#B45309;">⚠ 密码本放在归档库 / 材料文件夹里,建议挪走(详见日志)</span>')
         self.lbl_result.setText(self._stamp() + ' '.join(chips))
         self.btn_res_unclassified.setVisible(bool(unc))
         reps = [r for r in summary.get('reports') or [] if r.endswith('.xlsx')]

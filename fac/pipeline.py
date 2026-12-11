@@ -91,7 +91,7 @@ class JobOptions:
 
 class PlanItem:
     __slots__ = ('src', 'fname', 'unit', 'action', 'targets', 'persons', 'via',
-                 'empty', 'category', 'new_name', 'auto_targets')
+                 'empty', 'category', 'new_name', 'auto_targets', 'doubt')
 
     def __init__(self, src, fname, unit, action, targets, persons=None, via=''):
         self.src = src            # 临时目录里的文件路径
@@ -105,6 +105,7 @@ class PlanItem:
         self.category = ''        # 资料类型(银行流水/其他数据),unit_mode=category 时用
         self.new_name = ''        # 精简后的文件名(预览显示用;实际以存放时为准)
         self.auto_targets = []    # 预览手改之前的自动分类结果(防重复导入用)
+        self.doubt = ''           # 非空 = 需要核对的原因(不是靠名单 / 证号直接认出来的)
 
     def display_target(self):
         if self.action == 'split':
@@ -112,6 +113,8 @@ class PlanItem:
         return '、'.join(self.targets)
 
     def preview_via(self):
+        if self.doubt and '手改' not in self.via:
+            return f'{self.via} · ⚠ {self.doubt}'
         if self.empty:
             return f'{self.via} · 疑似空值({self.empty})'
         if self.category:
@@ -287,7 +290,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
     summary = {'stats': {}, 'matrix': {}, 'files': 0, 'failed': 0,
                'dedup_skipped': 0, 'cancelled': False, 'reports': [],
                'empty_matrix': {}, 'empty': 0, 'reimport_skipped': 0,
-               'merged_into': 0}
+               'merged_into': 0, 'doubts': [], 'manual': 0, 'unclassified': 0}
     stats, matrix = summary['stats'], summary['matrix']
     empty_matrix = summary['empty_matrix']
 
@@ -403,6 +406,11 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         pw_abs = {os.path.normcase(os.path.abspath(p)) for p in opts.pw_files}
         loose_files = [x for x in loose_files
                        if os.path.normcase(os.path.abspath(x[0])) not in pw_abs]
+        for pwp in opts.pw_files:
+            risk = pw_book_risk(pwp, opts.out_dir, opts.inputs)
+            if risk:
+                tee(f'  [提醒] {os.path.basename(pwp)}:{risk}')
+                summary.setdefault('pw_risk', []).append(risk)
         txt_paths = list(opts.pw_files) + \
             [t for t in txt_paths if t not in opts.pw_files]
         if not archives and not loose_files:
@@ -556,11 +564,13 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                                          [p.folder for p in persons],
                                          persons, via))
                     continue
+                doubt = _roster_doubt(persons, via, fname, opts.copy_to_each)
                 if len(persons) > 1 and not opts.copy_to_each:
                     persons = persons[:1]
-                plan.append(PlanItem(fp, fname, unit, 'place',
-                                     [p.folder for p in persons],
-                                     persons, via))
+                pi = PlanItem(fp, fname, unit, 'place',
+                              [p.folder for p in persons], persons, via)
+                pi.doubt = doubt
+                plan.append(pi)
                 continue
             # 智能识别:name↔ID 映射(先按文件名,再按内容兜底)
             if imatch is not None:
@@ -569,8 +579,9 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                     m = imatch.match_content(get_text())
                 if m:
                     folder, sm_via = m
-                    plan.append(PlanItem(fp, fname, unit, 'place',
-                                         [folder], via=sm_via))
+                    pi = PlanItem(fp, fname, unit, 'place', [folder], via=sm_via)
+                    pi.doubt = _DOUBT_VIA.get(sm_via, '')
+                    plan.append(pi)
                     continue
             # 高级分类规则(名单/智能识别未命中 → 按文件类型/大小/时间/自定义字符/正则)
             if rules:
@@ -597,15 +608,17 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 # 文件名没有证号 → 内容里找(如"回执001.pdf"正文含证号)
                 ids = find_ids(get_text())
                 if ids:
-                    plan.append(PlanItem(fp, fname, unit, 'place',
-                                         [safe_folder_name(ids[0])],
-                                         via='内容证号'))
+                    pi = PlanItem(fp, fname, unit, 'place',
+                                  [safe_folder_name(ids[0])], via='内容证号')
+                    pi.doubt = _DOUBT_VIA['内容证号']
+                    plan.append(pi)
                     continue
             if cmatch is not None and use_content:
                 m = cmatch.match_content(get_text())
                 if m:
-                    plan.append(PlanItem(fp, fname, unit, 'place',
-                                         [m[0]], via=m[1]))
+                    pi = PlanItem(fp, fname, unit, 'place', [m[0]], via=m[1])
+                    pi.doubt = _DOUBT_VIA.get(m[1], '')
+                    plan.append(pi)
                     continue
             plan.append(PlanItem(fp, fname, unit, 'place', ['未分类'],
                                  via='未分类'))
@@ -645,6 +658,15 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 tee('已取消:未执行任何归档,输出目录未改动。')
                 summary['cancelled'] = True
                 return
+
+        # 本次统计:预览里手改几份、未分类几份、需要核对几份(不拦流程,只醒目列出)
+        summary['manual'] = sum(1 for i in plan if '手改' in i.via)
+        summary['unclassified'] = sum(1 for i in plan if i.targets == ['未分类'])
+        summary['doubts'] = [
+            {'fname': i.fname, 'unit': i.unit, 'target': i.display_target(),
+             'new_name': i.new_name or i.fname, 'via': i.via, 'reason': i.doubt,
+             'category': i.category}
+            for i in plan if i.doubt and '手改' not in i.via and i.targets != ['未分类']]
 
         # ---- 5. 执行归档 ----
         tee('开始归档文件...')
@@ -739,11 +761,22 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         tee('各文件夹文件数:')
         for k in sorted(stats):
             tee(f'  {k} : {stats[k]} 个')
+        tee(f'本次统计:需要核对 {len(summary["doubts"])} 个(不是靠名单或证号直接认出的),'
+            f'预览中手改 {summary["manual"]} 个,未分类 {summary["unclassified"]} 个。')
+        for d in summary['doubts'][:30]:
+            tee(f'  [需核对] {d["fname"]} → {d["target"]}:{d["reason"]}')
+        if len(summary['doubts']) > 30:
+            tee(f'  …… 共 {len(summary["doubts"])} 个,完整清单见反馈核对表.xlsx 的「本次需要核对」页')
 
         # 核对表按归档记录累计:历次导入的反馈都在一张表里
         cum, cum_empty = lib.cumulative_matrix()
         reports = write_matrix_report(opts.out_dir, cum or matrix, tee,
-                                      empty=cum_empty if cum else empty_matrix)
+                                      empty=cum_empty if cum else empty_matrix,
+                                      doubts=summary['doubts'],
+                                      run_stats={'files': summary['files'],
+                                                 'doubts': len(summary['doubts']),
+                                                 'manual': summary['manual'],
+                                                 'unclassified': summary['unclassified']})
         if opts.short_names or summary.get('sync', {}).get('moved'):
             nm = write_name_map(opts.out_dir, lib.file_records(), tee)
             if nm:
@@ -784,6 +817,54 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             done_cb(summary)
 
 
+# 不是靠名单 / 文件名里的证号直接认出来的:醒目列出,请人核对(不拦流程)
+_DOUBT_VIA = {
+    '所在文件夹/压缩包名': '文件名里没有人名,按所在文件夹 / 压缩包名推测',
+    '内容': '文件名里没有人名,是在文件内容里找到的',
+    '内容证号': '文件名里没有证号,是在文件内容里找到的证号',
+    '智能(候选姓名)': '智能识别出的人名,没有证号印证',
+    '智能(姓名→证号)': '文件名只有姓名,证号是从其他文件对上的',
+    '智能(内容证号)': '文件名里没有证号,是在文件内容里找到的证号',
+    '智能(内容姓名)': '文件名里没有人名,是在文件内容里找到的人名',
+    '企业(内容信用代码)': '文件名里没有企业信息,是在文件内容里找到的信用代码',
+    '企业(内容名称)': '文件名里没有企业信息,是在文件内容里找到的企业名称',
+}
+
+
+def _roster_doubt(persons, via, fname, copy_to_each):
+    """按名单认出来的文件,哪些还需要人核对。"""
+    if len(persons) > 1 and not copy_to_each:
+        others = '、'.join(p.name for p in persons[1:4])
+        return f'{"文件名" if via == "文件名" else "这里"}同时出现了几个人,只放到了第一个({persons[0].name}),另有:{others}'
+    if via in _DOUBT_VIA:
+        return _DOUBT_VIA[via]
+    p = persons[0]
+    if p.from_lib and not any(i in fname.upper() for i in p.ids):
+        return f'文件名里只有姓名「{p.name}」,按姓名并入了归档库里已有的这个人'
+    return ''
+
+
+def pw_book_risk(pw_path, out_dir='', inputs=()):
+    """密码本放在归档库或材料文件夹里时返回提醒(工具不保存密码,但密码本本身是明文)。"""
+    if not pw_path:
+        return ''
+    pw = os.path.normcase(os.path.abspath(pw_path))
+
+    def inside(d):
+        if not d:
+            return False
+        d = os.path.normcase(os.path.abspath(d))
+        return pw == d or pw.startswith(d.rstrip(os.sep) + os.sep)
+    if out_dir and inside(out_dir):
+        return ('密码本放在归档库里:归档库会整体拷给别人或导入 Case Intel,密码会跟着一起流出。'
+                '建议挪到只有自己能访问的位置(如个人文档),再重新选一次。')
+    for d in inputs or ():
+        if os.path.isdir(d) and inside(d):
+            return ('密码本放在材料文件夹里:材料文件夹常被整体拷走或删除,密码本容易一起流出或丢失。'
+                    '建议挪到只有自己能访问的位置。')
+    return ''
+
+
 def library_people(lib_or_dir):
     """归档库里已有的人员 / 企业:[(名称, 证号或信用代码)]。只有证号、没有名称的不算
     (证号本来就会自动识别);同名的几个人都不算(只凭姓名分不清是谁)。"""
@@ -808,6 +889,8 @@ def _roster_with_library(roster, lib):
     known_ids = {i for p in roster.persons for i in p.ids}
     extra = [Person(n, [c] if c else []) for n, c in library_people(lib)
              if n not in known_names and not (c and c in known_ids)]
+    for p in extra:
+        p.from_lib = True
     if not extra:
         return roster, 0
     return Roster(list(roster.persons) + extra), len(extra)

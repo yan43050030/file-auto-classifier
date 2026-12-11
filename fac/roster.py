@@ -21,9 +21,10 @@ _SEP_RE = re.compile(r'[,，;；\t]|\s+')
 
 
 class Person:
-    __slots__ = ('name', 'ids', 'aliases', 'folder')
+    __slots__ = ('name', 'ids', 'aliases', 'folder', 'from_lib')
 
     def __init__(self, name, ids=None, aliases=None):
+        self.from_lib = False       # True = 归档库里已有的人自动加进来的(不是名单里写的)
         self.name = str(name).strip()
         self.ids = [str(i).strip().upper() for i in (ids or []) if str(i).strip()]
         self.aliases = [str(a).strip() for a in (aliases or []) if str(a).strip()]

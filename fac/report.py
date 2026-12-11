@@ -56,7 +56,7 @@ def write_name_map(out_dir, records, log=None):
     return p
 
 
-def write_matrix_report(out_dir: str, matrix: dict, log, empty=None):
+def write_matrix_report(out_dir: str, matrix: dict, log, empty=None, doubts=None, run_stats=None):
     """matrix: {(folder, unit): count}。生成 CSV(Excel 可直接打开);
     装了 openpyxl 时同时生成 xlsx。返回生成的文件路径列表。
 
@@ -131,6 +131,8 @@ def write_matrix_report(out_dir: str, matrix: dict, log, empty=None):
             ws.append(['说明:空白(黄)= 该单位未反馈此人;「疑似空」(灰)= 已反馈但文件很小、'
                        '看起来无信息(文件在此人目录的「疑似空值」里);'
                        '「3(空2)」= 共 3 个文件,其中 2 个疑似空值。'])
+        if run_stats is not None:
+            _doubt_sheet(wb, doubts or [], run_stats)
         xlsx_path = _fixed_path(out_dir, '反馈核对表.xlsx')
         wb.save(xlsx_path)
         written.append(xlsx_path)
@@ -139,6 +141,37 @@ def write_matrix_report(out_dir: str, matrix: dict, log, empty=None):
     except Exception as e:
         log(f'  [提示] 生成 xlsx 核对表失败(已生成 CSV): {e}')
     return written
+
+
+def _doubt_sheet(wb, doubts, st):
+    """「本次需要核对」页:不是靠名单或证号直接认出来的文件,方便事后抽查。"""
+    from openpyxl.styles import Font, PatternFill, Alignment
+    ws = wb.create_sheet('本次需要核对')
+    ws.append([f'本次归档 {st.get("files", 0)} 个文件:需要核对 {st.get("doubts", 0)} 个,'
+               f'预览中手改 {st.get("manual", 0)} 个,未分类 {st.get("unclassified", 0)} 个。'])
+    ws['A1'].font = Font(bold=True)
+    ws.append(['「需要核对」= 不是靠名单或文件名里的证号直接认出来的(按文件夹名推测、内容里找到、'
+               '智能识别、只凭姓名并入归档库、同时出现几个人只放了第一个)。'
+               '已经按自动结果归档,请抽查;放错的直接在归档库里挪,再点「同步归档记录」。'])
+    ws.append([])
+    head = ['文件名', '来源单位', '归入文件夹', '资料类型', '存为', '命中方式', '为什么要核对']
+    ws.append(head)
+    for c in ws[ws.max_row]:
+        c.font = Font(bold=True)
+        c.fill = PatternFill('solid', fgColor='FDE68A')
+    if not doubts:
+        ws.append(['本次没有需要核对的文件。'])
+    for d in doubts:
+        ws.append([d.get('fname', ''), d.get('unit', ''), d.get('target', ''),
+                   d.get('category', ''), d.get('new_name', ''), d.get('via', ''),
+                   d.get('reason', '')])
+    for col, w in zip('ABCDEFG', (40, 22, 26, 10, 40, 18, 50)):
+        ws.column_dimensions[col].width = w
+    for row in ws.iter_rows(min_row=5):
+        row[6].alignment = Alignment(wrap_text=True, vertical='top')
+    ws.freeze_panes = 'A5'
+    if doubts:
+        wb.move_sheet(ws, offset=-(len(wb.sheetnames) - 1) + 1)
 
 
 # ==================== 「文件整理」模式的整理报告 ====================
