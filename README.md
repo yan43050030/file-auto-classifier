@@ -67,6 +67,7 @@
 ```bash
 # 界面依赖 PySide6;其余第三方依赖都是可选的,缺什么降级什么
 pip install -r requirements.txt
+# 想和发布的 exe 用完全相同的版本(Python 3.12):pip install -r requirements-lock.txt
 python 文件自动分类工具.py            # 图形界面
 python 文件自动分类工具.py -h         # 命令行用法
 ```
@@ -90,7 +91,7 @@ python 文件自动分类工具.py -i a.zip b.rar -o out --kw 张三 --kw "李�
 ## 打包成免安装 EXE
 
 ```bash
-pip install pyinstaller -r requirements.txt
+pip install -r requirements-lock.txt     # 锁定版本,含 pyinstaller;和 GitHub 打包用的一致
 
 pyinstaller --onefile --windowed --name 文件自动分类工具V5.4.1 ^
   --icon app.ico --add-data "app.ico;." --add-binary "UnRAR.exe;." ^

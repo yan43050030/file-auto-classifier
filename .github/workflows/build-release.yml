@@ -29,7 +29,10 @@ jobs:
         shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install pyinstaller pytest xlwt -r requirements.txt
+          # 按锁定版本装,每次打出来的 exe 用的是同一套依赖
+          pip install -r requirements-lock.txt
+          pip check
+          echo "实际安装的版本:" && pip freeze
 
       - name: 在 Windows 上跑单元测试(含界面无头冒烟)
         shell: bash

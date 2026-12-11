@@ -25,9 +25,8 @@ jobs:
       - name: 安装测试依赖
         run: |
           python -m pip install --upgrade pip
-          pip install pytest pyzipper py7zr rarfile send2trash \
-                      openpyxl python-docx pdfplumber xlrd xlwt olefile \
-                      PySide6 pandas lxml python-calamine
+          # 和打包 exe 用同一份锁定版本
+          pip install -r requirements-lock.txt
 
       - name: 运行单元测试(含界面无头冒烟)
         env:
