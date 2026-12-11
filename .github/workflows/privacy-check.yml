@@ -1,0 +1,30 @@
+name: 保密检查
+
+# 防止误提交真实数据(流水、名单、密码本、归档记录……)和密钥:
+# 一旦推到 GitHub,删提交也删不干净,所以在这里挡住。
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: privacy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 不许提交数据文件(表格、压缩包、名单、归档记录……)
+        run: python3 scripts/check_no_data.py
+
+      - name: 密钥扫描(gitleaks,全部提交历史)
+        run: |
+          curl -sSL -o gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz
+          echo "ba6dbb656933921c775ee5a2d1c13a91046e7952e9d919f9bac4cec61d628e7d  gitleaks.tgz" | sha256sum -c -
+          tar xzf gitleaks.tgz gitleaks
+          ./gitleaks detect --source . --no-banner --redact -v

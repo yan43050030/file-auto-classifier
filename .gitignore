@@ -22,3 +22,40 @@ _test_*.py
 
 # Claude Code 本地配置
 .claude/
+
+# ── 保密:真实数据一律不进仓库(也有 CI「保密检查」把关) ──
+# 流水 / 名单 / 材料 / 压缩包 / 数据库 / 加密库
+*.xlsx
+*.xlsm
+*.xls
+*.et
+*.csv
+*.zip
+*.rar
+*.7z
+*.pdf
+*.docx
+*.doc
+*.wps
+*.sqlite
+*.sqlite3
+*.enc
+*.jsonl
+# 本工具 / 办案中产生、可能含个人信息的文件和文件夹
+*名单*
+*密码*
+分类日志_*
+整理台账_*
+整理报告*
+整理历史*
+反馈核对表*
+文件名对照表*
+账户汇总_*
+人员往来_*
+分类结果/
+整理结果_*/
+原文件备份_*/
+# 测试样例(虚构数据)照常入库
+!tests/fixtures/**
+!**/e2e/fixtures/**
+!backend/services/identity_lookup/data/*.csv
