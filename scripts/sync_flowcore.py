@@ -57,6 +57,21 @@ def main(ci: Path) -> None:
         HEADER + '"""人名 / 单位名判断(摘自 Case Intel fund_review.rules)。"""\n'
         "from __future__ import annotations\n\nimport re\n\n" + part.rstrip() + "\n", "utf-8")
 
+    # 农历换算 + 特殊日期 / 特定金额(账户汇总「可疑交易」页粗筛节日转账用,与资金审查同一套)
+    lu = (svc / "lunar.py").read_text("utf-8")
+    assert "backend." not in lu
+    (DST / "lunar.py").write_text(HEADER + lu, "utf-8")
+    part = _extract(rl, r"^LOVE_AMOUNTS: ", r"^_ORG_WORDS = ")
+    part = re.sub(r"\n# ═+\n# 三、[^\n]*\n# ═+\n*$", "\n", part.rstrip() + "\n")
+    part = part.replace("from backend.services import lunar as _L", "from . import lunar as _L")
+    assert "backend." not in part
+    (DST / "festivals.py").write_text(
+        HEADER + '"""特定金额、特殊日期(摘自 Case Intel fund_review.rules)。"""\n'
+        "from __future__ import annotations\n\nfrom datetime import date\nfrom typing import Optional\n\n"
+        "# ═══════════════════════════════════════════════════════════\n# 一、特定金额\n"
+        "# ═══════════════════════════════════════════════════════════\n"
+        "# 金额以\"分\"为单位。\n" + part.rstrip() + "\n", "utf-8")
+
     # 理财 / 证券 / 定期 往返判断:关键词摘自资金审查(money_follow,那里还依赖数据库,只取词表)
     mf = (svc / "flow_analysis" / "money_follow.py").read_text("utf-8")
     part = _extract(mf, r"^_KW_FEE = ", r"^def _norm_name")

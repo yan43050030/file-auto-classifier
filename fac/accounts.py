@@ -367,7 +367,17 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None):
     })
     accts.sort(key=lambda a: (not _cny(a['currency']), a['status'] != '有流水',
                               a['bank'], a['account'] or a['card']))
+    sus, sus_counts = [], {}
+    try:
+        from . import suspicious
+        sus, sus_counts = suspicious.screen(
+            parsed, [n for a in accts for n in (a['account'], a['card']) if n],
+            [a['name'] for a in accts if a['name']] + ([who_name] if who_name else []))
+    except Exception as e:          # 粗筛出错不影响汇总表本身
+        if log:
+            log(f'  [提示] 可疑交易粗筛出错,已跳过:{e}')
     return {'accounts': accts, 'total': t, 'files': files, 'flow_paths': flow_paths,
+            'suspicious': sus, 'suspicious_counts': sus_counts,
             'parsed_by_path': by_path,
             'dup_paths': dup_paths,
             'between': r.get('between') or []}
@@ -433,6 +443,10 @@ def write_xlsx(r, path, who=''):
         '外币账户单列,不计入人民币合计。',
         '本表由「文件自动分类工具」按银行流水目录里的文件自动生成,每次导入新反馈后重新生成,请勿在此表上手改。',
     ]
+    if r.get('suspicious_counts'):
+        n = sum(r['suspicious_counts'].values())
+        notes.insert(0, f'可疑交易粗筛:{n} 笔(大额存取现、和不常往来个人的大额转账、节日前后给个人的转账),'
+                        f'见「可疑交易」页。')
     for n in notes:
         ws.append([n])
     money_cols = {pos[k] for k in _MONEY}
@@ -453,6 +467,10 @@ def write_xlsx(r, path, who=''):
     for rr in range(total_row + 2, ws.max_row + 1):
         ws.cell(rr, 1).font = gray
     ws.auto_filter.ref = f'A1:{ws.cell(1, ws.max_column).column_letter}{1 + len(r["accounts"])}'
+
+    if r.get('suspicious_counts'):
+        from . import suspicious
+        suspicious.write_sheet(wb, r.get('suspicious') or [], r['suspicious_counts'], r['accounts'])
 
     if r.get('between'):
         bw = wb.create_sheet('账户之间往来')
