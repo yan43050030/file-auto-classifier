@@ -12,7 +12,7 @@ import tempfile
 import datetime
 import traceback
 
-from .util import unique_path, safe_folder_name, long_path, delete_to_trash, sha1_of
+from .util import unique_path, safe_folder_name, long_path, delete_to_trash, sha1_of, retry_io
 from .password import PasswordManager, load_password_candidates
 from .idcard import find_ids
 from .rules import Rule, match_rules
@@ -367,9 +367,9 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             name = with_date(name, date)
         dst = unique_path(base, name)
         if move:
-            shutil.move(long_path(src), long_path(dst))
+            retry_io(shutil.move, long_path(src), long_path(dst))
         else:
-            shutil.copy2(long_path(src), long_path(dst))
+            retry_io(shutil.copy2, long_path(src), long_path(dst))
         lib.record(folder, unit or '', fname, digest, cat, sub == BUCKET_EMPTY,
                    os.path.relpath(dst, opts.out_dir), auto_folder=auto)
         key = (folder, unit or '')

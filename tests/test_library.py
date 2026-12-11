@@ -384,3 +384,23 @@ def test_ledger_records_who_for_case_intel(tmp_path):
     c = by[f'某某科技有限公司_{co}_纳税信息.txt']
     assert c['kind'] == 'company' and c['who_code'] == co and c['who_name'] == '某某科技有限公司'
     assert 'kind' not in by['无关回执.txt']                     # 未分类不是归属对象
+
+
+def test_locked_file_is_retried_not_treated_as_new(tmp_path, monkeypatch):
+    """Windows 杀毒软件扫描刚解压的文件时会短暂占用:稍等再试,不能当成"没导入过"再放一份。"""
+    import builtins
+    from fac import util
+    f = tmp_path / 'a.txt'
+    f.write_text('内容', encoding='utf-8')
+    real_open = builtins.open
+    fails = {'n': 2}
+
+    def flaky_open(path, *a, **k):
+        if str(path).endswith('a.txt') and fails['n'] > 0:
+            fails['n'] -= 1
+            raise PermissionError(13, '另一个程序正在使用此文件')
+        return real_open(path, *a, **k)
+    monkeypatch.setattr(builtins, 'open', flaky_open)
+    monkeypatch.setattr('time.sleep', lambda s: None)
+    assert util.sha1_of(str(f)) == __import__('hashlib').sha1('内容'.encode('utf-8')).hexdigest()
+    assert fails['n'] == 0

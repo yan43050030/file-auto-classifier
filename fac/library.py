@@ -192,7 +192,8 @@ class Library:
         是否已有同名且内容相同的文件。"""
         try:
             digest = sha1_of(src)
-        except OSError:
+        except OSError as e:
+            self.log(f'  [提示] 读不了 {name}({e}),判断不了是否导入过,按新文件处理')
             return False, ''
         k = (unit_key(unit), name, digest)
         if (self._who(folder),) + k in self._imported:

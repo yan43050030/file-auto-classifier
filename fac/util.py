@@ -61,8 +61,26 @@ def read_text_any_encoding(path: str):
     return None
 
 
-def sha1_of(path: str, chunk: int = 1 << 20) -> str:
-    """计算文件 SHA-1,用于跨单位重复文件去重。"""
+def retry_io(fn, *args, tries=8, delay=0.25, **kw):
+    """文件操作遇到「被占用」时稍等再试。
+
+    Windows 上刚解压出来的文件常被杀毒软件(Windows Defender 等)扫描,扫描那一下打开 / 移动会报
+    PermissionError(WinError 32 / 33,文件被另一进程使用)。以前读不了就当"没导入过"重放一份,
+    偶尔会多出重复文件;现在最多等约 2 秒。文件不存在等其他错误照常抛出。"""
+    import time
+    for k in range(tries):
+        try:
+            return fn(*args, **kw)
+        except PermissionError:
+            if k == tries - 1:
+                raise
+        except OSError as e:
+            if getattr(e, 'winerror', None) not in (32, 33) or k == tries - 1:
+                raise
+        time.sleep(delay)
+
+
+def _sha1_once(path, chunk):
     h = hashlib.sha1()
     with open(long_path(path), 'rb') as f:
         while True:
@@ -71,6 +89,11 @@ def sha1_of(path: str, chunk: int = 1 << 20) -> str:
                 break
             h.update(b)
     return h.hexdigest()
+
+
+def sha1_of(path: str, chunk: int = 1 << 20) -> str:
+    """计算文件 SHA-1,用于跨单位重复文件去重(文件暂时被占用时稍等再试)。"""
+    return retry_io(_sha1_once, path, chunk)
 
 
 def delete_to_trash(path: str) -> str:
