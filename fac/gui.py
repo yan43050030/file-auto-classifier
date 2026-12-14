@@ -1113,12 +1113,16 @@ class MainWindow(OrganizeMixin, QMainWindow):
                 QMessageBox.information(self, '清洗银行流水',
                                         f'归档库里还没有「银行流水」:\n{d}\n\n先归档一批银行反馈再来清洗。')
                 return
-            names = '、'.join(os.path.basename(p) for p, _s, _f in items[:5]) + \
-                (f' 等 {len(items)} 个' if len(items) > 5 else '')
+            ppl = [p for p, sub, _f in items if sub]
+            unc = len(ppl) < len(items)
+            names = '、'.join(os.path.basename(p) for p in ppl[:5]) + \
+                (f' 等 {len(ppl)} 个' if len(ppl) > 5 else '')
             r = QMessageBox.question(
                 self, '清洗银行流水',
                 f'清洗这个归档库里的银行流水:\n{d}\n\n'
-                f'共 {len(items)} 个人员/企业有「银行流水」:{names}\n'
+                f'共 {len(ppl)} 个人员/企业有「银行流水」:{names}\n'
+                + ('另有「未分类」里的流水:也整理(加整理页、透视表),没认出是谁,不写账户汇总表。\n'
+                   if unc and tidy else '') +
                 f'将读取他们历次导入的全部流水,{what}。\n\n文件多时需要一些时间,可随时取消。继续?',
                 QMessageBox.Yes | QMessageBox.No)
             if r != QMessageBox.Yes:

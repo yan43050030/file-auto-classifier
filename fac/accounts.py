@@ -29,6 +29,7 @@ SUMMARY_PREFIX = '账户汇总_'
 TIDY_DIR = '流水整理版'          # V5.1 的整理版文件夹(旧结果,照样不读)
 TIDY_SUFFIX = '_整理'
 ORIG_DIR = '流水原件'            # 流水整理前的原件留底
+UNCLS = '未分类'                 # 归档库里没认出是谁的文件:里面的流水也整理,但不写账户汇总表
 GEN_SHEETS = ('整理后流水', '对手透视', '透视数据', '透视表')
 _SKIP_DIRS = (TIDY_DIR, ORIG_DIR)
 
@@ -695,8 +696,15 @@ def plan_folder(path):
             people.append((sub, FLOW_SUB, True))
     from .library import LEDGER_NAME
     if people or os.path.isfile(long_path(os.path.join(path, LEDGER_NAME))):
+        unc = os.path.join(path, UNCLS)
+        if flow_files(unc) if os.path.isdir(long_path(unc)) else False:
+            people.append((unc, '', False))  # 未分类里的流水:只整理(没认出是谁,不写账户汇总表)
         return 'library', people             # 归档库(哪怕还没有银行流水)不能当普通文件夹整个读
     return 'plain', [(path, '', False)]
+
+
+def _uncls_dirs(items):
+    return {pdir for pdir, sub, _f in items if not sub and os.path.basename(os.path.normpath(pdir)) == UNCLS}
 
 
 def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cancel=None, workers=None,
@@ -712,12 +720,19 @@ def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cance
         res['failed'].append(path)
         return res
     what = '、'.join(x for x, on in (('账户汇总表', summary), ('流水整理', tidy)) if on)
-    desc = {'library': f'归档库,共 {len(items)} 个人员/企业有「银行流水」',
+    unc = _uncls_dirs(items)
+    if not tidy:
+        items = [it for it in items if it[0] not in unc]     # 只做汇总表时,未分类不用读
+        unc = set()
+    n_people = len(items) - len(unc)
+    res['people'] = n_people
+    desc = {'library': f'归档库,共 {n_people} 个人员/企业有「银行流水」'
+                       + (',另有「未分类」里的流水(只整理,不写账户汇总表)' if unc else ''),
             'person': '单个人员/企业', 'plain': '普通文件夹(里面的流水当作同一个对象汇总)'}[kind]
     log(f'生成{what}:{path}\n  识别为{desc}')
     try:
         got = clean_many(items, summary=summary, tidy=tidy, log=log, progress=progress,
-                         cancel=cancel, workers=workers, monitor=monitor)
+                         cancel=cancel, workers=workers, monitor=monitor, no_summary=unc)
     except Cancelled:
         res['cancelled'] = True
         log('已取消。已清洗的保留,没做完的流水没有改动。')
@@ -941,7 +956,7 @@ def _proc_tidy(conn, path, flow_dir):
 
 
 def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=None, workers=None,
-               monitor=None, only=None):
+               monitor=None, only=None, no_summary=()):
     """多个人员 / 企业的银行流水一起清洗。items:[(人员文件夹, 'banks子目录' 或 '', 户名可补)]。
 
     - 先给每个人写账户汇总表(小的人先做),再整理各份流水:小文件先整理,几份同时进行;
@@ -950,6 +965,7 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
     - 同时做几份看 CPU 核数(最多 4),并按可用内存控制(大流水整理时 5 万笔约 1.6 GB);
     - 取消:不再开始新的,正在做的做完为止(不会写一半)。
     - only:只整理这些流水(路径集合),用于「整理上次跳过的大流水」。
+    - no_summary:这些文件夹只整理流水、不写账户汇总表(「未分类」:里面的流水不是同一个人的)。
     返回 {人员文件夹: {'out', 'r', 'tidied', 'skipped', 'done', 'failed_tidy', 'error'}};
     skipped / failed_tidy 是 [(路径, 笔数, 大小)],done 是整理好(或早已整理)的路径。取消时抛 Cancelled。"""
     import heapq
@@ -960,6 +976,7 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
     results = {pdir: {'out': None, 'r': None, 'tidied': 0, 'skipped': [], 'done': [], 'failed_tidy': [],
                       'error': ''} for pdir, _s, _f in items}
     only = {os.path.normcase(os.path.normpath(x)) for x in only} if only is not None else None
+    no_summary = set(no_summary or ())
     job_info = {}                            # 路径 → (笔数, 大小)
     flow_dir_of = {pdir: (os.path.join(pdir, sub) if sub else pdir) for pdir, sub, _f in items}
     item_of = {it[0]: it for it in items}
@@ -992,7 +1009,9 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
         for m in logs:
             log(m)
         results[pdir]['out'], results[pdir]['r'] = out, light
-        if light:
+        if light and pdir in no_summary:
+            log(f'  {short(pdir)}:认出 {len(light.get("flow_paths") or [])} 份流水(没认出是谁,只整理,不写账户汇总表)')
+        elif light:
             t = light['total']
             bad = sum(1 for f in light['files'] if not f['ok'])
             log(f'  {short(pdir)}: {t["accounts"]} 个账户(有流水 {t["with_flow"]} 个),'
@@ -1062,7 +1081,7 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                 running[object()] = ('s', pdir, f'{short(pdir)} 账户汇总', 0)
                 report()
                 try:
-                    on_summary(pdir, *_job_summary(pdir, sub, fill, summary))
+                    on_summary(pdir, *_job_summary(pdir, sub, fill, summary and pdir not in no_summary))
                 except Exception as e:
                     results[pdir]['error'] = str(e)[:200]
                     log(f'  [提示] {short(pdir)} 的账户汇总生成失败: {e}')
@@ -1133,7 +1152,7 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                     if running and used + cost > budget:
                         break
                     (pdir, sub, fill), _sz = sum_queue.pop(0)
-                    f = pool.submit(_job_summary, pdir, sub, fill, summary)
+                    f = pool.submit(_job_summary, pdir, sub, fill, summary and pdir not in no_summary)
                     running[f] = ('s', pdir, f'{short(pdir)} 账户汇总', cost)
                 else:
                     size, _n, pdir, fp, nrec = tidy_heap[0]
@@ -1368,7 +1387,8 @@ def run_pending(root, summary=True, log=print, progress=None, cancel=None, worke
         log(f'  {e["file"]}({e.get("rows", 0):,} 笔,{e.get("why", "")} 于 {e.get("at", "")})')
     try:
         got = clean_many(items, summary=summary, tidy=True, log=log, progress=progress, cancel=cancel,
-                         workers=workers, monitor=monitor, only=[e['path'] for e in entries])
+                         workers=workers, monitor=monitor, only=[e['path'] for e in entries],
+                         no_summary=_uncls_dirs(items))
     except Cancelled:
         res['cancelled'] = True
         log('已取消。没做完的流水没有改动,仍在待整理清单里。')

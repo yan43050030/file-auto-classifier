@@ -688,3 +688,50 @@ def test_pending_drops_files_tidied_or_removed_elsewhere(tmp_path):
     A.build(str(lib / '小人0'), summary=False, tidy=True)          # 在别处整理好了
     big.unlink()                                                    # 手动删了
     assert A.load_pending(str(lib)) == []
+
+
+def test_unclassified_flows_tidied_without_summary(tmp_path):
+    """归档库「未分类」里的流水也整理(整理页、透视表,原件留底),但不写账户汇总表;不是流水的文件不动。"""
+    import openpyxl
+    from fac.library import LEDGER_NAME
+    lib = tmp_path / 'lib'
+    p = lib / f'张三_{ID}' / '银行流水'; p.mkdir(parents=True)
+    (p / '建行.xlsx').write_bytes(ccb_xlsx())
+    unc = lib / '未分类'; unc.mkdir()
+    (unc / '某银行交易明细.csv').write_bytes(icbc_csv())
+    (unc / '情况说明.docx').write_bytes(b'x')
+    (lib / LEDGER_NAME).write_text('', encoding='utf-8')
+    kind, items = A.plan_folder(str(lib))
+    assert kind == 'library' and (str(unc), '', False) in items
+    logs = []
+    res = A.run_on_folder(str(lib), log=logs.append, workers=1)
+    assert res['tidied'] == 2 and len(res['summaries']) == 1          # 张三一份汇总;未分类没有
+    assert not list(unc.glob('账户汇总_*'))
+    wb = openpyxl.load_workbook(unc / '某银行交易明细.xlsx')
+    assert '整理后流水' in wb.sheetnames and wb['透视表']._pivots
+    assert (unc / A.ORIG_DIR / '某银行交易明细.csv').is_file() and (unc / '情况说明.docx').is_file()
+    assert any('未分类:认出 1 份流水' in x for x in logs)
+    res = A.run_on_folder(str(lib), summary=True, tidy=False, log=lambda x: None, workers=1)
+    assert res['people'] == 1                                          # 只做汇总表时不读未分类
+
+
+def test_pipeline_tidies_unclassified_flows(tmp_path):
+    """归档时没认出是谁、进了「未分类」的流水,也加整理页和透视表;归档记录跟到新文件名,同步不报丢失。"""
+    import openpyxl
+    src = tmp_path / 'in'; src.mkdir()
+    with zipfile.ZipFile(src / '建设银行.zip', 'w') as z:
+        z.writestr(f'张三_{ID}_交易流水.xlsx', ccb_xlsx())
+        z.writestr('查询结果明细.csv', icbc_csv())                     # 文件名和内容都看不出是谁
+    out = tmp_path / 'out'
+    res = _run(JobOptions([str(src)], str(out), Roster.from_text(f'张三,{ID}'), intelligent=False,
+                          content_match=False, auto_id=False,
+                          unit_mode='category', account_summary=True, tidy_flows=True))
+    unc = out / '未分类'
+    got = [f for f in unc.rglob('*.xlsx') if A.ORIG_DIR not in f.parts]
+    assert got, list(unc.rglob('*'))
+    wb = openpyxl.load_workbook(got[0])
+    assert '整理后流水' in wb.sheetnames and wb['透视表']._pivots
+    assert not list(unc.rglob('账户汇总_*')) and len(res['account_summaries']) == 1
+    assert res['tidied'] == 2
+    st = Library(str(out)).sync()
+    assert st['gone'] == 0 and st['unregistered'] == 0

@@ -908,10 +908,14 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
     tee(f'\n正在为 {len(folders)} 个人员/企业生成{what}(读取各自银行流水目录里的全部流水)...')
     ck()
     items = [(os.path.join(opts.out_dir, f), CAT_FLOW, True) for f in folders]
+    unc = os.path.join(opts.out_dir, accounts.UNCLS)
+    if opts.tidy_flows and summary.get('unclassified') and accounts.flow_files(unc):
+        items.append((unc, '', False))       # 未分类里的流水也整理(没认出是谁,不写账户汇总表)
     try:
         got = accounts.clean_many(items, summary=opts.account_summary, tidy=opts.tidy_flows,
                                   log=tee, progress=progress, cancel=getattr(ck, 'event', None),
-                                  workers=opts.flow_workers, monitor=opts.flow_monitor)
+                                  workers=opts.flow_workers, monitor=opts.flow_monitor,
+                                  no_summary={unc})
     except accounts.Cancelled:
         raise Cancelled
     made = [g['out'] for g in got.values() if g['out']]
