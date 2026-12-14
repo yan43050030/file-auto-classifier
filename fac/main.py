@@ -5,6 +5,9 @@ import sys
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == '--selftest':
+        from .selftest import main_if_selftest
+        main_if_selftest()
     if len(sys.argv) > 1:
         from .cli import main as cli_main
         cli_main()

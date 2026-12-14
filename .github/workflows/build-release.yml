@@ -60,6 +60,20 @@ jobs:
             文件自动分类工具.py
           ls -l dist/
 
+      - name: 启动打好的 exe 自检(启动不了就不发布)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $exe = Get-ChildItem dist/*.exe | Select-Object -First 1
+          $out = Join-Path $env:RUNNER_TEMP 'selftest.txt'
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList @('--selftest', $out) -Wait -PassThru
+          if (-not (Test-Path $out)) { throw "exe 没有启动起来(没生成自检结果),退出码 $($p.ExitCode)" }
+          Get-Content $out -Encoding UTF8
+          if ($p.ExitCode -ne 0 -or (Get-Content $out -Encoding UTF8 -TotalCount 1) -ne 'OK') {
+            throw "exe 自检失败,退出码 $($p.ExitCode)"
+          }
+          Get-FileHash $exe.FullName -Algorithm SHA256 | Format-List
+
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
