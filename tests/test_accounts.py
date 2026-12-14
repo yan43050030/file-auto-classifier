@@ -299,6 +299,26 @@ def test_tidy_adds_real_pivot_table(tmp_path):
     data = list(wb['透视数据'].iter_rows(values_only=True))
     assert data[0][:7] == ('交易日期', '年月', '年', '本方户名', '本方账户', '收付', '金额')
     assert len(data) == 5 and sum(r[9] for r in data[1:]) == pytest.approx(3499.9)
+    head = list(data[0])                         # 后面接原表行号和原表全部列(原样),双击明细也带
+    assert '原表行号' in head and '交易柜员号' in head and '交易类型(原表)' in head
+    first = dict(zip(head, data[1]))
+    assert first['原表行号'] == '5' and first['交易金额'] == '5000.30' and first['交易柜员号']
+    assert '原表全部' in wb['透视表']['D1'].value
+
+
+def test_pivot_note_lists_rows_not_counted(tmp_path):
+    """原表里没算作交易的行(失败、金额为 0……)在透视表页顶写明原因和行号。"""
+    import openpyxl
+    from flow_samples import simple_csv
+    d = tmp_path / f'张三_{ID}' / '银行流水'
+    d.mkdir(parents=True)
+    rows = [('2024-01-0%d' % i, '10:00:00', 100 * i, '', 1000 + 100 * i, '李四', '6222', '转账') for i in range(1, 4)]
+    rows.append(('2024-01-05', '10:00:00', '0', '', 1300, '李四', '6222', '转账'))
+    (d / '【工行】张三.csv').write_bytes(simple_csv('张三', '6222020000000000999', rows))
+    A.build(str(d.parent), summary=False, tidy=True)
+    wb = openpyxl.load_workbook(d / '【工行】张三.xlsx')
+    note = wb['透视表']['D1'].value
+    assert '金额为 0 1 行(行号 5)' in note and wb['透视数据'].max_row == 4
 
 
 def test_old_pivot_upgraded_counts_and_net(tmp_path):

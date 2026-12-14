@@ -51,8 +51,57 @@ def cp_sheet_rows(res):
     return len(keys)
 
 
-def rows_from_records(res, bank=''):
-    """SP.ParseResult → 透视数据的行(按时间排好)。"""
+_EXTRA_KEYS = {'branch', 'cp_bank', 'currency'}      # 识别时补进 raw 的英文键,不是原表的列
+
+
+def raw_columns(res):
+    """原表的全部列(按原表顺序;某行这一列是空的不影响顺序)。"""
+    order: list = []
+    seen = set()
+    for r in res.records:
+        prev = None
+        for k in (r.get('raw') or {}):
+            if k in _EXTRA_KEYS or str(k).startswith('Unnamed'):
+                continue
+            if k not in seen:
+                seen.add(k)
+                order.insert(order.index(prev) + 1 if prev in seen and prev in order else len(order), k)
+            prev = k
+    return order
+
+
+def table(res, bank=''):
+    """透视数据的 (字段, 行):前面是整理好的字段,后面是「原表行号」和原表全部列(原样,文字)。"""
+    raw_cols = raw_columns(res)
+    mine = {f for f, _ in FIELDS} | {'原表行号'}
+    fields = list(FIELDS) + [('原表行号', 's')]
+    used = set(mine)
+    for h in raw_cols:                         # 和整理好的字段重名的加「(原表)」;透视表字段名不能重复
+        n = f'{h}(原表)' if str(h) in mine else str(h) or '(无表头)'
+        k = 1
+        while n in used:
+            k += 1
+            n = f'{h}(原表{k})'
+        used.add(n)
+        fields.append((n, 's'))
+    rows = rows_from_records(res, bank, raw_cols)
+    return fields, rows
+
+
+def skipped_note(res):
+    """原表里没进透视数据的行:原因、几行、行号(前几个)。"""
+    from .flowcore import statement_parser as SP
+    parts = []
+    for k, rows in (getattr(res, 'skipped', None) or {}).items():
+        if not rows:
+            continue
+        nos = '、'.join(str(x) for x in rows[:8]) + ('…' if len(rows) > 8 else '')
+        parts.append(f'{SP.SKIP_REASONS.get(k, k)} {len(rows)} 行(行号 {nos})')
+    return ';'.join(parts)
+
+
+def rows_from_records(res, bank='', raw_cols=()):
+    """SP.ParseResult → 透视数据的行(按时间排好)。raw_cols 给了就在后面接上原表行号和原表这些列。"""
     from .flowcore import fund_kinds as FK
     own = {o['account']: o for o in res.meta.get('own_accounts') or []}
     out = []
@@ -66,11 +115,13 @@ def rows_from_records(res, bank=''):
         kind = FK.round_trip(' '.join(filter(None, [memo, r.get('channel'), r.get('tx_type'), cp])),
                              r.get('counterpart_account') or '', int(amt * 100))
         d = r['tx_date'][:10]
+        raw = r.get('raw') or {}
         out.append([d, d[:7], d[:4], o.get('name') or r.get('own_name') or '', acct or '(未写账号)',
                     '收' if amt > 0 else '付', float(abs(amt)), float(amt) if amt > 0 else None,
                     float(-amt) if amt < 0 else None, float(amt),
                     cp_label(r), cp or '（无对方户名）', (r.get('counterpart_account') or '').strip(),
-                    memo, (r.get('tx_type') or '').strip(), FK.NAMES[kind] + '往返' if kind else '一般收支'])
+                    memo, (r.get('tx_type') or '').strip(), FK.NAMES[kind] + '往返' if kind else '一般收支']
+                   + ([str(r.get('row_no', ''))] + [_clean_text(raw.get(h, '')) for h in raw_cols] if raw_cols else []))
     return out
 
 
@@ -79,21 +130,23 @@ _WIDTH = {'交易日期': 12, '年月': 9, '年': 6, '本方户名': 12, '本方
           '交易类型': 12, '资金性质': 16}
 
 
-def _light_style(ws, n):
-    """明细页只设表头、列宽、金额格式(逐格加边框太慢,几万行的流水要几十秒)。"""
+def _light_style(ws, n, fields=FIELDS):
+    """明细页只设表头、列宽、金额格式(逐格加边框太慢,几万行的流水要几十秒)。
+    原表的列表头用浅灰底,和整理好的字段分开。"""
     from openpyxl.styles import Alignment, Font, PatternFill
     head = PatternFill('solid', fgColor='DCE6F1')
-    for j, (name, typ) in enumerate(FIELDS, 1):
+    raw_head = PatternFill('solid', fgColor='EDEDED')
+    for j, (name, typ) in enumerate(fields, 1):
         c = ws.cell(1, j)
         c.font = Font(bold=True)
-        c.fill = head
+        c.fill = head if j <= len(FIELDS) else raw_head
         c.alignment = Alignment(horizontal='center')
         ws.column_dimensions[_col(j)].width = _WIDTH.get(name, 12)
         if typ == 'n':
             for (cell,) in ws.iter_rows(min_row=2, max_row=n + 1, min_col=j, max_col=j):
                 cell.number_format = '#,##0.00'
     ws.freeze_panes = 'A2'
-    ws.auto_filter.ref = f'A1:{_col(len(FIELDS))}{n + 1}'
+    ws.auto_filter.ref = f'A1:{_col(len(fields))}{n + 1}'
 
 
 def _col(n):
@@ -104,7 +157,7 @@ def _col(n):
     return s
 
 
-def add_pivot(wb, rows, title_suffix='', cp_rows=0):
+def add_pivot(wb, rows, title_suffix='', cp_rows=0, fields=FIELDS, skipped=''):
     """在工作簿里加「透视数据」和「透视表」两页。rows 为 rows_from_records 的结果。
     返回 (数据页名, 透视页名);没有数据时返回 None。"""
     if not rows:
@@ -126,18 +179,21 @@ def add_pivot(wb, rows, title_suffix='', cp_rows=0):
 
     # ---- 透视数据 ----
     ds = wb.create_sheet(dname)
-    ds.append([f for f, _ in FIELDS])
+    ds.append([f for f, _ in fields])
     for r in rows:
         ds.append(r)
-    _light_style(ds, len(rows))
-    ref = f'A1:{_col(len(FIELDS))}{len(rows) + 1}'
+    _light_style(ds, len(rows), fields)
+    ref = f'A1:{_col(len(fields))}{len(rows) + 1}'
 
     # ---- 缓存:文本字段列出全部取值,数值字段记最小最大(收入 / 支出 空着的记空) ----
     idx = {}
-    fields = []
-    for j, (name, typ) in enumerate(FIELDS):
+    cfields = []
+    n_fixed = len(FIELDS)
+    for j, (name, typ) in enumerate(fields):
         col = [r[j] for r in rows]
-        if typ == 's':
+        if j >= n_fixed:                 # 原表的列:不列取值,记录里直接写文字(快,几万行也不慢)
+            si = SharedItems(containsBlank=True if any(v == '' for v in col) else None)
+        elif typ == 's':
             uniq = list(OrderedDict.fromkeys(str(v) for v in col))
             idx[j] = {v: i for i, v in enumerate(uniq)}
             si = SharedItems(_fields=[Text(v=v) for v in uniq], count=len(uniq))
@@ -148,22 +204,20 @@ def add_pivot(wb, rows, title_suffix='', cp_rows=0):
                              containsBlank=blank or None,
                              containsInteger=all(float(v).is_integer() for v in nums),
                              minValue=min(nums), maxValue=max(nums))
-        fields.append(CacheField(name=name, numFmtId=0, sharedItems=si))
+        cfields.append(CacheField(name=name, numFmtId=0, sharedItems=si))
 
-    def rec(j, v):
-        if FIELDS[j][1] == 's':
-            return Index(v=idx[j][str(v)])
-        return Missing() if v is None else Number(v=v)
-    records = RecordList(r=[Record(_fields=[rec(j, v) for j, v in enumerate(r)]) for r in rows])
+    # 记录直接拼成 XML(openpyxl 逐个对象写,5 万行 × 几十列要一两分钟),保存后由 clean_package 放进去
+    wb._fac_records = getattr(wb, '_fac_records', []) + [_records_xml(rows, fields, idx, n_fixed)]
+    records = RecordList(r=[])
     cache = CacheDefinition(refreshOnLoad=True, createdVersion=6, refreshedVersion=6,
                             minRefreshableVersion=3, recordCount=len(rows),
                             cacheSource=CacheSource(type='worksheet',
                                                     worksheetSource=WorksheetSource(ref=ref, sheet=dname)),
-                            cacheFields=fields)
+                            cacheFields=cfields)
     cache.records = records
 
     # ---- 透视表:行 = 对手(按往来金额从大到小),值 = 收入笔数 / 金额、支出笔数 / 金额、差额、合计笔数 ----
-    names = [f for f, _ in FIELDS]
+    names = [f for f, _ in fields]
     f_row, f_page = names.index('对手'), names.index('资金性质')   # 筛选「一般收支」= 账户汇总口径
     f_amt, f_in, f_out, f_net = (names.index(k) for k in ('金额', '收入', '支出', '净额(收-支)'))
     # (名称, 字段, 汇总方式, 数字格式 id, 本地算法)
@@ -175,7 +229,7 @@ def add_pivot(wb, rows, title_suffix='', cp_rows=0):
         tot[str(r[f_row])] += r[f_amt]
     row_order = sorted(idx[f_row], key=lambda v: (-tot[v], v))
     pfs = []
-    for j, (name, typ) in enumerate(FIELDS):
+    for j, (name, typ) in enumerate(fields):
         if j == f_row:
             items = [FieldItem(x=idx[j][v]) for v in row_order] + [FieldItem(t='default')]
             pfs.append(PivotField(axis='axisRow', showAll=False, items=items))
@@ -217,6 +271,11 @@ def add_pivot(wb, rows, title_suffix='', cp_rows=0):
     if cp_rows and cp_rows != n_rows:
         note += (f'本表 {n_rows} 个对手按户名合并;「对手透视」页 {cp_rows} 行是按户名 + 账号分开列的,'
                  '同一户名有几个账号就占几行。要按账号看,把「对方账号」拖到行里「对手」下面。')
+    if len(fields) > len(FIELDS):
+        note += (f'「{dname}」页是完整明细:前 {len(FIELDS)} 列是整理好的字段,后面是原表行号和原表全部 '
+                 f'{len(fields) - len(FIELDS) - 1} 列(原样);双击透视表里的数字,弹出的明细也带这些列。')
+    if skipped:
+        note += '原表中没算作交易、不在透视里的行:' + skipped + '。这些行在原工作表里可以看到。'
     ps['D1'] = note
     ps['D1'].font = Font(color='808080')
     # 先把透视结果写进单元格(不开 Excel 也能看;Excel 打开时会按缓存刷新)
@@ -265,12 +324,46 @@ _ITEM_DEFAULTS = _re.compile(r' t="data" sd="1"| sd="1"')
 _CF_DROP = _re.compile(r' (?:uniqueList|sqlType|hierarchy|level|databaseField)="[^"]*"')
 
 
-def clean_package(data):
+_XML_BAD = _re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]')
+
+
+def _clean_text(v):
+    return _XML_BAD.sub('', str(v))
+
+
+def _records_xml(rows, fields, idx, n_fixed):
+    from xml.sax.saxutils import escape
+    ent = {'"': '&quot;'}
+
+    def num(v):
+        f = float(v)
+        return str(int(f)) if f.is_integer() and abs(f) < 1e15 else repr(f)
+    out = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+           '<pivotCacheRecords xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+           f'count="{len(rows)}">']
+    typ = [t for _, t in fields]
+    for r in rows:
+        cells = []
+        for j, v in enumerate(r):
+            if j >= n_fixed:
+                cells.append('<m/>' if v == '' else f'<s v="{escape(_clean_text(v), ent)}"/>')
+            elif typ[j] == 's':
+                cells.append(f'<x v="{idx[j][str(v)]}"/>')
+            else:
+                cells.append('<m/>' if v is None else f'<n v="{num(v)}"/>')
+        out.append('<r>' + ''.join(cells) + '</r>')
+    out.append('</pivotCacheRecords>')
+    return ''.join(out).encode('utf-8')
+
+
+def clean_package(data, records=None):
     """openpyxl 写透视表时会多带几个属性(如透视表定义上的 r:id,不在 Excel 的规范里),
-    这里去掉,写成和 Excel / LibreOffice 一样的精简形式,免得 Excel 打开时提示修复。"""
+    这里去掉,写成和 Excel / LibreOffice 一样的精简形式,免得 Excel 打开时提示修复。
+    records:add_pivot 拼好的缓存记录(wb._fac_records),按顺序放进空着的 pivotCacheRecords。"""
     import io
     import zipfile
     src = zipfile.ZipFile(io.BytesIO(data))
+    todo = list(records or [])
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as dst:
         for info in src.infolist():
@@ -283,6 +376,9 @@ def clean_package(data):
                 body = t.encode('utf-8')
             elif info.filename.startswith('xl/pivotCache/pivotCacheDefinition') and info.filename.endswith('.xml'):
                 body = _CF_DROP.sub('', body.decode('utf-8')).encode('utf-8')
+            elif (todo and info.filename.startswith('xl/pivotCache/pivotCacheRecords')
+                  and b'count="0"' in body[:400] and b'<r>' not in body):
+                body = todo.pop(0)
             dst.writestr(info, body)
     return buf.getvalue()
 
@@ -324,10 +420,11 @@ def hook(flow_bytes, fname, bank='', parsed=None):
         try:
             from .flowcore import statement_parser as SP
             res = parsed if parsed is not None else SP.parse_statement(flow_bytes, fname)
-            rows = rows_from_records(res, bank)
+            fields, rows = table(res, bank)
             if rows and not has_pivot(wb):
-                add_pivot(wb, rows, cp_rows=cp_sheet_rows(res))
+                add_pivot(wb, rows, cp_rows=cp_sheet_rows(res), fields=fields, skipped=skipped_note(res))
                 state['added'] = True
+                state['records'] = wb._fac_records
         except Exception as e:          # 透视表做不出来不影响整理
             state['error'] = str(e)[:200]
     return on_book, state
@@ -344,7 +441,7 @@ def add_pivot_to_bytes(book_bytes, flow_bytes, fname, bank=''):
         res = SP.parse_statement(flow_bytes, fname)
     except Exception:
         return None
-    rows = rows_from_records(res, bank)
+    fields, rows = table(res, bank)
     if not rows:
         return None
     wb = load_workbook(io.BytesIO(book_bytes))
@@ -353,8 +450,8 @@ def add_pivot_to_bytes(book_bytes, flow_bytes, fname, bank=''):
         if _is_current(wb):
             return None
         _drop_old(wb)
-    add_pivot(wb, rows, cp_rows=cp_sheet_rows(res))
+    add_pivot(wb, rows, cp_rows=cp_sheet_rows(res), fields=fields, skipped=skipped_note(res))
     wb.active = wb.sheetnames.index(active) if active in wb.sheetnames else 0
     buf = io.BytesIO()
     wb.save(buf)
-    return clean_package(buf.getvalue())
+    return clean_package(buf.getvalue(), getattr(wb, '_fac_records', None))

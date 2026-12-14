@@ -132,10 +132,10 @@ def own_from_header(p):
 
 class _ParsedView:
     """一份流水的识别结果(meta + 全部交易),给整理 / 透视表复用。"""
-    __slots__ = ('meta', 'records')
+    __slots__ = ('meta', 'records', 'skipped')
 
-    def __init__(self, meta, records):
-        self.meta, self.records = meta, records
+    def __init__(self, meta, records, skipped=None):
+        self.meta, self.records, self.skipped = meta, records, dict(skipped or {})
 
 
 # ---------- 读流水 + 跨文件去重 ----------
@@ -269,7 +269,7 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None):
             parsed.append(p)
             flow_paths.append(path)
             # 跨文件去重会删掉这份里与别的文件重叠的交易;透视表要这份文件自己的全部交易,先留一份
-            flow_digest[h] = by_path[path] = _ParsedView(p.res.meta, list(p.res.records))
+            flow_digest[h] = by_path[path] = _ParsedView(p.res.meta, list(p.res.records), p.res.skipped)
             recs = p.res.meta.get('opening_records') or []
             if recs:
                 opened.append((name, recs))
@@ -609,7 +609,7 @@ def tidy_file(path, flow_dir, log=None, parsed=None):
     if not body:
         return None, path
     if pv['added']:
-        body = PV.clean_package(body)
+        body = PV.clean_package(body, pv.get('records'))
     elif pv['error'] and log:
         log(f'  [提示] {name} 透视表没做出来(整理照常): {pv["error"]}')
     d = os.path.dirname(path)
