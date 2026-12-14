@@ -324,6 +324,12 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.btn_res_unclassified.clicked.connect(self._open_unclassified)
         self.btn_res_unclassified.setVisible(False)
         rr.addWidget(self.btn_res_unclassified)
+        self.btn_res_claim = QPushButton('认领未分类…')
+        self.btn_res_claim.setToolTip('读「未分类」里的开户信息和流水:按户名 / 证件号 / 账号卡号认出是谁,'
+                                      '先列清单给你看,确认后放进那个人的「银行流水」并清洗')
+        self.btn_res_claim.clicked.connect(self._claim_unclassified)
+        self.btn_res_claim.setVisible(False)
+        rr.addWidget(self.btn_res_claim)
         self.btn_res_pending = QPushButton('整理跳过的大流水')
         self.btn_res_pending.setToolTip('跳过或没整理成的大流水记在归档库的「待整理流水.json」里;'
                                         '点这里只整理它们,别的流水不动。以后打开软件也能接着整理。')
@@ -471,6 +477,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.act_pending.setVisible(False)
         m.addAction('清洗上面这个归档库(全部人员)', lambda: self._accounts_only())
         m.addAction('只清洗归档库里的某个人…', lambda: self._accounts_pick(person=True))
+        m.addAction('认领「未分类」:按开户信息 / 卡号放到人…', self._claim_unclassified)
         m.addSeparator()
         m.addAction('清洗别的文件夹里的流水(不是归档库)…', lambda: self._accounts_pick(person=False))
         self.btn_accounts.setMenu(m)
@@ -889,6 +896,102 @@ class MainWindow(OrganizeMixin, QMainWindow):
                                       f' · <span style="color:#B45309;">有 {n} 份大流水还没整理'
                                       f'(点「🏦 清洗银行流水(待整理 {n})」接着整理)</span>')
 
+    # ---------- 认领未分类 ----------
+
+    def _claim_unclassified(self):
+        """读「未分类」里的开户信息和流水,按户名 / 证号 / 卡号认出是谁;先列清单,确认后移过去并清洗。"""
+        from . import claim
+        d = self.txt_lib.text().strip()
+        unc = os.path.join(d, '未分类') if d else ''
+        if not unc or not os.path.isdir(unc):
+            QMessageBox.information(self, '认领未分类', f'归档库里没有「未分类」文件夹:\n{d or "(没填)"}')
+            return
+        self._begin_job()
+        self.lbl_result.setText('正在读「未分类」里的表格……')
+
+        def work():
+            try:
+                pl = claim.plan(d, log=self._log)
+            except Exception as e:
+                self._log(f'读未分类失败: {e}')
+                pl = None
+            self._ui_call(lambda: self._claim_review(d, pl))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _claim_review(self, d, pl):
+        from . import claim
+        idle = {'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [], 'cancelled': True}
+        if pl is None:
+            self._on_accounts_done(d, idle)
+            return
+        if not pl['items']:
+            self._on_accounts_done(d, idle)
+            why = '\n'.join(f'  · {os.path.basename(x["rel"])}:{x["why"]}' for x in pl['left'][:15])
+            QMessageBox.information(self, '认领未分类',
+                                    f'「未分类」里看了 {pl["scanned"]} 份表格,没有能认出是谁的。'
+                                    + (f'\n\n{why}' if why else ''))
+            return
+        dlg = self._dialog('认领「未分类」:放到人', 980, 600)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(self._hint(
+            f'看了「未分类」里 {pl["scanned"]} 份表格。下面勾选的会移到那个人的「银行流水」里(归档记录跟着更新,'
+            '整理过的流水原件一起挪),移完给这些人重新清洗(账户汇总表、整理页、透视表)。'
+            '开户信息同一人(证号相同,没证号时户名相同)放一个文件夹;流水按账号 / 卡号对上开户信息,'
+            '其次看流水里写的证号、户名。不确定的去掉勾选即可。'))
+        t = self._claim_tree = QTreeWidget()
+        t.setHeaderLabels(['文件', '类型', '认出是谁', '依据', '放到'])
+        t.setRootIsDecorated(False)
+        for it in pl['items']:
+            row = QTreeWidgetItem(t, [os.path.basename(it['rel']), it['kind'],
+                                      it['name'] + (f'({it["id"]})' if it['id'] else ''),
+                                      it['basis'], it['folder']])
+            row.setCheckState(0, Qt.Checked)
+            row.setData(0, Qt.UserRole, it['rel'])
+            row.setToolTip(0, it['rel'])
+        for j, w in enumerate((260, 70, 220, 220, 200)):
+            t.setColumnWidth(j, w)
+        lay.addWidget(t, 1)
+        if pl['left']:
+            lay.addWidget(QLabel(f'<b>留在「未分类」的表格({len(pl["left"])} 份)</b>'))
+            lt = QTreeWidget()
+            lt.setHeaderLabels(['文件', '原因'])
+            lt.setRootIsDecorated(False)
+            for x in pl['left']:
+                QTreeWidgetItem(lt, [os.path.basename(x['rel']), x['why']]).setToolTip(0, x['rel'])
+            lt.setColumnWidth(0, 300)
+            lt.setMaximumHeight(150)
+            lay.addWidget(lt)
+        box = QDialogButtonBox()
+        ok = box.addButton('移过去并清洗', QDialogButtonBox.AcceptRole)
+        box.addButton('取消', QDialogButtonBox.RejectRole)
+        ok.setDefault(True)
+        box.accepted.connect(dlg.accept)
+        box.rejected.connect(dlg.reject)
+        lay.addWidget(box)
+        self._claim_dlg = dlg
+        if dlg.exec() != QDialog.Accepted:
+            self._on_accounts_done(d, idle)
+            return
+        only = {t.topLevelItem(i).data(0, Qt.UserRole) for i in range(t.topLevelItemCount())
+                if t.topLevelItem(i).checkState(0) == Qt.Checked}
+        if not only:
+            self._on_accounts_done(d, idle)
+            return
+        summ, tidy = self._flow_opts()
+
+        def work():
+            try:
+                res = claim.run(d, summary=summ, tidy=tidy, log=self._log, progress=self._on_progress,
+                                cancel=self._cancel, monitor=self._flow_mon, only=only, the_plan=pl)
+            except Exception as e:
+                self._log(f'认领失败: {e}')
+                res = {'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [d], 'cancelled': False,
+                       'kind': 'claim', 'moved': 0}
+            self._ui_call(lambda: self._on_accounts_done(d, res))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _accounts_pending(self):
         """只整理待整理清单里的大流水(上次跳过 / 没整理成的),别的流水不动。"""
         from . import accounts
@@ -1299,6 +1402,9 @@ class MainWindow(OrganizeMixin, QMainWindow):
         if res.get('cancelled'):
             return
         msg = f'账户汇总表 {len(res["summaries"])} 份'
+        if res.get('kind') == 'claim':
+            msg = (f'从「未分类」移出 {res.get("moved", 0)} 份,放到 {res.get("people", 0)} 个人员/企业;'
+                   f'留在未分类 {len(res.get("left") or [])} 份表格。\n' + msg)
         if res['tidied']:
             msg += f',新整理流水 {res["tidied"]} 份(原件在「流水原件」)'
         if res.get('skipped'):
@@ -2105,6 +2211,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self._big_dlg = None
         self.lbl_result.setText('正在处理……(进度见上方;点「详细日志」看每一步)')
         self.btn_res_unclassified.setVisible(False)
+        self.btn_res_claim.setVisible(False)
         self.btn_res_report.setVisible(False)
 
     def _start(self):
@@ -2248,6 +2355,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
             chips.append('&nbsp;<span style="color:#B45309;">⚠ 密码本放在归档库 / 材料文件夹里,建议挪走(详见日志)</span>')
         self.lbl_result.setText(self._stamp() + ' '.join(chips))
         self.btn_res_unclassified.setVisible(bool(unc))
+        self.btn_res_claim.setVisible(bool(unc) and self._unit_mode() == 'category')
         reps = [r for r in summary.get('reports') or [] if r.endswith('.xlsx')]
         self._last_report = reps[0] if reps else ''
         self.btn_res_report.setVisible(bool(self._last_report))
@@ -2266,6 +2374,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
             chips.append(self._chip(summary['failed'], '失败', '#DC2626'))
         self.lbl_result.setText(self._stamp() + ' '.join(chips))
         self.btn_res_unclassified.setVisible(False)
+        self.btn_res_claim.setVisible(False)
         self.btn_res_report.setVisible(False)
 
     def _ui_call(self, fn):

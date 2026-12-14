@@ -559,8 +559,9 @@ def test_accounts_menu_other_folder(win, app, tmp_path, monkeypatch):
     monkeypatch.setattr(win, '_on_accounts_done', lambda path, res: done.update(res))
     acts = [a for a in win.btn_accounts.menu().actions() if a.text() and a.isVisible()]
     assert [a.text() for a in acts] == ['清洗上面这个归档库(全部人员)', '只清洗归档库里的某个人…',
+                                        '认领「未分类」:按开户信息 / 卡号放到人…',
                                         '清洗别的文件夹里的流水(不是归档库)…']
-    acts[2].trigger()
+    acts[3].trigger()
     _wait(app, lambda: done)
     assert done['kind'] == 'plain' and (d / '账户汇总_流水资料.xlsx').is_file()
 
@@ -860,3 +861,40 @@ def test_pending_big_flows_resume_from_button(win, app, tmp_path, monkeypatch):
     win._refresh_lib_info()
     assert win.btn_accounts.text() == '🏦 清洗银行流水' and not win.act_pending.isVisible()
     assert win.btn_res_pending.isHidden() and '还没整理' not in win.lbl_lib_info.text()
+
+
+def test_claim_unclassified_review_and_move(win, app, tmp_path, monkeypatch):
+    """「认领未分类」:先列清单(可去掉勾选),确认后移到人并清洗。"""
+    pytest.importorskip('pandas')
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from flow_samples import opening_xlsx, simple_csv
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QDialog
+    from fac.library import LEDGER_NAME
+    lib = tmp_path / 'lib'
+    unc = lib / '未分类'; unc.mkdir(parents=True)
+    (lib / LEDGER_NAME).write_text('', encoding='utf-8')
+    (unc / '开户信息.xlsx').write_bytes(opening_xlsx())
+    row = [('2024-01-02', '10:00:00', '100', '', '100', '李四', '6222', '转账')]
+    (unc / '建行.csv').write_bytes(simple_csv('', '2301000000000000001', row))
+    (unc / '农行.csv').write_bytes(simple_csv('', '6228480000000000003', row))
+    win.txt_lib.setText(str(lib))
+    seen = {}
+
+    def fake_exec(dlg):
+        t = win._claim_tree
+        seen['n'] = t.topLevelItemCount()
+        for i in range(t.topLevelItemCount()):
+            it = t.topLevelItem(i)
+            if it.text(0) == '农行.csv':
+                it.setCheckState(0, Qt.Unchecked)          # 去掉勾选的不动
+        return QDialog.Accepted
+    monkeypatch.setattr(QDialog, 'exec', fake_exec)
+    done = {}
+    monkeypatch.setattr(win, '_on_accounts_done', lambda path, res: done.update(res))
+    win._claim_unclassified()
+    _wait(app, lambda: done, 60)
+    assert seen['n'] == 3 and done['kind'] == 'claim' and done['moved'] == 2
+    flow = lib / '张三_110101199001012336' / '银行流水'
+    assert (flow / '开户信息.xlsx').is_file() and (flow / '建行.xlsx').is_file()
+    assert (unc / '农行.csv').is_file()

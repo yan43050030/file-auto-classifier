@@ -786,7 +786,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             tee(f'已生成反馈核对表: {os.path.basename(r)}')
 
         # ---- 6.5 银行流水目录:账户汇总表 / 流水整理版 ----
-        if opts.unit_mode == 'category' and flow_touched and \
+        if opts.unit_mode == 'category' and (flow_touched or (opts.tidy_flows and summary.get('unclassified'))) and \
                 (opts.account_summary or opts.tidy_flows):
             _flow_reports(sorted(flow_touched), opts, tee, progress, ck, summary)
 
@@ -905,7 +905,8 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
         return
     what = '、'.join(x for x, on in (('账户汇总表', opts.account_summary),
                                       ('流水整理', opts.tidy_flows)) if on)
-    tee(f'\n正在为 {len(folders)} 个人员/企业生成{what}(读取各自银行流水目录里的全部流水)...')
+    tee(f'\n正在为 {len(folders)} 个人员/企业生成{what}(读取各自银行流水目录里的全部流水)...' if folders else
+        f'\n正在整理「未分类」里的流水...')
     ck()
     items = [(os.path.join(opts.out_dir, f), CAT_FLOW, True) for f in folders]
     unc = os.path.join(opts.out_dir, accounts.UNCLS)

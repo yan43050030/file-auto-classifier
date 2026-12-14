@@ -45,6 +45,10 @@ def build_parser():
                         '--between "张三,王芳" 李四;可配合 --date-from / --date-to')
     p.add_argument('--date-from', default='', metavar='YYYY-MM-DD', help='人员往来:起始日期')
     p.add_argument('--date-to', default='', metavar='YYYY-MM-DD', help='人员往来:截止日期')
+    p.add_argument('--claim-unclassified', metavar='归档库',
+                   help='认领「未分类」:读里面的开户信息和流水,按户名 / 证件号 / 账号卡号放到人并清洗'
+                        '(加 --dry-run 只列清单不移动)')
+    p.add_argument('--dry-run', action='store_true', help='配合 --claim-unclassified:只列清单,不移动')
     p.add_argument('--tidy-pending', metavar='归档库',
                    help='只整理这个归档库「待整理流水.json」里记着的大流水(上次跳过或没整理成的),别的不动')
     p.add_argument('--accounts-only', metavar='目录',
@@ -266,6 +270,22 @@ def main(argv=None):
         print(res['summary']['text'])
         print(f'已生成:{out}')
         sys.exit(0)
+
+    if args.claim_unclassified:
+        from . import claim
+        if not os.path.isdir(args.claim_unclassified):
+            print(f'错误:目录不存在: {args.claim_unclassified}', file=sys.stderr)
+            sys.exit(2)
+        pl = claim.plan(args.claim_unclassified, log=print)
+        for it in pl['items']:
+            print(f'  {it["rel"]} → {it["folder"]}({it["kind"]},{it["basis"]})')
+        for x in pl['left']:
+            print(f'  留在未分类:{x["rel"]}({x["why"]})')
+        if getattr(args, 'dry_run', False):
+            sys.exit(0)
+        res = claim.run(args.claim_unclassified, summary=not args.no_account_summary,
+                        tidy=not args.no_tidy_flows, log=print, the_plan=pl)
+        sys.exit(1 if res['failed'] else 0)
 
     if args.tidy_pending:
         from . import accounts
