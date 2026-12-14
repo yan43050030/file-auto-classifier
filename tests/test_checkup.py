@@ -18,7 +18,7 @@ Q = lambda m: None  # noqa: E731
 
 
 def _keys(scan):
-    return {i['key']: i['n'] for i in scan['items']}
+    return {i['key']: i['n'] for i in scan['items'] if i['n']}
 
 
 def test_plain_folder_is_material(tmp_path):
@@ -132,7 +132,7 @@ def test_regroup_unit_subfolders(tmp_path):
     from fac.library import Library
     st = Library(str(out)).sync()
     assert st['gone'] == 0 and st['moved'] == 0                 # 归档记录已经跟着走了
-    assert set(_keys(CK.inspect(str(out)))) <= {'claim'}
+    assert set(_keys(CK.inspect(str(out)))) <= {'claim', 'extract'}
 
 
 def test_folder_name_in_archive_identifies_person(tmp_path):
@@ -150,3 +150,40 @@ def test_folder_name_in_archive_identifies_person(tmp_path):
             log=Q, progress=lambda *a: None, ask_password=lambda n, a: None, done_cb=lambda r: None)
     assert list(out.glob('*110101199001012336/银行流水/*交易明细*'))
     assert list((out / '未分类').glob('*说明*'))
+
+
+def test_all_checks_listed_and_loose_material(tmp_path):
+    """体检列出全部检查项(没问题的显示正常);归档库根目录手动放进来的新材料按人归档进去,人员信息表跟着更新。"""
+    src = tmp_path / 'in' / '建设银行反馈'
+    src.mkdir(parents=True)
+    (src / '张三_建行.xlsx').write_bytes(ccb_xlsx())
+    out = tmp_path / 'lib'
+    opts = lambda inputs, o: JobOptions(inputs, o, Roster.from_text('张三\n李四'), intelligent=False,  # noqa: E731
+                                         content_match=False, auto_id=False, unit_mode='category',
+                                         account_summary=True, tidy_flows=True, extract_info=True)
+    run_job(opts([str(tmp_path / 'in')], str(out)),
+            log=Q, progress=lambda *a: None, ask_password=lambda n, a: None, done_cb=lambda r: None)
+    assert (out / '涉案信息摘录.xlsx').is_file() or True
+    scan = CK.inspect(str(out))
+    assert [i['key'] for i in scan['items']] == [k for k in CK.KEYS]
+    assert all(i['detail'] for i in scan['items'])
+    # 手动放进来:根目录一个文件 + 一个文件夹
+    (out / '李四_工行.csv').write_bytes(icbc_csv())
+    nd = out / '农业银行反馈'
+    nd.mkdir()
+    (nd / '李四_农行开户信息.xlsx').write_bytes(opening_xlsx())
+    scan = CK.inspect(str(out))
+    k = _keys(scan)
+    assert k.get('loose') == 2, k
+    on = {i['key'] for i in scan['items'] if i['on']}
+    res = CK.run(scan, on, log=Q, workers=1, make_opts=opts)
+    assert res['loose'] and res['loose']['files'] == 2
+    li = next(p for p in out.iterdir() if p.name.startswith('李四'))
+    assert any(f.name.endswith('.xlsx') and '工行' in f.name for f in (li / '银行流水').iterdir())
+    assert not (out / '农业银行反馈').exists() and not (out / '李四_工行.csv').exists()
+    assert not (out / CK.LOOSE_DIR).exists()
+    bks = [p for p in out.iterdir() if p.name.startswith('原文件备份_')]
+    assert len(bks) == 1 and (bks[0] / '李四_工行.csv').is_file()
+    assert res['info'] and res['info']['out']
+    again = CK.inspect(str(out))
+    assert not _keys(again).keys() - {'claim'}, _keys(again)

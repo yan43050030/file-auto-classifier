@@ -49,7 +49,8 @@ class JobOptions:
                  intelligent_min_freq=10, intelligent_exclude=None,
                  auto_company=True, empty_detect=False,
                  empty_max_kb=DEFAULT_MAX_KB, short_names=False,
-                 account_summary=False, tidy_flows=False, lib_roster=False):
+                 account_summary=False, tidy_flows=False, lib_roster=False,
+                 extract_info=False):
         self.inputs = list(inputs)
         self.out_dir = out_dir
         self.roster = roster
@@ -83,6 +84,9 @@ class JobOptions:
         # 归档库里已有的人员 / 企业自动算进名单(只写了姓名的新文件也能并进去)
         # (界面/命令行/配置默认开启;库接口默认关闭以保持旧行为)
         self.lib_roster = lib_roster
+        # 归档库根目录的《人员信息表》(姓名、证号、电话、住址、单位信息……)
+        # (界面/命令行/配置默认开启;库接口默认关闭以保持旧行为)
+        self.extract_info = extract_info
         # 同时清洗几份银行流水(None = 自动:CPU 核数 - 1,最多 4,并按内存控制)
         self.flow_workers = None
         # 大流水清洗进度(界面传进来:显示预计用时、让人选跳过)
@@ -183,10 +187,13 @@ def _collect_inputs(inputs, auto_pw_txt, log, out_dir=None):
                 log(f'  [提示] {p} 是归档库(分类结果),不能当输入,已跳过。')
                 continue
             root_name = os.path.basename(root_abs)
+            # 输入本身在归档库里(体检时手动放进来的材料):下面的子文件夹不能按「输出目录」跳过
+            ra = os.path.normcase(root_abs)
+            skip_out = '' if out_abs and ra.startswith(out_abs + os.sep) else out_abs
             for root, dirs, files in os.walk(p):
                 names = set(dirs)
                 dirs[:] = sorted(d for d in dirs
-                                 if not _skip_dir(os.path.join(root, d), d, out_abs))
+                                 if not _skip_dir(os.path.join(root, d), d, skip_out))
                 rel = os.path.relpath(root, p)
                 parts = [] if rel == '.' else rel.split(os.sep)
                 unit = _unit_from_path(parts, root_name)
@@ -810,6 +817,17 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         if opts.unit_mode == 'category' and (flow_touched or (opts.tidy_flows and summary.get('unclassified'))) and \
                 (opts.account_summary or opts.tidy_flows):
             _flow_reports(sorted(flow_touched), opts, tee, progress, ck, summary)
+
+        # ---- 6.6 人员信息表(按整个归档库重做,累计) ----
+        if opts.extract_info and summary.get('files') and not summary.get('cancelled'):
+            try:
+                from . import info_extract
+                tee('\n生成人员信息表...')
+                summary['info'] = info_extract.run(opts.out_dir, log=tee, progress=progress, cancel=cancel_event)
+            except Cancelled:
+                raise
+            except Exception as e:
+                tee(f'[提示] 人员信息表没生成:{e}')
 
         # ---- 7. 可选:删除已成功解压的原始压缩包 ----
         if opts.delete_ok and success_archives:

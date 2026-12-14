@@ -60,6 +60,9 @@ def test_all_features_through_main_window(app, tmp_path, monkeypatch):
         return msgs[-1] if len(msgs) > n_before else None
 
     w = g.MainWindow(); w.show()
+    # 归档完成的结果清单:记下标题和各行,当作完成消息
+    w._result_dialog = lambda title, rows, note='': msgs.append(
+        ('info', ('分类完成' if title == '归档完成' else title) + '\n' + '\n'.join(f'{r[0]}:{r[1]}' for r in rows)))
     ID_Z = '110101199003078515'
     # ---------- 准备「按人归档」测试数据 ----------
     src = os.path.join(T, 'in'); os.makedirs(src)

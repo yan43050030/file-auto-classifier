@@ -86,6 +86,9 @@ def build_parser():
                         '账户数、各账户流水量、当前余额、合计余额)')
     p.add_argument('--no-lib-roster', action='store_true',
                    help='归档库里已有的人员/企业不自动算进名单(默认算:只写了姓名的新文件也能并进原文件夹)')
+    p.add_argument('--no-extract-info', action='store_true',
+                   help='不生成人员信息表(默认在归档库根目录生成《涉案信息摘录.xlsx》:姓名、证件号、手机号、住址、'
+                        '工作单位,单位的信用代码、法定代表人、联系人……)')
     p.add_argument('--no-tidy-flows', action='store_true',
                    help='不做流水整理(默认在流水文件里加「整理后流水」「对手透视」和可拖动的数据透视表,原件留底在「银行流水/流水原件」)')
     p.add_argument('--empty-kb', type=int, default=10, metavar='KB',
@@ -289,10 +292,13 @@ def main(argv=None):
                   '(原件会先备份在「原文件备份_日期」里)。')
             sys.exit(2)
         print(f'体检:{scan["root"]}({scan["people"]} 个人员 / 企业)')
-        if not scan['items']:
-            print('  都做完了,没有要处理的。')
         for it in scan['items']:
-            print(f'  [{"x" if it["on"] else " "}] {it["title"]}({it["n"]}):{it["detail"]}')
+            if it['n']:
+                print(f'  要处理 [{"x" if it["on"] else " "}] {it["title"]}({it["n"]}):{it["detail"]}')
+            else:
+                print(f'  正常 {it["title"]}:{it["detail"]}')
+        if not scan.get('todo'):
+            print('  都做完了,没有要处理的。')
         if args.dry_run:
             sys.exit(0)
         keys = {it['key'] for it in scan['items'] if it['on'] and not it.get('info')}
@@ -300,7 +306,7 @@ def main(argv=None):
         if keys:
             res = checkup.run(scan, keys, summary=not args.no_account_summary, log=print)
             failed = bool(res['failed'])
-        if args.with_claim and any(it['key'] == 'claim' for it in scan['items']):
+        if args.with_claim and any(it['key'] == 'claim' and it['n'] for it in scan['items']):
             from . import claim
             res = claim.run(scan['root'], summary=not args.no_account_summary, tidy=not args.no_tidy_flows,
                             log=print)
@@ -384,6 +390,7 @@ def main(argv=None):
         account_summary=not args.no_account_summary,
         tidy_flows=not args.no_tidy_flows,
         lib_roster=not args.no_lib_roster,
+        extract_info=not args.no_extract_info,
         unit_mode=args.unit_mode,
         content_match=args.content_match, split_excel=args.split_excel,
         dedup=args.dedup,

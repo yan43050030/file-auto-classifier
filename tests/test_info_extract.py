@@ -54,10 +54,11 @@ def test_extract(tmp_path):
     wb = load_workbook(res['out'])
     rows = list(wb['按人汇总'].iter_rows(min_row=2, values_only=True))
     zs = next(r for r in rows if r[0].startswith('张三'))
-    ph = zs[3].split('\n')
+    assert zs[1] == '个人' and zs[3] == '110101199001012336'
+    ph = zs[4].split('\n')
     assert ph[0].startswith('13800000001(') and set(ph[0][12:-1].split('、')) == {'中国建设银行', '中国工商银行'}
     assert ph[1:] == ['13900000002(中国工商银行)']
-    assert zs[7] == 2 and zs[9] == 5 and zs[10] == 3
+    assert zs[13] == 2 and zs[15] == 5 and zs[16] == 3
     rev = list(wb['号码反查'].iter_rows(min_row=2, max_row=3, values_only=True))
     assert {r[1] for r in rev} == {'13900000002', '杭州市西湖区某街2号'} and all(r[2] == 2 for r in rev)
     assert len(list(wb['逐条明细'].iter_rows(min_row=2))) == 4
@@ -69,3 +70,58 @@ def test_extract(tmp_path):
 def test_phone_normalize():
     assert IE._phones('+86 13800000001;010-12345678、无') == ['13800000001', '010-12345678']
     assert IE._phones('') == [] and IE._phones('0000000') == []
+
+
+def _xlsx(head, rows):
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.append(['某某市场监督管理局 登记信息'])
+    ws.append(head)
+    for r in rows:
+        ws.append(list(r))
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def test_generic_tables_company_and_related(tmp_path):
+    """工商登记、户籍这类非银行的表也摘;表里出现的别的人(法定代表人、家属)单独成「关联人」行。"""
+    lib = tmp_path / 'lib'
+    lib.mkdir()
+    (lib / LEDGER_NAME).write_text('', encoding='utf-8')
+    co = lib / '某某科技有限公司_91110000MA01ABCD1X' / '其他数据'
+    zs = lib / '张三_110101199001012336' / '其他数据'
+    co.mkdir(parents=True)
+    zs.mkdir(parents=True)
+    (co / '【市场监管局】工商登记.xlsx').write_bytes(_xlsx(
+        ['企业名称', '统一社会信用代码', '法定代表人', '注册地址', '联系电话', '联系人', '电子邮箱'],
+        [('某某科技有限公司', '91110000MA01ABCD1X', '张三', '北京市海淀区某路8号', '010-62345678', '王五',
+          'a@b.cn')]))
+    (zs / '【公安局】户籍信息.xlsx').write_bytes(_xlsx(
+        ['姓名', '公民身份号码', '性别', '出生日期', '户籍地址', '联系电话', '与户主关系'],
+        [('张三', '110101199001012336', '男', '1990-01-01', '北京市朝阳区某路1号', '13800000001', '户主'),
+         ('王芳', '110101199105054321', '女', '1991-05-05', '北京市朝阳区某路1号', '13700000003', '妻')]))
+    res = IE.run(str(lib), log=Q)
+    assert res['people'] == 3 and res['records'] == 3
+    from openpyxl import load_workbook
+    wb = load_workbook(res['out'])
+    rows = {r[0]: r for r in wb['按人汇总'].iter_rows(min_row=2, values_only=True) if r[0]}
+    c = rows['某某科技有限公司_91110000MA01ABCD1X']
+    assert c[1] == '单位' and c[8].startswith('张三(市场监管局)') and c[9].startswith('王五') and c[10].startswith('a@b.cn')
+    assert '010-62345678' in c[4] and '海淀区' in c[5]
+    z = rows['张三_110101199001012336']
+    assert z[1] == '个人' and z[11] == '男' and z[12] == '1990-01-01' and '13800000001(公安局)' in z[4]
+    w = rows['王芳_110101199105054321']
+    assert w[1] == '关联个人' and w[17] == '张三_110101199001012336'
+    rev = list(wb['号码反查'].iter_rows(min_row=2, values_only=True))
+    assert any(r[1] == '北京市朝阳区某路1号' and r[2] == 2 for r in rev)
+    assert IE.is_stale(str(lib))[0] is False
+
+
+def test_flow_like_table_not_extracted(tmp_path):
+    d = tmp_path / 'x'
+    d.mkdir()
+    (d / '明细.xlsx').write_bytes(_xlsx(['姓名', '证件号码', '交易金额', '交易日期'],
+                                        [('张三', '110101199001012336', '100', '2024-01-01')]))
+    assert IE.collect(str(d), log=Q) == []

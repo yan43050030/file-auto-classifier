@@ -13,6 +13,9 @@ import os
 import re
 
 from .accounts import (FLOW_SUB, SUMMARY_PREFIX, UNCLS, _SKIP_DIRS, _is_tidied_path, _read, plan_folder)
+from .company import valid_uscc
+from .idcard import valid_id18
+from .library import LEDGER_NAME
 from .util import long_path
 
 OUT_NAME = '涉案信息摘录.xlsx'
@@ -84,57 +87,193 @@ def _tables(folder):
     return out
 
 
-def collect(root, log=print, progress=None, cancel=None):
-    """返回逐条记录 list[dict]:person(文件夹名)、name、id、bank、branch、account、card、phones、address、
-    work、job、open_date、status、file(相对路径)、row。"""
+# ---------- 通用表格:户籍、工商登记、通讯录、车辆、社保……凡是有姓名 / 证号 + 联系方式等列的 ----------
+
+_ALIASES = {
+    'name': ['姓名', '户名', '客户名称', '客户姓名', '名称', '单位名称', '企业名称', '公司名称', '账户名称', '账户名',
+             '当事人', '人员姓名', '持卡人', '持卡人姓名', '机构名称', '主体名称', '纳税人名称', '开户名称', '市场主体名称'],
+    'id': ['证件号码', '身份证号', '身份证号码', '公民身份号码', '证件号', '身份证', '统一社会信用代码', '社会信用代码',
+           '信用代码', '注册号', '组织机构代码', '纳税人识别号', '证照号码', '证件编号'],
+    'phone': ['手机号', '手机号码', '联系电话', '电话', '移动电话', '联系方式', '电话号码', '预留手机号', '预留手机号码',
+              '联系手机', '手机', '固定电话', '办公电话', '联系人电话', '联系人手机', '负责人电话', '法定代表人电话'],
+    'address': ['住址', '地址', '户籍地址', '现住址', '居住地址', '联系地址', '注册地址', '经营地址', '通讯地址',
+                '家庭住址', '户籍地', '住所', '证件地址', '常住地址', '办公地址', '经营场所', '实际居住地', '户籍所在地'],
+    'work': ['工作单位', '服务处所', '任职单位', '工作单位名称', '单位'],
+    'job': ['职业', '职务', '职业类别'],
+    'legal': ['法定代表人', '法人代表', '法人', '负责人', '法定代表人姓名', '经营者'],
+    'contact': ['联系人', '联系人姓名', '财务负责人'],
+    'email': ['邮箱', '电子邮箱', 'email', 'e-mail', '电子邮件'],
+    'gender': ['性别'],
+    'birth': ['出生日期', '出生年月'],
+}
+_HEAD = {re.sub(r'\s', '', a).lower(): k for k, lst in _ALIASES.items() for a in lst}
+# 这些列说明是交易流水 / 明细类大表,不是人员信息
+_FLOWISH = ('交易金额', '借方', '贷方', '发生额', '余额', '交易日期', '交易时间', '通话时长', '起始时间')
+_MAX_ROWS = 300
+
+
+def _norm_head(v):
+    return re.sub(r'[\s:：*()()]', '', str(v or '')).lower()
+
+
+def _generic_rows(b, fname):
+    """[(sheet, row_no, {field: value})];找不到像人员 / 单位信息的表就返回 []。"""
     from .flowcore import statement_parser as SP
-    kind, items = plan_folder(root)
-    folders = [p for p, sub, _f in items if sub]
+    try:
+        sheets, _meta = SP.read_sheets(b, fname)
+    except Exception:
+        return []
+    out = []
+    for sname, df in sheets:
+        if df is None or df.empty:
+            continue
+        rows = df.fillna('').astype(str).values.tolist()
+        hdr, cols = None, {}
+        for i, row in enumerate(rows[:15]):
+            heads = [_norm_head(c) for c in row]
+            if any(h and any(f in h for f in _FLOWISH) for h in heads):
+                hdr = 'flow'
+                break
+            m = {}
+            for j, h in enumerate(heads):
+                k = _HEAD.get(h)
+                if k and k not in m:
+                    m[k] = j
+            if ('name' in m or 'id' in m) and len(m) >= 2:
+                hdr, cols = i, m
+                break
+        if hdr in (None, 'flow'):
+            continue
+        body = [r for r in rows[hdr + 1:] if any(str(c).strip() for c in r)]
+        if len(body) > _MAX_ROWS:
+            continue                      # 几百行以上:明细表,不是人员信息
+        for k, r in enumerate(rows[hdr + 1:], start=hdr + 2):
+            if not any(str(c).strip() for c in r):
+                continue
+            rec = {f: str(r[j]).strip() if j < len(r) else '' for f, j in cols.items()}
+            out.append((sname, k, rec))
+    return out
+
+
+def _kind_of(name, pid):
+    if pid and (valid_uscc(pid) or (len(pid) == 18 and not pid[:17].isdigit())):
+        return '单位'
+    if pid and valid_id18(pid):
+        return '个人'
+    if re.search(r'(公司|厂|店|部|中心|合作社|事务所|医院|学校|协会|集团|商行|工作室)$', name or ''):
+        return '单位'
+    return '个人' if name else ''
+
+
+def _new_rec(person, path, root, row, sheet=''):
+    return {'person': person, 'name': '', 'id': '', 'bank': '', 'branch': '', 'account': '', 'card': '',
+            'phones': [], 'address': '', 'work': '', 'job': '', 'legal': '', 'contact': '', 'email': '',
+            'gender': '', 'birth': '', 'open_date': '', 'status': '', 'source': '',
+            'file': os.path.relpath(path, root), 'row': row, 'sheet': sheet}
+
+
+def _person_folders(root):
+    from .regroup import _person_dirs
+    return _person_dirs(root)
+
+
+def collect(root, log=print, progress=None, cancel=None):
+    """返回逐条记录 list[dict]:person(文件夹名)、name、id、bank、account、card、phones、address、work、job、
+    legal、contact、email、gender、birth、open_date、status、source(银行开户 / 文件名)、file、row。"""
+    from .flowcore import statement_parser as SP
+    kind, _items = plan_folder(root)
     unc = os.path.join(root, UNCLS)
-    if kind == 'library' and os.path.isdir(long_path(unc)):
-        folders.append(unc)
-    if kind != 'library':
+    if kind == 'library' or os.path.isfile(long_path(os.path.join(root, LEDGER_NAME))):
+        kind = 'library'
+        folders = _person_folders(root)
+        if os.path.isdir(long_path(unc)):
+            folders.append(unc)
+    else:
         folders = [root]
     jobs = [(d, f) for d in folders for f in _tables(d)]
     recs = []
+    n_bank = n_other = 0
     for k, (d, path) in enumerate(jobs):
         if cancel is not None and cancel.is_set():
             break
         if progress:
-            progress(f'摘录:{os.path.basename(path)}', k, len(jobs))
+            progress(f'人员信息:{os.path.basename(path)}', k, len(jobs))
         b = _read(path)
         if not b:
             continue
+        person = '' if d == unc or kind != 'library' else os.path.basename(d)
         try:
             rows = SP.parse_opening_file(b, os.path.basename(path))
         except Exception:
             rows = []
-        person = '' if d == unc else os.path.basename(d) if kind == 'library' else ''
+        # 没有账号 / 卡号 / 银行的不算银行开户信息(户籍表、通讯录也有姓名证号),交给通用摘录
+        if not any(r.get('account_no') or r.get('card_no') or r.get('bank_name') for r in rows):
+            rows = []
+        got = []
         for r in rows:
-            name, pid = _clean(r.get('open_name')), _clean(r.get('open_id')).upper()
-            rec = {'person': person, 'name': name, 'id': pid,
-                   'bank': _clean(r.get('bank_name')), 'branch': _clean(r.get('branch')),
-                   'account': _clean(r.get('account_no')), 'card': _clean(r.get('card_no')),
-                   'phones': _phones(r.get('open_phone')), 'address': str(r.get('open_address') or '').strip(),
-                   'work': _clean(r.get('open_work_unit')), 'job': _clean(r.get('open_occupation')),
-                   'open_date': _clean(r.get('open_date')), 'status': _clean(r.get('account_status')),
-                   'file': os.path.relpath(path, root), 'row': r.get('_row') or ''}
-            if rec['address'] in ('-', '--', '无', '/'):
-                rec['address'] = ''
-            if not (name or pid or rec['phones'] or rec['address']):
-                continue
-            recs.append(rec)
+            rec = _new_rec(person, path, root, r.get('_row') or '', r.get('_sheet') or '')
+            rec.update({'name': _clean(r.get('open_name')), 'id': _clean(r.get('open_id')).upper(),
+                        'bank': _clean(r.get('bank_name')), 'branch': _clean(r.get('branch')),
+                        'account': _clean(r.get('account_no')), 'card': _clean(r.get('card_no')),
+                        'phones': _phones(r.get('open_phone')), 'address': _clean_addr(r.get('open_address')),
+                        'work': _clean(r.get('open_work_unit')), 'job': _clean(r.get('open_occupation')),
+                        'open_date': _clean(r.get('open_date')), 'status': _clean(r.get('account_status')),
+                        'source': '银行开户信息'})
+            got.append(rec)
+        if got:
+            n_bank += 1
+        else:
+            for sheet, row, r in _generic_rows(b, os.path.basename(path)):
+                rec = _new_rec(person, path, root, row, sheet)
+                rec.update({'name': _clean(r.get('name')), 'id': _clean(r.get('id')).upper(),
+                            'phones': _phones(r.get('phone')), 'address': _clean_addr(r.get('address')),
+                            'work': _clean(r.get('work')), 'job': _clean(r.get('job')),
+                            'legal': _clean(r.get('legal')), 'contact': _clean(r.get('contact')),
+                            'email': _clean(r.get('email')), 'gender': _clean(r.get('gender')),
+                            'birth': _clean(r.get('birth')), 'source': _source_of(path)})
+                got.append(rec)
+            if got:
+                n_other += 1
+        for rec in got:
+            if rec['name'] or rec['id'] or rec['phones'] or rec['address']:
+                recs.append(rec)
     if progress:
-        progress('摘录完成', len(jobs), len(jobs))
-    log(f'涉案信息摘录:看了 {len(jobs)} 份表格,摘出 {len(recs)} 条开户信息。')
+        progress('人员信息完成', len(jobs), len(jobs))
+    log(f'人员信息表:看了 {len(jobs)} 份表格(银行开户信息 {n_bank} 份,其他登记表 {n_other} 份),'
+        f'摘出 {len(recs)} 条。')
     return recs
 
 
+def _source_of(path):
+    """来源:文件名里的【单位】,没有就用文件名。"""
+    f = os.path.basename(path)
+    m = re.match(r'【([^】]+)】', f)
+    return m.group(1) if m else os.path.splitext(f)[0][:20]
+
+
+def _clean_addr(v):
+    a = re.sub(r'\s+', '', str(v or ''))
+    return '' if a in ('-', '--', '无', '/', 'null', 'NULL', 'None', 'nan') else a
+
+
 def _who(rec):
-    """按人归并的键:人员文件夹;未分类里的按证号,没证号按户名。"""
+    """按人归并的键:记录就是这个文件夹的人 → 文件夹名;是表里出现的别的人(家属、法定代表人……)→ 单独一行。"""
+    from .library import parse_folder
+    name, pid = rec['name'], rec['id']
     if rec['person']:
-        return rec['person']
-    return f'(未分类){rec["name"]}_{rec["id"]}' if rec['id'] else f'(未分类){rec["name"]}'
+        fname, fid = parse_folder(rec['person'])
+        if pid and fid:
+            if pid == fid.upper():
+                return rec['person']
+        elif pid and not fid:
+            if not name or name == fname:
+                return rec['person']
+        elif not pid:
+            if not name or not fname or name == fname or (fname and name in fname):
+                return rec['person']
+        # 别的人:按证号(没证号按姓名)单独成行
+        return f'{name}_{pid}' if pid and name else (pid or name)
+    return f'(未分类){name}_{pid}' if pid else f'(未分类){name}'
 
 
 def _bank_short(b):
@@ -143,36 +282,57 @@ def _bank_short(b):
     return m.group(1) if m else (b[:10] or '?')
 
 
+def _src(r):
+    return _bank_short(r['bank']) if r['bank'] else (r.get('source') or '?')
+
+
 def summarize(recs):
     """→ (people rows, reverse rows)。"""
     people = {}
     for r in recs:
-        p = people.setdefault(_who(r), {'names': [], 'ids': [], 'banks': [], 'accts': [],
-                                        'phones': {}, 'address': {}, 'work': {}, 'job': {}, 'n': 0})
+        who = _who(r)
+        p = people.setdefault(who, {'names': [], 'ids': [], 'banks': [], 'accts': [], 'phones': {}, 'address': {},
+                                    'work': {}, 'job': {}, 'legal': {}, 'contact': {}, 'email': {}, 'gender': [],
+                                    'birth': [], 'n': 0, 'in': [], 'own': False})
         p['n'] += 1
-        bank = _bank_short(r['bank'])
-        for key, val in (('names', r['name']), ('ids', r['id']), ('banks', bank)):
+        if r['person'] and who == r['person']:
+            p['own'] = True
+        elif r['person'] and r['person'] not in p['in']:
+            p['in'].append(r['person'])
+        src = _src(r)
+        for key, val in (('names', r['name']), ('ids', r['id']), ('gender', r['gender']), ('birth', r['birth'])):
             if val and val not in p[key]:
                 p[key].append(val)
+        if r['bank']:
+            b = _bank_short(r['bank'])
+            if b not in p['banks']:
+                p['banks'].append(b)
         for a in (r['account'], r['card']):
             if a and a not in p['accts']:
                 p['accts'].append(a)
-        for key, vals in (('phones', r['phones']), ('address', [r['address']] if r['address'] else []),
-                          ('work', [r['work']] if r['work'] else []), ('job', [r['job']] if r['job'] else [])):
+        for key in ('phones', 'address', 'work', 'job', 'legal', 'contact', 'email'):
+            vals = r[key] if key == 'phones' else ([r[key]] if r[key] else [])
             for v in vals:
                 lst = p[key].setdefault(v, [])
-                if bank not in lst:
-                    lst.append(bank)
+                if src not in lst:
+                    lst.append(src)
 
     def fmt(d):
-        # 登记的银行多的排前面
+        # 登记来源多的排前面
         return '\n'.join(f'{v}({"、".join(b)})' for v, b in sorted(d.items(), key=lambda kv: -len(kv[1])))
     rows = []
-    for who, p in sorted(people.items(), key=lambda kv: (kv[0].startswith('(未分类)'), kv[0])):
-        rows.append([who, '、'.join(p['names']), '、'.join(p['ids']), fmt(p['phones']), fmt(p['address']),
-                     fmt(p['work']), fmt(p['job']), len(p['banks']), '、'.join(p['banks']), len(p['accts']), p['n']])
+    for who, p in sorted(people.items(), key=lambda kv: (kv[0].startswith('(未分类)'), not kv[1]['own'], kv[0])):
+        name = p['names'][0] if p['names'] else ''
+        pid = p['ids'][0] if p['ids'] else ''
+        kind = _kind_of(name, pid)
+        if not p['own'] and not who.startswith('(未分类)'):
+            kind = f'关联{kind or "人"}'
+        rows.append([who, kind, '、'.join(p['names']), '、'.join(p['ids']), fmt(p['phones']), fmt(p['address']),
+                     fmt(p['work']), fmt(p['job']), fmt(p['legal']), fmt(p['contact']), fmt(p['email']),
+                     '、'.join(p['gender']), '、'.join(p['birth']), len(p['banks']), '、'.join(p['banks']),
+                     len(p['accts']), p['n'], '、'.join(p['in'])])
     rev = []
-    for key, label in (('phones', '手机号 / 电话'), ('address', '地址'), ('work', '工作单位')):
+    for key, label in (('phones', '手机号 / 电话'), ('address', '地址'), ('email', '邮箱'), ('work', '工作单位')):
         idx = {}
         for who, p in people.items():
             for v, banks in p[key].items():
@@ -186,53 +346,90 @@ def summarize(recs):
     return rows, rev
 
 
+HEAD_SUM = ['人员 / 企业', '类型', '姓名 / 名称', '证件号 / 信用代码', '手机号 / 电话(来源)', '地址(来源)',
+            '工作单位(来源)', '职业(来源)', '法定代表人 / 负责人', '联系人', '邮箱', '性别', '出生日期',
+            '银行数', '银行', '账号卡号数', '信息条数', '出现在谁的材料里']
+
+
 def write(root, recs, out_path=None):
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font
+    from openpyxl.styles import Alignment, Font, PatternFill
     from .flowcore import quick_tools as QT
     out_path = out_path or os.path.join(root, OUT_NAME)
     rows, rev = summarize(recs)
     wb = Workbook()
     ws = wb.active
     ws.title = '按人汇总'
-    ws.append(['人员 / 企业', '户名', '证件号', '手机号 / 电话(登记的银行)', '地址(登记的银行)',
-               '工作单位(登记的银行)', '职业(登记的银行)', '银行数', '银行', '账号卡号数', '开户信息条数'])
+    ws.append(HEAD_SUM)
+    rel_fill = PatternFill('solid', fgColor='F3F4F6')
     for r in rows:
         ws.append(r)
-    QT._style(ws, text_cols={3}, wrap_cols={4, 5, 6, 7, 9}, max_width=60)
+        if str(r[1]).startswith('关联'):
+            for c in ws[ws.max_row]:
+                c.fill = rel_fill
+    wrap = {5, 6, 7, 8, 9, 10, 11, 15, 18}
+    QT._style(ws, text_cols={4}, wrap_cols=wrap, max_width=60)
     for row in ws.iter_rows(min_row=2):
         for c in row:
-            c.alignment = Alignment(vertical='top', wrap_text=c.column in (4, 5, 6, 7, 9))
-    ws.freeze_panes = 'B2'
+            c.alignment = Alignment(vertical='top', wrap_text=c.column in wrap)
+    ws.freeze_panes = 'C2'
+    ws.append([])
+    ws.append(['说明:本人 / 本企业在前;灰底的「关联人 / 关联单位」是在他们材料里出现的别的人(家属、法定代表人、联系人等),'
+               '「出现在谁的材料里」写明出处。括号里是信息来源(登记的银行或反馈单位)。'])
+    ws.cell(ws.max_row, 1).font = Font(color='666666')
 
     wd = wb.create_sheet('逐条明细')
-    wd.append(['人员 / 企业', '户名', '证件号', '银行', '开户网点', '账号', '卡号', '手机号 / 电话', '地址',
-               '工作单位', '职业', '开户日期', '账户状态', '来源文件', '行号'])
+    wd.append(['人员 / 企业', '姓名 / 名称', '证件号 / 信用代码', '来源', '银行', '开户网点', '账号', '卡号',
+               '手机号 / 电话', '地址', '工作单位', '职业', '法定代表人 / 负责人', '联系人', '邮箱', '性别', '出生日期',
+               '开户日期', '账户状态', '所在文件夹', '来源文件', '工作表', '行号'])
     for r in sorted(recs, key=lambda r: (_who(r).startswith('(未分类)'), _who(r), r['bank'], r['open_date'])):
-        wd.append([_who(r), r['name'], r['id'], r['bank'], r['branch'], r['account'], r['card'],
-                   '、'.join(r['phones']), r['address'], r['work'], r['job'], r['open_date'], r['status'],
-                   r['file'], r['row']])
-    QT._style(wd, text_cols={3, 6, 7, 8}, wrap_cols={9}, max_width=50)
+        wd.append([_who(r), r['name'], r['id'], r.get('source', ''), r['bank'], r['branch'], r['account'], r['card'],
+                   '、'.join(r['phones']), r['address'], r['work'], r['job'], r['legal'], r['contact'], r['email'],
+                   r['gender'], r['birth'], r['open_date'], r['status'], r['person'] or UNCLS, r['file'],
+                   r.get('sheet', ''), r['row']])
+    QT._style(wd, text_cols={3, 7, 8, 9}, wrap_cols={10}, max_width=50)
     wd.freeze_panes = 'C2'
     if rows:
         wd.auto_filter.ref = wd.dimensions
 
     wr = wb.create_sheet('号码反查')
-    wr.append(['类型', '号码 / 地址 / 单位', '出现在几个人名下', '人员(登记的银行)'])
+    wr.append(['类型', '号码 / 地址 / 单位', '出现在几个人名下', '人员(来源)'])
     for r in rev:
         wr.append(r)
     if not rev:
-        wr.append(['', '没有发现同一个手机号、地址或工作单位登记在不同人名下', '', ''])
+        wr.append(['', '没有发现同一个手机号、地址、邮箱或工作单位登记在不同人名下', '', ''])
     QT._style(wr, text_cols={2}, wrap_cols={4}, max_width=60)
     for row in wr.iter_rows(min_row=2):
         row[3].alignment = Alignment(vertical='top', wrap_text=True)
     wr.append([])
-    wr.append(['说明:工作单位相同是常见的(同事),手机号、住址相同更值得注意;以开户时银行登记为准,可能已经过时。'])
+    wr.append(['说明:工作单位相同是常见的(同事),手机号、住址相同更值得注意;以登记时为准,可能已经过时。'])
     wr.cell(wr.max_row, 1).font = Font(color='666666')
     tmp = out_path + '.tmp'
     wb.save(long_path(tmp))
     os.replace(long_path(tmp), long_path(out_path))
     return out_path, len(rows), len(rev)
+
+
+def is_stale(root):
+    """人员信息表没有,或者比归档库里的表格旧(有新放进来 / 改动过的文件)。返回 (要不要重做, 原因)。"""
+    out = os.path.join(root, OUT_NAME)
+    try:
+        t = os.path.getmtime(long_path(out))
+    except OSError:
+        return True, '还没有人员信息表'
+    newest = 0
+    for d in _person_folders(root) + [os.path.join(root, UNCLS)]:
+        for r, dirs, files in os.walk(long_path(d)):
+            dirs[:] = [x for x in dirs if x not in _SKIP_DIRS and not x.startswith('.')]
+            for f in files:
+                if f.lower().endswith(SHEET_EXTS) and not f.startswith(('~$', SUMMARY_PREFIX)):
+                    try:
+                        newest = max(newest, os.path.getmtime(os.path.join(r, f)))
+                    except OSError:
+                        pass
+    if newest > t + 1:
+        return True, '归档库里有比人员信息表新的表格(新放进来或改动过)'
+    return False, ''
 
 
 def run(root, log=print, progress=None, cancel=None):
@@ -241,8 +438,8 @@ def run(root, log=print, progress=None, cancel=None):
     if cancel is not None and cancel.is_set():
         return {'kind': 'extract', 'out': '', 'people': 0, 'records': 0, 'reverse': 0, 'cancelled': True}
     if not recs:
-        log('没有读到开户信息(户名、证件号、手机号、地址),没有生成摘录表。')
+        log('没有读到人员信息(姓名、证件号、手机号、地址……),没有生成人员信息表。')
         return {'kind': 'extract', 'out': '', 'people': 0, 'records': 0, 'reverse': 0}
     out, n, nrev = write(root, recs)
-    log(f'已生成:{out}({n} 人,{len(recs)} 条开户信息,号码反查 {nrev} 条)')
+    log(f'已生成人员信息表:{out}({n} 个人员 / 单位,{len(recs)} 条信息,号码反查 {nrev} 条)')
     return {'kind': 'extract', 'out': out, 'people': n, 'records': len(recs), 'reverse': nrev}

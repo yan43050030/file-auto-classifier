@@ -12,7 +12,11 @@
   stale     账户汇总表过期(银行流水文件夹里的文件和汇总表对不上)
   unc_tidy  「未分类」里的表格还没清洗
   claim     「未分类」里的表格可以按开户信息 / 卡号认领(界面先列清单再移动)
+  loose     直接放在归档库根目录的文件 / 文件夹(手动放进来的新材料):按人归档进去
+  extract   人员信息表还没有,或比归档库里的表格旧
   pw        密码本放在归档库里
+
+每一项都返回(n=0 表示 ✓ 正常),界面列出全部检查项。
 """
 
 import os
@@ -22,8 +26,46 @@ from .accounts import (FLOW_SUB, SUMMARY_PREFIX, UNCLS, _is_tidied_path, flow_fi
 from .library import LEDGER_NAME, Library
 from .util import long_path
 
-KEYS = ('regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'unc_tidy', 'claim')
-DEFAULT_ON = {'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'unc_tidy'}     # 认领要先看清单,默认不勾
+KEYS = ('loose', 'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'unc_tidy', 'extract', 'claim')
+DEFAULT_ON = {'loose', 'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'unc_tidy', 'extract'}
+# 认领要先看清单,默认不勾
+LOOSE_DIR = '手动放入的材料'
+
+
+def _loose_items(root):
+    """归档库根目录下手动放进来的东西:不是本软件生成的文件,也不是人员文件夹 / 特殊文件夹。"""
+    from .doctype import CAT_FLOW, CAT_OTHER
+    from .emptyfile import BUCKET_EMPTY
+    from .library import _TOOL_FILES, SPECIAL_FOLDERS
+    tops = set()
+    try:
+        for st in Library(root).current_files().values():
+            tops.add(os.path.normcase(st['path'].replace('\\', '/').split('/')[0]))
+    except Exception:
+        pass
+    out = []
+    try:
+        names = sorted(os.listdir(long_path(root)))
+    except OSError:
+        return out
+    for n in names:
+        p = os.path.join(root, n)
+        if n.startswith(('.', '~$', '原文件备份')) or n in ('Thumbs.db', 'desktop.ini'):
+            continue
+        if os.path.isdir(long_path(p)):
+            if n in SPECIAL_FOLDERS or os.path.normcase(n) in tops:
+                continue
+            if any(os.path.isdir(long_path(os.path.join(p, c))) for c in (CAT_FLOW, CAT_OTHER, BUCKET_EMPTY)):
+                continue
+            try:
+                if not any(True for _ in os.scandir(long_path(p))):
+                    continue
+            except OSError:
+                continue
+            out.append(p)
+        elif n != LEDGER_NAME and not n.startswith(_TOOL_FILES) and not n.endswith('.tmp'):
+            out.append(p)
+    return out
 
 
 def _ledger_root(path):
@@ -124,14 +166,24 @@ def inspect(path, pw_path='', log=None):
     else:
         missing = 0
     files['sync'] = missing
+    files['loose'] = _loose_items(root) if root == path else []
+    from . import info_extract
+    ex_stale, ex_why = info_extract.is_stale(root) if root == path else (False, '')
+    has_people = bool(persons)
+    files['extract'] = 1 if (ex_stale and has_people) else 0
 
     def people_of(lst):
         return len({_person_of(root, f) for f in lst})
     out = []
 
-    def add(key, n, title, detail):
-        if n:
-            out.append({'key': key, 'n': n, 'title': title, 'detail': detail, 'on': key in DEFAULT_ON})
+    def add(key, n, title, detail, ok=''):
+        out.append({'key': key, 'n': n, 'title': title, 'detail': detail if n else ok,
+                    'on': bool(n) and key in DEFAULT_ON})
+    lz = files['loose']
+    add('loose', len(lz), '归档库里有手动放进来的新材料',
+        '直接放在归档库根目录的:' + '、'.join(os.path.basename(x) for x in lz[:4]) + (' 等' if len(lz) > 4 else '')
+        + '。按人归档进去(压缩包会解压),银行流水接着清洗;原件先备份在「原文件备份_时间」',
+        '归档库根目录没有手动放进来的文件')
     rg = files['regroup']
     units = sorted({m['unit'] for m in rg if m['unit']})
     add('regroup', len(rg), '人员文件夹按压缩包 / 单位分了子文件夹,改成按资料类型分',
@@ -139,30 +191,32 @@ def inspect(path, pw_path='', log=None):
         + ('「' + '」「'.join(units[:4]) + '」' + (' 等' if len(units) > 4 else '') + '子文件夹里' if units
            else '人员文件夹里,没分类')
         + '(之前选了「按单位建子文件夹」)。改成默认放法:放进 银行流水 / 其他数据 / 疑似空值,'
-        '文件名前加【单位】;只挪位置,内容不动,归档记录跟着更新。挪完银行流水会接着清洗')
+        '文件名前加【单位】;只挪位置,内容不动,归档记录跟着更新。挪完银行流水会接着清洗',
+        '各人员文件夹都是按资料类型分的(银行流水 / 其他数据 / 疑似空值)')
     add('sync', missing, '同步归档记录',
         f'记录里有、原位置找不到的 {missing} 个(你挪动 / 改名 / 删除了):找回新位置,找不到的记为已删除。'
-        '只更新记录,不移动任何文件')
-    if files['pending']:
-        big = sorted((pend.get(os.path.normcase(f), {}) for f in files['pending']),
-                     key=lambda e: -(e.get('rows') or 0))
-        tip = '、'.join(f'{os.path.basename(e.get("file", ""))}({(e.get("rows") or 0):,} 笔)' for e in big[:3])
-        add('pending', len(files['pending']), '继续整理跳过的大流水',
-            f'{tip}{" 等" if len(big) > 3 else ""};整理时显示预计用时,仍可再跳过')
+        '只更新记录,不移动任何文件', '归档记录和文件位置一致' if root == path else '只看一个人时不检查')
+    big = sorted((pend.get(os.path.normcase(f), {}) for f in files['pending']), key=lambda e: -(e.get('rows') or 0))
+    tip = '、'.join(f'{os.path.basename(e.get("file", ""))}({(e.get("rows") or 0):,} 笔)' for e in big[:3])
+    add('pending', len(files['pending']), '继续整理跳过的大流水',
+        f'{tip}{" 等" if len(big) > 3 else ""};整理时显示预计用时,仍可再跳过', '没有跳过的大流水')
     add('untidied', len(files['untidied']), '流水还没清洗',
         f'{people_of(files["untidied"])} 个人的银行流水里有;手工放进来的、以前版本没清洗的。'
-        '加整理页、对手透视、透视表,原件留底在「流水原件」')
+        '加整理页、对手透视、透视表,原件留底在「流水原件」', '银行流水都清洗过了')
     add('pivot', len(files['pivot']), '透视表升级到新版',
-        '以前版本做的透视表:换成带收入 / 支出笔数、差额、原表全部列的新版;流水和整理页不动')
+        '以前版本做的透视表:换成带收入 / 支出笔数、差额、原表全部列的新版;流水和整理页不动', '透视表都是新版')
     add('stale', len(stale), '账户汇总表过期',
         '银行流水文件夹里的文件和汇总表对不上(有新增、改名或删除):重新生成'
         + ('(' + '、'.join(os.path.basename(p) for p in stale[:4]) + (' 等' if len(stale) > 4 else '') + ')'
-           if stale else ''))
+           if stale else ''), '账户汇总表都和流水对得上')
     add('unc_tidy', len(files['unc_tidy']), '「未分类」里的表格还没清洗',
-        '是流水的加整理页和透视表(不知道是谁,不写账户汇总表);不是流水的不动')
+        '是流水的加整理页和透视表(不知道是谁,不写账户汇总表);不是流水的不动', '「未分类」里没有要清洗的流水')
+    add('extract', files['extract'], '人员信息表要更新',
+        (ex_why or '') + ':重新摘录姓名、证件号、手机号、住址、工作单位,单位的信用代码、法定代表人、联系人……',
+        '人员信息表是最新的' if root == path else '只看一个人时不检查')
     add('claim', len(files['claim']), '认领「未分类」',
         f'「未分类」里有 {len(files["claim"])} 份表格:按开户信息的户名 / 证件号 / 卡号认出是谁,'
-        '放到那个人的「银行流水」 —— 会先列清单给你确认')
+        '放到那个人的「银行流水」 —— 会先列清单给你确认', '「未分类」里没有表格')
     if pw_path:
         from .pipeline import pw_book_risk
         risk = pw_book_risk(pw_path, root)
@@ -170,7 +224,7 @@ def inspect(path, pw_path='', log=None):
             out.append({'key': 'pw', 'n': 1, 'title': '密码本放在归档库里', 'detail': risk, 'on': False,
                         'info': True})
     return {'kind': 'library', 'root': root, 'only_person': root != path, 'people': len(persons),
-            'items': out, 'files': files}
+            'items': out, 'files': files, 'todo': sum(1 for it in out if it['n'] and not it.get('info'))}
 
 
 def _maybe_flow(path, n_tables):
@@ -197,14 +251,63 @@ def _person_of(root, f):
     return rel.split(os.sep)[0]
 
 
-def run(scan, keys, summary=True, log=print, progress=None, cancel=None, monitor=None, workers=None):
-    """按勾选处理(认领由界面另行先列清单;命令行另调 claim.run)。返回和 run_on_folder 相似的结果。"""
+def _archive_loose(root, items, make_opts, log, progress, cancel):
+    """根目录手动放进来的东西:先挪进「手动放入的材料」,当作材料归档进归档库;原件备份挪到根目录。"""
+    import datetime
+    import shutil
+    from .pipeline import BACKUP_PREFIX, JobOptions, run_job
+    from .util import unique_path
+    stage = unique_path(root, LOOSE_DIR)
+    os.makedirs(long_path(stage), exist_ok=True)
+    for p in items:
+        try:
+            shutil.move(long_path(p), long_path(os.path.join(stage, os.path.basename(p))))
+        except OSError as e:
+            log(f'  [提示] {os.path.basename(p)} 挪不动,跳过:{e}')
+    if make_opts:
+        opts = make_opts([stage], root)
+    else:
+        from .roster import Roster
+        opts = JobOptions([stage], root, Roster(), unit_mode='category', auto_id=True, empty_detect=True,
+                          short_names=True, account_summary=True, tidy_flows=True, lib_roster=True)
+    opts.inputs, opts.out_dir, opts.preview, opts.extract_info = [stage], root, False, False
+    got = {}
+    log(f'\n手动放进来的 {len(items)} 项,按人归档进去...')
+    run_job(opts, log, progress or (lambda *a: None), lambda *a: None, cancel_event=cancel,
+            done_cb=lambda s: got.update(s))
+    # 备份挪到根目录,「手动放入的材料」搬空了就删掉
+    stamp = f'{datetime.datetime.now():%Y%m%d_%H%M%S}'
+    for b in got.get('backups') or []:
+        if os.path.isdir(long_path(b)):
+            dst = unique_path(root, BACKUP_PREFIX + stamp)
+            shutil.move(long_path(b), long_path(dst))
+            got['backups'] = [dst]
+    try:
+        for r, _d, _f in sorted(os.walk(long_path(stage)), key=lambda x: -len(x[0])):
+            if not os.listdir(r):
+                os.rmdir(r)
+    except OSError:
+        pass
+    return got
+
+
+def run(scan, keys, summary=True, log=print, progress=None, cancel=None, monitor=None, workers=None,
+        make_opts=None):
+    """按勾选处理(认领由界面另行先列清单;命令行另调 claim.run)。返回和 run_on_folder 相似的结果。
+    make_opts(inputs, out_dir) → JobOptions:归档手动放进来的材料时用(界面传当前设置)。"""
     from . import accounts as A
     root = scan['root']
     keys = set(keys)
     files = scan['files']
     res = {'kind': 'checkup', 'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [], 'cancelled': False,
-           'skipped': [], 'synced': None, 'people': 0}
+           'skipped': [], 'synced': None, 'people': 0, 'loose': None, 'info': None}
+    if 'loose' in keys and files.get('loose'):
+        res['loose'] = _archive_loose(root, files['loose'], make_opts, log, progress, cancel)
+        if res['loose'].get('cancelled'):
+            res['cancelled'] = True
+            return res
+        files = inspect(scan.get('input') or root)['files']
+        keys |= {'extract'}
     if 'regroup' in keys and files.get('regroup'):
         from . import regroup
         regroup.apply(root, files['regroup'], log)
@@ -222,6 +325,7 @@ def run(scan, keys, summary=True, log=print, progress=None, cancel=None, monitor
             only |= set(files.get(k) or [])
     stale = set(files.get('stale') or []) if 'stale' in keys else set()
     if not only and not stale:
+        _extract(root, keys, files, res, log, progress, cancel)
         return res
     unc = os.path.join(root, UNCLS)
     persons = {}
@@ -253,4 +357,15 @@ def run(scan, keys, summary=True, log=print, progress=None, cancel=None, monitor
             res['failed'].append(g['error'])
     log(f'完成:整理流水 {res["tidied"]} 份,账户汇总表 {len(res["summaries"])} 份'
         + (f';{res["pending"]} 份大流水留在待整理清单' if res.get('pending') else '') + '。')
+    _extract(root, keys, files, res, log, progress, cancel)
     return res
+
+
+def _extract(root, keys, files, res, log, progress, cancel):
+    if 'extract' not in keys or (not files.get('extract') and not res.get('loose')) or res.get('cancelled'):
+        return
+    from . import info_extract
+    try:
+        res['info'] = info_extract.run(root, log=log, progress=progress, cancel=cancel)
+    except Exception as e:
+        log(f'[提示] 人员信息表没生成:{e}')

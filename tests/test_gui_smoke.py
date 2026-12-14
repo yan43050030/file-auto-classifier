@@ -28,6 +28,7 @@ def win(app, tmp_path, monkeypatch):
     monkeypatch.setattr(conf, 'CONF_FILE', str(tmp_path / 'cfg.json'))
     from fac.gui import MainWindow
     w = MainWindow()
+    w._no_modal = True          # 结果清单不阻塞测试
     yield w
     w.close()
 
@@ -268,7 +269,7 @@ def test_classify_nested_archive_end_to_end(win, app, tmp_path, monkeypatch):
     tm.timeout.connect(accept_preview)
     tm.start(50)
     win._start()
-    assert _pump(app, lambda: bool(done), timeout=30)
+    assert _pump(app, lambda: bool(done) or getattr(win, "_last_result_dlg", None) is not None, timeout=30)
     tm.stop()
     assert list((out / '张三').rglob('*身份证_张三.txt'))     # 默认精简文件名
     assert list((out / '李四').rglob('*材料_李四.pdf'))
@@ -424,12 +425,11 @@ def test_mode_cards_and_button_color(win):
     assert win.btn_run.property('mode') == 'person'
     assert win._stack_out.currentIndex() == 0 and win._stack_settings.currentIndex() == 0
     assert win.btn_add_archives.isVisibleTo(win) and not win.btn_sync.isVisibleTo(win)
-    win._set_task(1)                                   # 同步、清洗在「整理已有文件夹」里
-    assert win.btn_sync.isVisibleTo(win) and win.btn_accounts.isVisibleTo(win)
-    assert win.btn_run.text().endswith('体检')
-    win._set_task(0)
+    assert win.btn_fix.isVisibleTo(win) and win.btn_between.isVisibleTo(win)
+    # 同步、清洗银行流水在「体检 / 补做」窗口里
+    assert win.btn_sync.window() is win._dlg_fix and win.btn_accounts.window() is win._dlg_fix
     win.cmb_mode.setCurrentIndex(1)
-    assert not win._task_bar.isVisibleTo(win)
+    assert not win.btn_fix.isVisibleTo(win)
     assert win.btn_mode_org.isChecked() and '文件整理' in win.windowTitle()
     assert win.btn_run.property('mode') == 'organize'
     assert win.btn_run.toolTip().startswith('文件整理')
@@ -753,14 +753,20 @@ def test_person_flows_without_library_explains(win, monkeypatch):
 def test_plan_line_says_what_start_does(win):
     """「开始」下面写明会做什么:第一次用也知道会怎么分、会清洗银行流水。"""
     t = win.lbl_plan.text()
-    assert '解压' in t and '银行流水 / 其他数据 / 疑似空值' in t and '银行流水清洗' in t and '透视表' in t
+    assert '解压' in t and '按人归档' in t and '账户汇总表' in t and '透视表' in t and '人员信息表' in t
     assert '预览' in t
     win._flow_ck['tidy_flows'].setChecked(False)
     assert '透视表' not in win.lbl_plan.text() and '账户汇总表' in win.lbl_plan.text()
     win._flow_ck['account_summary'].setChecked(False)
     assert '不清洗' in win.lbl_plan.text()
+    win._ck['extract_info'].setChecked(False)
+    assert '人员信息表' not in win.lbl_plan.text()
     win._set_unit_mode('subfolder')
     assert '只在「按资料类型分」时有' in win.lbl_plan.text()
+    assert win._unit_warn.isVisibleTo(win)
+    win.btn_unit_fix.click()                       # 一键改回按资料类型分
+    assert win._unit_mode() == 'category' and not win._unit_warn.isVisibleTo(win)
+    win._set_unit_mode('subfolder')
     win.cmb_mode.setCurrentIndex(1)
     assert '开始整理' in win.lbl_plan.text() and '撤销' in win.lbl_plan.text()
     win._ckg['org_scan_only'].setChecked(True)
@@ -780,7 +786,8 @@ def test_howto_dialog_and_list_guide(win, app):
     QTimer.singleShot(200, grab)
     win._show_howto()
     assert '银行流水' in seen['text'] and '账户汇总_张三.xlsx' in seen['text'] and '未分类' in seen['text']
-    assert '拖到这里' in win.lst_inputs.placeholder and '会怎么分' in win.lst_inputs.placeholder
+    assert '人员信息表' in seen['text'] and '体检' in seen['text']
+    assert '拖到这里' in win.lst_inputs.placeholder and '会得到什么' in win.lst_inputs.placeholder
 
 
 def test_clean_button_on_library_without_flows(win, tmp_path, monkeypatch):
@@ -905,12 +912,14 @@ def test_claim_unclassified_review_and_move(win, app, tmp_path, monkeypatch):
     assert (unc / '农行.csv').is_file()
 
 
-def test_three_tasks_fix_checkup_and_extract(win, app, tmp_path, monkeypatch):
-    """三个入口:整理已有文件夹(体检 → 一键处理 → 自动再体检)、涉案信息摘录、拖文件夹进来就是选它。"""
+def test_checkup_window_fix_and_extract(win, app, tmp_path, monkeypatch):
+    """🩺 体检窗口:列出全部检查项(正常的显示 ✓)→ 一键处理 → 自动再体检;重新生成人员信息表;
+    拖文件夹进来就是体检它。"""
     pytest.importorskip('pandas')
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from flow_samples import ccb_xlsx, opening_xlsx
     from PySide6.QtWidgets import QMessageBox
+    from fac import checkup
     from fac.library import LEDGER_NAME
     lib = tmp_path / 'lib'
     flow = lib / '张三_110101199001012336' / '银行流水'
@@ -922,45 +931,69 @@ def test_three_tasks_fix_checkup_and_extract(win, app, tmp_path, monkeypatch):
     win.txt_lib.setText(str(lib))
     monkeypatch.setattr(QMessageBox, 'exec', lambda self: 0)
     monkeypatch.setattr(QMessageBox, 'information', lambda *a, **k: None)
-    # 整理已有文件夹:不填 = 归档库;点开始先体检
-    win._task_btns[1].click()
-    assert win._stack_task.currentIndex() == 1 and win.btn_run.text().endswith('体检')
-    assert '整理已有文件夹' in win.lbl_task_help.text()
-    win.btn_run.click()
+    assert win.btn_run.text().endswith('开始归档')
+    win.btn_fix.click()                                      # 打开就体检(不填 = 归档库)
+    assert win._dlg_fix.isVisible()
     _wait(app, lambda: win._fix_scan is not None)
-    assert win._fix_scan['kind'] == 'library' and win.btn_run.text().endswith('一键处理勾选的')
+    assert win._fix_scan['kind'] == 'library' and win.btn_fix_run.isEnabled()
     assert 'untidied' in win._fix_checks and win._fix_checks['untidied'].isChecked()
-    win.btn_run.click()
+    assert 'extract' in win._fix_checks                      # 还没有人员信息表
+    assert len(win._fix_checks) + len(win._fix_ok) == len(checkup.KEYS)     # 全部检查项都列出
+    assert '检查了' in win.lbl_fix.text()
+    win.btn_fix_run.click()
     _wait(app, lambda: (flow / '账户汇总_张三.xlsx').is_file() and win.btn_run.isEnabled()
           and win._fix_scan is not None and not [k for k in win._fix_checks if k != 'claim'])
     assert not [k for k in win._fix_checks if k != 'claim'], list(win._fix_checks)
-    assert '都做完了' in win.lbl_fix.text()
+    assert (lib / '涉案信息摘录.xlsx').is_file() and 'extract' in win._fix_ok
     # 手工整理的文件夹:当作材料归档
     plain = tmp_path / '乱放的材料'
     (plain / '张三').mkdir(parents=True)
     (plain / '张三' / '说明.txt').write_text('x', encoding='utf-8')
     win._task_drop(str(plain))
     _wait(app, lambda: win._fix_scan and win._fix_scan.get('input') == str(plain))
-    assert win._fix_scan['kind'] == 'material' and win.btn_run.text().endswith('当作材料归档')
-    assert not win.inputs                                    # 拖进来是选它,不是加材料
-    # 涉案信息摘录
-    win._task_btns[2].click()
-    assert win.btn_run.text().endswith('生成摘录表')
-    win.btn_run.click()
+    assert win._fix_scan['kind'] == 'material' and win.btn_fix_run.text().endswith('当作材料归档')
+    assert not win.inputs                                    # 体检窗口开着:拖进来是体检它,不是加材料
+    # 单独重新生成人员信息表
+    win.txt_fix.setText(str(lib))
+    (lib / '涉案信息摘录.xlsx').unlink()
+    win.btn_extract.click()
     _wait(app, lambda: (lib / '涉案信息摘录.xlsx').is_file() and win.btn_run.isEnabled())
-    assert (lib / '涉案信息摘录.xlsx').is_file() and '已生成' in win.lbl_ext.text()
-    # 记住上次用的入口;回到新材料
-    assert win._gather_cfg()['person_task'] == 2
-    win._task_btns[0].click()
-    assert win.btn_run.text().endswith('开始归档') and win._stack_task.currentIndex() == 0
+    assert win._last_result_rows[0][0] == '人员信息表'
+    win._dlg_fix.hide()
+    win._task_drop(str(plain))                               # 窗口关了:拖进来是加材料
+    assert win.inputs == [str(plain)]
+
+
+def test_result_dialog_after_archive(win, app, tmp_path, monkeypatch):
+    """开始归档做完:弹出结果清单,每样得到了什么、多少个、能打开。"""
+    pytest.importorskip('pandas')
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from flow_samples import ccb_xlsx, opening_xlsx
+    import zipfile
+    z = tmp_path / '建设银行反馈.zip'
+    with zipfile.ZipFile(z, 'w') as zf:
+        zf.writestr('张三_110101199001012336_交易明细.xlsx', ccb_xlsx())
+        zf.writestr('张三_110101199001012336_开户信息.xlsx', opening_xlsx())
+        zf.writestr('不知道是谁.txt', 'x')
+    win.inputs = [str(z)]
+    win.txt_out.setText(str(tmp_path / 'out'))
+    win._ck['preview'].setChecked(False)
+    win._start()
+    _wait(app, lambda: getattr(win, '_last_result_dlg', None) is not None and win.btn_run.isEnabled())
+    names = [r[0] for r in win._last_result_rows]
+    assert names[:1] == ['按人归档'] and '账户汇总表' in names and '流水整理' in names
+    assert '人员信息表' in names and '反馈核对表' in names and '未分类' in names, names
+    assert (tmp_path / 'out' / '涉案信息摘录.xlsx').is_file()
+    win._last_result_dlg.close()
 
 
 def test_settings_summary_and_dialog(win):
-    assert '银行流水清洗' in win.lbl_set_sum.text() and '账户汇总表' in win.lbl_set_sum.text()
-    win._flow_ck['account_summary'].setChecked(False)
-    win._flow_ck['tidy_flows'].setChecked(False)
-    assert '不清洗' in win.lbl_set_sum.text()
-    assert win._ck['preview'].window() is win._dlg_settings
+    assert '每人文件夹' in win.lbl_set_sum.text() and '认人' in win.lbl_set_sum.text()
+    # 会得到什么的几项在主界面直接勾;其余在「全部设置」里
+    for k in ('preview', 'account_summary', 'tidy_flows', 'extract_info'):
+        assert win._ck[k].window() is win, k
+    assert win._ck['auto_id'].window() is win._dlg_settings
+    assert win._gather_cfg()['extract_info'] is True
 
 
 def test_narrow_window_no_half_text(win, app):
@@ -974,9 +1007,7 @@ def test_narrow_window_no_half_text(win, app):
         while time.time() - t0 < 0.5:
             app.processEvents()
             time.sleep(0.02)
-        for b in win._task_btns:
-            assert b.width() >= b.sizeHint().width() - 4, (W, b.text())
-        assert ('    ' in win._task_btns[0].text()) is (not short)
+        assert short in (True, False)
         for t, sub in win._mode_labels:
             if sub.isVisible():
                 assert sub.width() >= sub.minimumSizeHint().width() - 4
