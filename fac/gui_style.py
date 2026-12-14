@@ -17,7 +17,7 @@ QSS = f"""
 QMainWindow {{ background: {BG}; }}
 QGroupBox {{
     background: {CARD_BG}; border: 1px solid {BORDER}; border-radius: {RADIUS};
-    margin-top: 14px; padding: 12px; padding-top: 18px;
+    margin-top: 12px; padding: 10px; padding-top: 14px;
     font-size: 15px; font-weight: 600; color: {TEXT};
 }}
 QGroupBox::title {{

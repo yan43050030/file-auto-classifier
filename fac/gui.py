@@ -222,30 +222,48 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.cmb_mode.setVisible(False)
         self.cmb_mode.setToolTip('当前工作模式')
         self.cmb_mode.currentIndexChanged.connect(self._on_mode_changed)
-        mr = QHBoxLayout(); mr.setSpacing(0)
+        # 一条细栏:软件名 + 版本号 | 两个一样宽的模式按钮 | 当前模式是干什么的
+        top = QFrame(); top.setObjectName('topBar')
+        top.setStyleSheet(f'QFrame#topBar{{background:{CARD_BG};border:1px solid {BORDER};border-radius:10px;}}'
+                          'QFrame#topBar QLabel{border:none;background:transparent;}')
+        mr = QHBoxLayout(top); mr.setContentsMargins(14, 6, 14, 6); mr.setSpacing(10)
+        self.lbl_app = QLabel(f'<b style="font-size:15px;">{APP_NAME}</b>'
+                              f'&nbsp;<span style="color:{TEXT_SEC};font-size:12px;">{VERSION}</span>')
+        self.lbl_app.setTextFormat(Qt.RichText)
+        mr.addWidget(self.lbl_app)
+        mr.addSpacing(8)
+        seg = QFrame(); seg.setObjectName('modeSeg')
+        seg.setStyleSheet('QFrame#modeSeg{background:#F1F5F9;border:1px solid #E2E8F0;border-radius:9px;}')
+        sl = QHBoxLayout(seg); sl.setContentsMargins(3, 3, 3, 3); sl.setSpacing(3)
         self._mode_labels = []
+        self._mode_desc = ['案件材料、查询反馈 → 每人一个文件夹,清洗银行流水,出人员信息表',
+                           '与案件无关的杂乱文件:下载目录、移动硬盘 → 按类型 / 时间整理']
         btns = []
-        for i, (title, sub, tip) in enumerate([
-                ('📋  按人归档', '案件材料、查询反馈 → 每人一个文件夹,流水清洗,人员信息表', TIPS['📋  按人归档']),
-                ('📁  文件整理', '与案件无关的杂乱文件', TIPS['📁  文件整理'])]):
+        for i, (title, tip) in enumerate([('📋  按人归档', TIPS['📋  按人归档']),
+                                          ('📁  文件整理', TIPS['📁  文件整理'])]):
             b = QPushButton()
             b.setObjectName('modeBtn')
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
             b.setToolTip(tip)
-            bl = QHBoxLayout(b); bl.setContentsMargins(16, 4, 16, 4); bl.setSpacing(12)
-            bl.setSizeConstraint(QHBoxLayout.SetNoConstraint)
-            t = QLabel(title); s_ = QLabel(sub)
-            for x in (t, s_):
-                x.setAttribute(Qt.WA_TransparentForMouseEvents)
-            bl.addWidget(t); bl.addWidget(s_, 1)
-            self._mode_labels.append((t, s_))
+            bl = QHBoxLayout(b); bl.setContentsMargins(10, 0, 10, 0)
+            t = QLabel(title)
+            t.setAttribute(Qt.WA_TransparentForMouseEvents)
+            t.setAlignment(Qt.AlignCenter)
+            bl.addWidget(t)
+            self._mode_labels.append((t, t))
             b.clicked.connect(lambda _c=False, i=i: self.cmb_mode.setCurrentIndex(i))
-            b.setFixedHeight(54)
-            mr.addWidget(b, 3 if i == 0 else 1)
+            b.setFixedHeight(34)
+            b.setMinimumWidth(130)
+            sl.addWidget(b, 1)
             btns.append(b)
         self.btn_mode_person, self.btn_mode_org = btns
-        main.addLayout(mr)
+        mr.addWidget(seg)
+        self.lbl_mode_desc = QLabel('')
+        self.lbl_mode_desc.setStyleSheet(f'color:{TEXT_SEC};font-size:12px;')
+        self.lbl_mode_desc.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        mr.addWidget(self.lbl_mode_desc, 1)
+        main.addWidget(top)
         main.addWidget(self.cmb_mode)
 
         # ── 中部:左 = 材料 + 结果放哪;右 = 设置(随模式切换) ──
@@ -296,6 +314,12 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.btn_big.setVisible(False)
         btn_row.addWidget(self.btn_big)
         pv = QVBoxLayout(); pv.setSpacing(2)
+        # 点「开始」会做什么:随选项变化,第一次用也知道会怎么分、会不会清洗银行流水
+        self.lbl_plan = QLabel('')
+        self.lbl_plan.setWordWrap(True)
+        self.lbl_plan.setTextFormat(Qt.RichText)
+        self.lbl_plan.setStyleSheet(f'color:{TEXT_SEC};font-size:12px;')
+        pv.addWidget(self.lbl_plan)
         self.progress = QProgressBar()
         self.progress.setFixedHeight(8)
         self.progress.setVisible(False)
@@ -305,18 +329,10 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.lbl_prog.setVisible(False)
         pv.addWidget(self.lbl_prog)
         btn_row.addLayout(pv, 1)
-        main.addLayout(btn_row)
-        # 点「开始」会做什么:随选项变化,第一次用也知道会怎么分、会不会清洗银行流水
-        pr = QHBoxLayout(); pr.setSpacing(8)
-        self.lbl_plan = QLabel('')
-        self.lbl_plan.setWordWrap(True)
-        self.lbl_plan.setTextFormat(Qt.RichText)
-        self.lbl_plan.setStyleSheet(f'color:{TEXT_SEC};font-size:12px;')
-        pr.addWidget(self.lbl_plan, 1)
         self.btn_howto = QPushButton('❓ 会得到什么?')
         self.btn_howto.clicked.connect(self._show_howto)
-        pr.addWidget(self.btn_howto, 0, Qt.AlignTop)
-        main.addLayout(pr)
+        btn_row.addWidget(self.btn_howto)
+        main.addLayout(btn_row)
 
         gb = QFrame()
         gb.setObjectName('resultBar')
@@ -466,14 +482,14 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.txt_lib.setPlaceholderText('未选时:放在最后添加的材料旁的「分类结果」')
         self.txt_lib.textEdited.connect(lambda t: self._set_manual('person', bool(t.strip())))
         self.txt_lib.textChanged.connect(lambda _t: self._lib_info_timer.start())
-        pl.addLayout(self._path_row('归档库', PRIMARY, self.txt_lib,
-                                    lambda: self._choose_out('person')))
+        row = self._path_row('归档库', PRIMARY, self.txt_lib, lambda: self._choose_out('person'))
+        self.btn_open = QPushButton('📂 打开')
+        self.btn_open.clicked.connect(self._open_out)
+        row.addWidget(self.btn_open)
+        pl.addLayout(row)
         self.lbl_lib_info = self._hint('')
         pl.addWidget(self.lbl_lib_info)
         ar = _FlowLayout(6)
-        self.btn_open = QPushButton('📂 打开')
-        self.btn_open.clicked.connect(self._open_out)
-        ar.addWidget(self.btn_open)
         self.btn_sync = QPushButton('🔄 同步归档记录')
         self.btn_sync.clicked.connect(self._sync_library)
         self.btn_accounts = QToolButton()
@@ -504,13 +520,13 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.txt_org = QLineEdit()
         self.txt_org.setPlaceholderText('未选时:放在所选文件夹下的「整理结果_日期」')
         self.txt_org.textEdited.connect(lambda t: self._set_manual('organize', bool(t.strip())))
-        ol.addLayout(self._path_row('整理结果', '#EA580C', self.txt_org,
-                                    lambda: self._choose_out('organize')))
-        ol.addWidget(self._hint('只给文件整理用,和归档库分开记。'))
-        orr = _FlowLayout(6)
+        row = self._path_row('整理结果', '#EA580C', self.txt_org, lambda: self._choose_out('organize'))
         self.btn_open_org = QPushButton('📂 打开')
         self.btn_open_org.clicked.connect(self._open_out)
-        orr.addWidget(self.btn_open_org)
+        row.addWidget(self.btn_open_org)
+        ol.addLayout(row)
+        ol.addWidget(self._hint('只给文件整理用,和归档库分开记。'))
+        orr = _FlowLayout(6)
         self.btn_undo = QPushButton('↩ 撤销上次整理')
         self.btn_undo.clicked.connect(self._undo_last)
         orr.addWidget(self.btn_undo)
@@ -549,26 +565,27 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
             h.setStyleSheet(f'color:{TEXT_SEC};font-size:12px;margin-left:22px;margin-bottom:3px;')
             gl.addWidget(h)
             return h
-        item('<span style="color:#15803D;">✔</span>&nbsp; <b>按人归档</b>(必做)',
-             '解压(已解压的直接用)→ 每人 / 每个企业一个文件夹,分 银行流水 / 其他数据 / 疑似空值;'
-             '认不出的放「未分类」。还有《反馈核对表》')
+        h = item('<span style="color:#15803D;">✔</span>&nbsp; <b>按人归档</b>(必做)',
+                 '每人一个文件夹;认不出的进「未分类」;反馈核对表')
+        h.setToolTip('解压(已解压的直接用)→ 每人 / 每个企业一个文件夹,分 银行流水 / 其他数据 / 疑似空值;'
+                     '「未分类」里能按开户信息、卡号认出是谁的,自动放到那个人。还有《反馈核对表》')
         self._out_ck = {}
-        for key, label, where in [
-                ('account_summary', '账户汇总表',
+        for key, label, short, where in [
+                ('account_summary', '账户汇总表', '每人「银行流水」里的《账户汇总_姓名》',
                  '每人「银行流水」里的《账户汇总_姓名.xlsx》:账户、余额、收支、可疑交易'),
-                ('tidy_flows', '流水整理 + 透视表',
+                ('tidy_flows', '流水整理 + 透视表', '流水里加整理页、对手透视、透视表',
                  '每份流水里加「整理后流水」「对手透视」「透视表」;原件留在「流水原件」'),
-                ('extract_info', '人员信息表',
+                ('extract_info', '人员信息表', '归档库里的《涉案信息摘录》',
                  '归档库里的《涉案信息摘录.xlsx》:姓名、证件号、手机号、住址、工作单位;'
                  '单位的信用代码、法定代表人、联系人'),
-                ('preview', '先预览清单,确认后再执行',
+                ('preview', '先预览清单,确认后再执行', '先看「哪个文件 → 哪个文件夹」',
                  '弹出「哪个文件 → 哪个文件夹」,分错的可以直接改')]:
             cb = QCheckBox(label)
             cb.setChecked(True)
             cb.setStyleSheet('font-weight:600;')
             cb.setToolTip(where)
             self._out_ck[key] = cb
-            item(cb, where)
+            item(cb, short).setToolTip(where)
         self._flow_ck = {k: self._out_ck[k] for k in ('account_summary', 'tidy_flows')}
         # 每人文件夹不是按资料类型分:醒目提醒,一键改回
         self._unit_warn = QFrame()
@@ -589,15 +606,19 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         lay.addWidget(gb)
 
         gb = QGroupBox('其他工具(要时再用)')
-        gl = QVBoxLayout(gb); gl.setSpacing(2)
-        for btn, where in [
-                (self.btn_between, '流水清洗以后:选两个人(或两家人),按名下全部银行卡统计互相转了多少,附依据流水'),
-                (self.btn_fix,
-                 '以前分好的归档库:手动放进新文件、挪动过,或以前版本没做全的,检查并补做')]:
-            gl.addWidget(btn, 0, Qt.AlignLeft)
-            h = self._hint(where)
-            h.setStyleSheet(f'color:{TEXT_SEC};font-size:12px;margin-bottom:3px;')
-            gl.addWidget(h)
+        gl = QGridLayout(gb); gl.setHorizontalSpacing(8); gl.setVerticalSpacing(2)
+        for col, (btn, short, where) in enumerate([
+                (self.btn_fix, '以前的归档库:查漏、补做',
+                 '以前分好的归档库:手动放进新文件、挪动过,或以前版本没做全的,检查并补做'),
+                (self.btn_between, '两人 / 两家人互转统计',
+                 '流水清洗以后:选两个人(或两家人),按名下全部银行卡统计互相转了多少,附依据流水')]):
+            btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            btn.setMinimumWidth(0)
+            gl.addWidget(btn, 0, col)
+            h = self._hint(short)
+            h.setToolTip(where)
+            gl.addWidget(h, 1, col)
+            gl.setColumnStretch(col, 1)
         lay.addWidget(gb)
 
         gb = QGroupBox('设置(一般不用改)')
@@ -727,7 +748,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
     def _build_organize_settings(self):
         page = QWidget()
         lay = QVBoxLayout(page); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(8)
-        gb = QGroupBox('怎么整理(一般不用改)')
+        gb = QGroupBox('怎么整理')
         gl = QVBoxLayout(gb); gl.setSpacing(5)
         gl.addWidget(self._hint('把下载目录 / 移动硬盘里的杂乱文件按类型 + 时间整理好,'
                                 '同时挑出重复、旧版本和垃圾文件。全过程记入台账,可一键撤销。'))
@@ -738,6 +759,10 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         for tpl, desc in LAYOUT_PRESETS:
             self.cmb_layout.addItem(f'{tpl}      — {desc}', tpl)
         self.cmb_layout.setCurrentIndex(1)
+        # 可编辑下拉框:文字太长时从头显示(否则只看见末尾的半个「}」)
+        self.cmb_layout.currentIndexChanged.connect(
+            lambda _i: self.cmb_layout.lineEdit().setCursorPosition(0))
+        self.cmb_layout.lineEdit().setCursorPosition(0)
         self.cmb_layout.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.cmb_layout.setMinimumContentsLength(10)
         lr.addWidget(self.cmb_layout, 1)
@@ -1305,6 +1330,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.btn_cancel.setEnabled(False)
         self.progress.setVisible(False)
         self.lbl_prog.setVisible(False)
+        self.lbl_plan.setVisible(True)
         QMessageBox.information(
             self, '同步完成',
             f'已核对 {st["checked"]} 个已归档文件:\n'
@@ -1493,6 +1519,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.btn_cancel.setEnabled(False)
         self.progress.setVisible(False)
         self.lbl_prog.setVisible(False)
+        self.lbl_plan.setVisible(True)
         if err:
             self.lbl_result.setText(f'人员往来:{err}')
             QMessageBox.warning(self, '人员往来', err)
@@ -1529,6 +1556,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.btn_cancel.setEnabled(False)
         self.progress.setVisible(False)
         self.lbl_prog.setVisible(False)
+        self.lbl_plan.setVisible(True)
         self._refresh_pending()
         try:
             self._show_accounts_msg(d, res)
@@ -2171,6 +2199,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         name, base, span = self._PHASES.get(phase, (phase, 0, 1))
         pct = int((base + cur / total * span if total else base) * 100)
         self.progress.setVisible(True)
+        self.lbl_plan.setVisible(False)
         self.progress.setValue(pct)
         self.lbl_prog.setVisible(True)
         self.lbl_prog.setText(f'{name} {cur}/{total}')
@@ -2326,13 +2355,14 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
 
     def _style_mode_btn(self, b, labels, key):
         bg, bd, fg = self._MODE_STYLE[key]
-        w = 2 if key != 'off' else 1
-        b.setStyleSheet(f'QPushButton#modeBtn{{background:{bg};border:{w}px solid {bd};'
-                        f'border-radius:8px;padding:0;min-height:50px;max-height:54px;}}'
-                        f'QPushButton#modeBtn:hover{{border-color:{self._MODE_STYLE["person" if b is self.btn_mode_person else "organize"][1]};}}')
-        t, sub = labels
-        t.setStyleSheet(f'color:{fg};font-size:16px;font-weight:{700 if key != "off" else 500};')
-        sub.setStyleSheet(f'color:{fg if key != "off" else TEXT_SEC};font-size:12px;')
+        if key == 'off':
+            b.setStyleSheet('QPushButton#modeBtn{background:transparent;border:none;border-radius:7px;padding:0;}'
+                            'QPushButton#modeBtn:hover{background:#E2E8F0;}')
+        else:
+            b.setStyleSheet(f'QPushButton#modeBtn{{background:{bd};border:none;border-radius:7px;padding:0;}}')
+        t = labels[0]
+        t.setStyleSheet(f'color:{"white" if key != "off" else "#334155"};font-size:14px;'
+                        f'font-weight:{700 if key != "off" else 500};')
 
     def _show_mode(self, organize):
         self.btn_mode_person.setChecked(not organize)
@@ -2341,6 +2371,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
                              'off' if organize else 'person')
         self._style_mode_btn(self.btn_mode_org, self._mode_labels[1],
                              'organize' if organize else 'off')
+        self._fit_texts()
         self._stack_out.setCurrentIndex(1 if organize else 0)
         self._stack_settings.setCurrentIndex(1 if organize else 0)
         self._gb_input.setTitle('要整理的文件夹' if organize else '要归档的材料')
@@ -2360,6 +2391,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.btn_cancel.setText('取消')
         self.progress.setValue(0)
         self.progress.setVisible(True)
+        self.lbl_plan.setVisible(False)
         self.lbl_prog.setVisible(True)
         self.log.clear()
         self._cancel.clear()

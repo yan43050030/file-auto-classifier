@@ -42,11 +42,14 @@ class TasksMixin:
         pass
 
     def _fit_texts(self):
-        """窗口窄时,模式按钮的副标题放不下就藏起来,不显示半截字。"""
-        for t, sub in getattr(self, '_mode_labels', []):
-            btn = t.parentWidget()
-            room = btn.width() - t.sizeHint().width() - 56
-            sub.setVisible(room >= sub.fontMetrics().horizontalAdvance(sub.text()))
+        """窗口窄时,顶栏的模式说明放不下就省略成一行(鼠标悬停看全文),不显示半截字。"""
+        lbl = getattr(self, 'lbl_mode_desc', None)
+        if lbl is None:
+            return
+        full = self._mode_desc[1 if self._mode() == 'organize' else 0]
+        fm = lbl.fontMetrics()
+        lbl.setText(fm.elidedText(full, Qt.ElideRight, max(0, lbl.width())))
+        lbl.setToolTip(full)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
