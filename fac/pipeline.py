@@ -50,7 +50,7 @@ class JobOptions:
                  auto_company=True, empty_detect=False,
                  empty_max_kb=DEFAULT_MAX_KB, short_names=False,
                  account_summary=False, tidy_flows=False, lib_roster=False,
-                 extract_info=False):
+                 extract_info=False, auto_claim=False):
         self.inputs = list(inputs)
         self.out_dir = out_dir
         self.roster = roster
@@ -87,6 +87,9 @@ class JobOptions:
         # 归档库根目录的《人员信息表》(姓名、证号、电话、住址、单位信息……)
         # (界面/命令行/配置默认开启;库接口默认关闭以保持旧行为)
         self.extract_info = extract_info
+        # 「未分类」里的开户信息 / 流水:按开户信息的户名证号、账号卡号自动放到人
+        # (同一人的开户信息和各家银行流水放进同一个文件夹;界面/命令行默认开启)
+        self.auto_claim = auto_claim
         # 同时清洗几份银行流水(None = 自动:CPU 核数 - 1,最多 4,并按内存控制)
         self.flow_workers = None
         # 大流水清洗进度(界面传进来:显示预计用时、让人选跳过)
@@ -765,6 +768,12 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                     tee(f'  {d}')
                 tee('  (按原来的文件夹结构保存;确认新分的没问题后,可手动删除备份文件夹。)')
 
+        # ---- 5.5 「未分类」里的开户信息 / 流水 → 按户名证号、账号卡号放到人 ----
+        if opts.auto_claim and opts.unit_mode == 'category' and summary.get('unclassified') and \
+                os.path.isdir(long_path(os.path.join(opts.out_dir, '未分类'))):
+            ck()
+            _auto_claim(opts, tee, stats, summary, flow_touched)
+
         # ---- 6. 汇总 + 反馈核对表 ----
         new = summary['files'] - summary['reimport_skipped']
         if summary['reimport_skipped']:
@@ -933,6 +942,39 @@ def _roster_with_library(roster, lib):
     if not extra:
         return roster, 0
     return Roster(list(roster.persons) + extra), len(extra)
+
+
+def _auto_claim(opts, tee, stats, summary, flow_touched):
+    """按开户信息把「未分类」里的表格放到人:同一人的开户信息、这家银行和别家银行的流水
+    (账号 / 卡号对得上)都进他的「银行流水」。拿不准的(一份里有几个人、同名分不清)留在未分类。"""
+    from . import claim
+    try:
+        pl = claim.plan(opts.out_dir, log=tee)
+    except Exception as e:
+        tee(f'[提示] 未分类里的开户信息 / 流水没能自动认领:{e}')
+        return
+    if not pl['items']:
+        return
+    tee(f'\n「未分类」里认出 {len(pl["items"])} 份开户信息 / 流水的主人,放到对应的人:')
+    moved, touched = claim.apply(opts.out_dir, pl, log=tee)
+    if not moved:
+        return
+    summary['claimed'] = moved
+    for it in pl['items']:
+        if not os.path.exists(long_path(it['src'])):
+            stats['未分类'] = max(0, stats.get('未分类', 0) - 1)
+            if not stats.get('未分类'):
+                stats.pop('未分类', None)
+            stats[it['folder']] = stats.get(it['folder'], 0) + 1
+            summary['doubts'].append({
+                'fname': os.path.basename(it['src']), 'unit': '', 'target': it['folder'],
+                'new_name': os.path.basename(it['src']), 'via': '按开户信息认领',
+                'reason': '原本没认出是谁,按' + it['basis'] + '放到这个人', 'category': CAT_FLOW})
+    summary['unclassified'] = max(0, summary.get('unclassified', 0) - moved)
+    for d in touched:
+        flow_touched.add(os.path.basename(d))
+    if pl['left']:
+        tee(f'  另有 {len(pl["left"])} 份表格留在未分类(原因见「认领未分类」清单)。')
 
 
 def _flow_reports(folders, opts, tee, progress, ck, summary):

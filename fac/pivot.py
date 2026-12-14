@@ -248,7 +248,9 @@ def add_pivot(wb, rows, title_suffix='', cp_rows=0, fields=FIELDS, skipped=''):
         grandTotalCaption='总计',
         applyNumberFormats=False, applyBorderFormats=False, applyFontFormats=False,
         applyPatternFormats=False, applyAlignmentFormats=False, applyWidthHeightFormats=True,
-        updatedVersion=6, minRefreshableVersion=3, createdVersion=6, useAutoFormatting=True,
+        updatedVersion=6, minRefreshableVersion=3, createdVersion=6,
+        # 不让 Excel 刷新时自动调列宽:会按整列内容调,D1 的说明文字把 D 列撑得特别宽
+        useAutoFormatting=False,
         itemPrintTitles=True, indent=0, outline=True, outlineData=True, multipleFieldFilters=False,
         rowHeaderCaption='对手',
         location=loc, pivotFields=pfs,
@@ -389,7 +391,7 @@ def has_pivot(wb):
 
 def _is_current(wb):
     """已有的透视表是不是新版(按对手列收支笔数、金额、差额)。"""
-    return any(getattr(pt, 'name', '') == PT_NAME
+    return any(getattr(pt, 'name', '') == PT_NAME and not getattr(pt, 'useAutoFormatting', None)
                for n in wb.sheetnames if n.startswith(PIVOT_SHEET) for pt in wb[n]._pivots)
 
 
@@ -399,8 +401,13 @@ def pivot_is_current(book_bytes):
     import zipfile
     try:
         z = zipfile.ZipFile(book_bytes if isinstance(book_bytes, str) else io.BytesIO(book_bytes))
-        return any(f'name="{PT_NAME}"' in z.read(n).decode('utf-8', 'ignore')
-                   for n in z.namelist() if n.startswith('xl/pivotTables/') and n.endswith('.xml'))
+        for n in z.namelist():
+            if n.startswith('xl/pivotTables/') and n.endswith('.xml'):
+                x = z.read(n).decode('utf-8', 'ignore')
+                # 新版:按对手列收支笔数、差额;不自动调列宽(旧版会把 D 列撑得特别宽)
+                if f'name="{PT_NAME}"' in x and 'useAutoFormatting="1"' not in x:
+                    return True
+        return False
     except Exception:
         return False
 

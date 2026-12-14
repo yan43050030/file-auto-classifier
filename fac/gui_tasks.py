@@ -472,6 +472,9 @@ class TasksMixin:
         if summary.get('doubts'):
             rows.append(('需要核对', f'<span style="color:#B45309;">{len(summary["doubts"])} 个</span>'
                          '不是靠名单或证号直接认出的(按文件夹名推测、内容里找到的……),清单在反馈核对表第二页', None))
+        if summary.get('claimed'):
+            rows.append(('按开户信息认领', f'{summary["claimed"]} 份原本认不出是谁的开户信息 / 流水,按开户信息的'
+                         '户名证号、卡号放进了对应的人(同一人的开户信息和各家银行流水在一起)', None))
         if unc:
             rows.append(('未分类', f'<span style="color:#DC2626;">{unc} 个</span>认不出是谁',
                          ('打开 / 认领…', self._unclassified_menu)))

@@ -2443,6 +2443,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
             **{k: cb.isChecked() for k, cb in self._ck.items()})
         if preview is not None:
             opts.preview = preview
+        opts.auto_claim = True       # 未分类里的开户信息 / 流水按户名证号、卡号放到人
         opts.flow_monitor = getattr(self, '_flow_mon', None)
         return opts
 

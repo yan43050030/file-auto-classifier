@@ -86,6 +86,8 @@ def build_parser():
                         '账户数、各账户流水量、当前余额、合计余额)')
     p.add_argument('--no-lib-roster', action='store_true',
                    help='归档库里已有的人员/企业不自动算进名单(默认算:只写了姓名的新文件也能并进原文件夹)')
+    p.add_argument('--no-auto-claim', action='store_true',
+                   help='不按开户信息把「未分类」里的开户信息 / 流水自动放到人')
     p.add_argument('--no-extract-info', action='store_true',
                    help='不生成人员信息表(默认在归档库根目录生成《涉案信息摘录.xlsx》:姓名、证件号、手机号、住址、'
                         '工作单位,单位的信用代码、法定代表人、联系人……)')
@@ -391,6 +393,7 @@ def main(argv=None):
         tidy_flows=not args.no_tidy_flows,
         lib_roster=not args.no_lib_roster,
         extract_info=not args.no_extract_info,
+        auto_claim=not args.no_auto_claim,
         unit_mode=args.unit_mode,
         content_match=args.content_match, split_excel=args.split_excel,
         dedup=args.dedup,

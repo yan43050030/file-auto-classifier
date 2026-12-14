@@ -94,3 +94,32 @@ def test_pipeline_unclassified_then_claim_keeps_ledger(tmp_path):
     assert not list((out / '未分类').rglob('*交易明细*'))
     st = Library(str(out)).sync()
     assert st['gone'] == 0 and st['unregistered'] == 0
+
+
+def test_archive_auto_claims_opening_and_flows_of_two_banks(tmp_path):
+    """开始归档时自动认领:文件名里都没有人名,开户信息认出张三,
+    这家银行和别家银行的流水按卡号跟过去,开户信息和流水都在 张三_证号/银行流水 里。"""
+    src = tmp_path / 'in'; src.mkdir()
+    row = [('2024-01-02', '10:00:00', '100', '', '100', '李四', '6222', '转账')]
+    with zipfile.ZipFile(src / '农业银行.zip', 'w') as z:
+        z.writestr('开户资料查询结果.xlsx', opening_xlsx())
+        z.writestr('交易明细.csv', simple_csv('', '6228480000000000003', row))
+    with zipfile.ZipFile(src / '建设银行.zip', 'w') as z:
+        z.writestr('查询结果.csv', simple_csv('', '2301000000000000001', row))
+    out = tmp_path / 'out'
+    got = {}
+    run_job(JobOptions([str(src)], str(out), Roster([]), intelligent=False, content_match=False,
+                       auto_id=False, unit_mode='category', account_summary=True, tidy_flows=True,
+                       auto_claim=True),
+            log=lambda m: None, progress=lambda *a: None, ask_password=lambda n, a: None,
+            done_cb=got.update)
+    flow = out / f'张三_{ID}' / '银行流水'
+    names = sorted(p.name for p in flow.iterdir() if p.is_file())
+    assert any('开户资料' in n for n in names), names
+    assert any('交易明细' in n for n in names) and any('查询结果' in n for n in names), names
+    assert (flow / '账户汇总_张三.xlsx').is_file()                     # 认领后照常清洗
+    assert not [p for p in (out / '未分类').rglob('*') if p.is_file()]  # 未分类空了
+    assert got['claimed'] == 3 and got['unclassified'] == 0
+    assert any(d['via'] == '按开户信息认领' for d in got['doubts'])
+    st = Library(str(out)).sync()
+    assert st['gone'] == 0 and st['unregistered'] == 0
