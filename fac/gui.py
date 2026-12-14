@@ -324,6 +324,12 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.btn_res_unclassified.clicked.connect(self._open_unclassified)
         self.btn_res_unclassified.setVisible(False)
         rr.addWidget(self.btn_res_unclassified)
+        self.btn_res_pending = QPushButton('整理跳过的大流水')
+        self.btn_res_pending.setToolTip('跳过或没整理成的大流水记在归档库的「待整理流水.json」里;'
+                                        '点这里只整理它们,别的流水不动。以后打开软件也能接着整理。')
+        self.btn_res_pending.clicked.connect(self._accounts_pending)
+        self.btn_res_pending.setVisible(False)
+        rr.addWidget(self.btn_res_pending)
         self.btn_res_report = QPushButton('打开核对表')
         self.btn_res_report.clicked.connect(self._open_report)
         self.btn_res_report.setVisible(False)
@@ -461,6 +467,8 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.btn_accounts.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.btn_accounts.clicked.connect(lambda: self._accounts_only())
         m = QMenu(self.btn_accounts)
+        self.act_pending = m.addAction('▶ 整理上次跳过的大流水', self._accounts_pending)
+        self.act_pending.setVisible(False)
         m.addAction('清洗上面这个归档库(全部人员)', lambda: self._accounts_only())
         m.addAction('只清洗归档库里的某个人…', lambda: self._accounts_pick(person=True))
         m.addSeparator()
@@ -853,7 +861,67 @@ class MainWindow(OrganizeMixin, QMainWindow):
             self.lbl_lib_info.setText(f'已有归档库 · {n} 个人员/企业 · 新反馈会并进原文件夹,导入过的自动跳过')
         else:
             self.lbl_lib_info.setText('这个文件夹还不是归档库(开始归档后就是)。')
+        self._refresh_pending()
         self._refresh_roster_summary()
+
+    def _pending_count(self):
+        out = self.txt_lib.text().strip()
+        if not out or not os.path.isfile(os.path.join(out, '待整理流水.json')):
+            return 0
+        try:
+            from . import accounts
+            return len(accounts.load_pending(out))
+        except Exception:
+            return 0
+
+    def _refresh_pending(self):
+        """归档库里有跳过没整理的大流水:按钮、菜单、结果栏都提示,点一下接着整理。"""
+        n = self._pending_count()
+        self.btn_accounts.setText('🏦 清洗银行流水' + (f'(待整理 {n})' if n else ''))
+        self.act_pending.setText(f'▶ 整理上次跳过的大流水({n} 份)')
+        self.act_pending.setVisible(bool(n))
+        self.btn_res_pending.setText(f'整理跳过的大流水({n})')
+        self.btn_res_pending.setVisible(bool(n))
+        base = self.lbl_lib_info.text().split(' · <span style="color:#B45309;">')[0]
+        self.lbl_lib_info.setText(base)
+        if n:
+            self.lbl_lib_info.setText(base +
+                                      f' · <span style="color:#B45309;">有 {n} 份大流水还没整理'
+                                      f'(点「🏦 清洗银行流水(待整理 {n})」接着整理)</span>')
+
+    def _accounts_pending(self):
+        """只整理待整理清单里的大流水(上次跳过 / 没整理成的),别的流水不动。"""
+        from . import accounts
+        d = self.txt_lib.text().strip()
+        entries = accounts.load_pending(d) if d and os.path.isdir(d) else []
+        if not entries:
+            self._refresh_pending()
+            QMessageBox.information(self, '整理跳过的大流水', '没有待整理的大流水:跳过的都已经整理好了。')
+            return
+        summ, _tidy = self._flow_opts()
+        lines = '\n'.join(f'  · {e["file"]}({e.get("rows", 0):,} 笔,{e.get("why", "")} 于 {e.get("at", "")})'
+                          for e in entries[:12]) + (f'\n  …… 共 {len(entries)} 份' if len(entries) > 12 else '')
+        r = QMessageBox.question(
+            self, '整理跳过的大流水',
+            f'接着整理上次跳过或没整理成的 {len(entries)} 份大流水:\n\n{lines}\n\n'
+            '只整理这几份,别的流水不动;' + ('涉及的人员顺带重新生成账户汇总表;' if summ else '') +
+            '整理时同样会显示预计用时,还可以再跳过(跳过的继续留在清单里)。继续?',
+            QMessageBox.Yes | QMessageBox.No)
+        if r != QMessageBox.Yes:
+            return
+        self._begin_job()
+
+        def work():
+            try:
+                res = accounts.run_pending(d, summary=summ, log=self._log, progress=self._on_progress,
+                                           cancel=self._cancel, monitor=self._flow_mon)
+            except Exception as e:
+                self._log(f'整理失败: {e}')
+                res = {'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [d],
+                       'cancelled': False, 'kind': 'pending'}
+            self._ui_call(lambda: self._on_accounts_done(d, res))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _refresh_roster_summary(self):
         if not hasattr(self, 'lbl_roster_sum'):
@@ -1223,6 +1291,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.btn_cancel.setEnabled(False)
         self.progress.setVisible(False)
         self.lbl_prog.setVisible(False)
+        self._refresh_pending()
         if res.get('cancelled'):
             return
         msg = f'账户汇总表 {len(res["summaries"])} 份'
@@ -1231,6 +1300,11 @@ class MainWindow(OrganizeMixin, QMainWindow):
         if res.get('skipped'):
             msg += f';{len(res["skipped"])} 份大流水按你的选择跳过了整理'
         msg += '。'
+        if res.get('pending'):
+            msg += (f'\n\n还有 {res["pending"]} 份大流水没整理,已记在待整理清单里。以后点「🏦 清洗银行流水(待整理 {res["pending"]})」'
+                    '或结果栏的「整理跳过的大流水」,只整理这几份。')
+        elif res.get('kind') == 'pending':
+            msg += '\n\n待整理清单已清空。'
         if res['no_flow']:
             msg += f'\n{len(res["no_flow"])} 个没有认出流水(可能是 PDF / 扫描件 / 回函)。'
         if res['failed']:

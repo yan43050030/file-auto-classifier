@@ -614,7 +614,7 @@ def test_skip_waiting_big_flow(tmp_path, monkeypatch):
     got = A.clean_many([(str(p), A.FLOW_SUB, True) for p in sorted(lib.iterdir())],
                        log=lambda x: None, workers=2, monitor=m)
     co = got[str(lib / '某某公司')]
-    assert co['skipped'] == [str(big)] and co['tidied'] == 0 and co['out']
+    assert [x[0] for x in co['skipped']] == [str(big)] and co['tidied'] == 0 and co['out']
     assert big.read_bytes() == raw and not (big.parent / A.ORIG_DIR).exists()
     assert all(got[str(s.parent.parent)]['tidied'] == 1 for s in smalls)
     assert m.snapshot()[0][0][5] == '已跳过'
@@ -642,8 +642,49 @@ def test_skip_running_big_flow_restores_file(tmp_path, monkeypatch):
                        log=lambda x: None, workers=2, monitor=m)
     th.join()
     co = got[str(lib / '某某公司')]
-    assert co['skipped'] == [str(big)], co
+    assert [x[0] for x in co['skipped']] == [str(big)], co
     assert big.read_bytes() == raw
     assert not list(big.parent.glob('*.tmp')) and not big.with_suffix('.xlsx').exists()
     assert not (big.parent / A.ORIG_DIR / big.name).exists()
     assert co['out']                                             # 账户汇总照常
+
+
+def test_skipped_big_flow_goes_to_pending_and_resumes(tmp_path, monkeypatch):
+    """跳过的大流水记进归档库的「待整理流水.json」;下次「整理上次跳过的大流水」只整理它,整理好后清单清空。"""
+    from fac.library import LEDGER_NAME
+    lib, big, smalls = _big_people(tmp_path, monkeypatch, big_rows=3000)
+    (lib / LEDGER_NAME).write_text('', encoding='utf-8')
+    m = A.FlowMonitor()
+    orig_add = m.add
+
+    def add_and_skip(path, *a):
+        orig_add(path, *a)
+        m.request_skip([path])
+    m.add = add_and_skip
+    res = A.run_on_folder(str(lib), log=lambda x: None, workers=2, monitor=m)
+    assert res['skipped'] == [str(big)] and res['pending'] == 1
+    pend = A.load_pending(str(lib))
+    assert [e['path'] for e in pend] == [str(big)] and pend[0]['rows'] == 3000 and pend[0]['why'] == '跳过'
+    assert pend[0]['person'] == '某某公司'
+    assert A.pending_root(str(lib / '某某公司')) == str(lib)        # 选某个人时也记在归档库里
+    small_before = smalls[0].stat().st_mtime_ns
+    logs = []
+    res2 = A.run_pending(str(lib), log=logs.append, workers=2)
+    assert res2['tidied'] == 1 and res2['pending'] == 0 and res2['people'] == 1
+    assert not (lib / A.PENDING_NAME).exists() and A.load_pending(str(lib)) == []
+    assert big.with_suffix('.xlsx').exists() and (big.parent / A.ORIG_DIR / big.name).exists()
+    assert smalls[0].stat().st_mtime_ns == small_before             # 别人的流水不碰
+    assert any('待整理清单已清空' in x for x in logs)
+    assert A.run_pending(str(lib), log=lambda x: None)['tidied'] == 0
+
+
+def test_pending_drops_files_tidied_or_removed_elsewhere(tmp_path):
+    """清单里的流水被手动删了、或者已经在别处整理好了:读清单时自动去掉。"""
+    lib, big, smalls = _people_with_big(tmp_path, big_rows=50)
+    got = {str(lib / '某某公司'): {'done': [], 'failed_tidy': [], 'skipped': [(str(big), 50, 10)]},
+           str(lib / '小人0'): {'done': [], 'failed_tidy': [], 'skipped': [(str(smalls[0]), 4, 10)]}}
+    items = [(str(lib / '某某公司'), A.FLOW_SUB, True), (str(lib / '小人0'), A.FLOW_SUB, True)]
+    assert A.record_pending(str(lib), items, got) == 2
+    A.build(str(lib / '小人0'), summary=False, tidy=True)          # 在别处整理好了
+    big.unlink()                                                    # 手动删了
+    assert A.load_pending(str(lib)) == []

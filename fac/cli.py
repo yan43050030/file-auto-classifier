@@ -45,6 +45,8 @@ def build_parser():
                         '--between "张三,王芳" 李四;可配合 --date-from / --date-to')
     p.add_argument('--date-from', default='', metavar='YYYY-MM-DD', help='人员往来:起始日期')
     p.add_argument('--date-to', default='', metavar='YYYY-MM-DD', help='人员往来:截止日期')
+    p.add_argument('--tidy-pending', metavar='归档库',
+                   help='只整理这个归档库「待整理流水.json」里记着的大流水(上次跳过或没整理成的),别的不动')
     p.add_argument('--accounts-only', metavar='目录',
                    help='对已经分好类的文件夹补做账户汇总表 / 流水整理版,不解压不归档:'
                         '可传归档库、某人的文件夹,或任意放着流水的文件夹'
@@ -264,6 +266,14 @@ def main(argv=None):
         print(res['summary']['text'])
         print(f'已生成:{out}')
         sys.exit(0)
+
+    if args.tidy_pending:
+        from . import accounts
+        if not os.path.isdir(args.tidy_pending):
+            print(f'错误:目录不存在: {args.tidy_pending}', file=sys.stderr)
+            sys.exit(2)
+        res = accounts.run_pending(args.tidy_pending, summary=not args.no_account_summary, log=print)
+        sys.exit(1 if res['failed'] else 0)
 
     if args.accounts_only:
         from . import accounts

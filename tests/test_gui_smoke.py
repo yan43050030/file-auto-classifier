@@ -557,7 +557,7 @@ def test_accounts_menu_other_folder(win, app, tmp_path, monkeypatch):
     monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: QMessageBox.Yes)
     done = {}
     monkeypatch.setattr(win, '_on_accounts_done', lambda path, res: done.update(res))
-    acts = [a for a in win.btn_accounts.menu().actions() if a.text()]
+    acts = [a for a in win.btn_accounts.menu().actions() if a.text() and a.isVisible()]
     assert [a.text() for a in acts] == ['清洗上面这个归档库(全部人员)', '只清洗归档库里的某个人…',
                                         '清洗别的文件夹里的流水(不是归档库)…']
     acts[2].trigger()
@@ -824,3 +824,39 @@ def test_big_flow_dialog_shows_estimates_and_skips(win, app):
     dlg.hide()
     win._check_big_flows()                      # 关掉后不再自己弹出
     assert not dlg.isVisible()
+
+
+def test_pending_big_flows_resume_from_button(win, app, tmp_path, monkeypatch):
+    """归档库里有跳过没整理的大流水:按钮显示「待整理 N」,菜单和结果栏都能一键接着整理,整理完提示消失。"""
+    pytest.importorskip('pandas')
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from flow_samples import simple_csv
+    from PySide6.QtWidgets import QMessageBox
+    from fac import accounts as A
+    from fac.library import LEDGER_NAME
+    lib = tmp_path / 'lib'
+    d = lib / '某某公司' / '银行流水'; d.mkdir(parents=True)
+    (lib / LEDGER_NAME).write_text('', encoding='utf-8')
+    big = d / '对公大流水.csv'
+    big.write_bytes(simple_csv('某某公司', '1202020209000012345',
+                               [('2024-01-%02d' % (i % 28 + 1), '10:00:00', f'{i + 1}.50', '', f'{i}.00',
+                                 '对手', '6222', '转账') for i in range(200)]))
+    A.record_pending(str(lib), [(str(lib / '某某公司'), A.FLOW_SUB, True)],
+                     {str(lib / '某某公司'): {'done': [], 'failed_tidy': [], 'skipped': [(str(big), 200, 9)]}})
+    win.txt_lib.setText(str(lib))
+    win._refresh_lib_info()
+    assert win.btn_accounts.text() == '🏦 清洗银行流水(待整理 1)'
+    assert win.act_pending.isVisible() and '(1 份)' in win.act_pending.text()
+    assert not win.btn_res_pending.isHidden() and '还没整理' in win.lbl_lib_info.text()
+    asked = []
+    monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: asked.append(a[2]) or QMessageBox.Yes)
+    done = {}
+    monkeypatch.setattr(win, '_on_accounts_done', lambda path, res: done.update(res))
+    win.btn_res_pending.click()
+    _wait(app, lambda: done)
+    assert '对公大流水.csv' in asked[-1] and '200 笔' in asked[-1]
+    assert done['kind'] == 'pending' and done['tidied'] == 1 and done['pending'] == 0
+    assert (d / '对公大流水.xlsx').is_file()
+    win._refresh_lib_info()
+    assert win.btn_accounts.text() == '🏦 清洗银行流水' and not win.act_pending.isVisible()
+    assert win.btn_res_pending.isHidden() and '还没整理' not in win.lbl_lib_info.text()

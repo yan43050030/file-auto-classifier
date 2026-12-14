@@ -916,11 +916,13 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
         raise Cancelled
     made = [g['out'] for g in got.values() if g['out']]
     tidied = sum(g['tidied'] for g in got.values())
-    skipped = [p for g in got.values() for p in g['skipped']]
+    skipped = [p for g in got.values() for p, *_ in g['skipped']]
+    if opts.tidy_flows:
+        summary['flow_pending'] = accounts.record_pending(opts.out_dir, items, got)
     if skipped:
         summary['flow_skipped'] = skipped
-        tee(f'有 {len(skipped)} 份大流水按你的选择跳过了整理(账户汇总照常算进去),'
-            f'以后可点「清洗银行流水」再整理。')
+        tee(f'有 {len(skipped)} 份大流水按你的选择跳过了整理(账户汇总照常算进去),已记入待整理清单;'
+            f'以后点「🏦 清洗银行流水」旁的小箭头 →「整理上次跳过的大流水」接着整理。')
     summary['account_summaries'] = made
     summary['tidied'] = tidied
     if opts.account_summary:

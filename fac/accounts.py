@@ -722,11 +722,13 @@ def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cance
         res['cancelled'] = True
         log('已取消。已清洗的保留,没做完的流水没有改动。')
         return res
+    if tidy:
+        res['pending'] = record_pending(pending_root(path), items, got)
     for pdir, _sub, _fill in items:
         g = got[pdir]
         who = os.path.basename(pdir)
         res['tidied'] += g['tidied']
-        res.setdefault('skipped', []).extend(g['skipped'])
+        res.setdefault('skipped', []).extend(fp for fp, *_ in g['skipped'])
         if g['error']:
             res['failed'].append(who)
         elif not g['r'] or not (g['r']['accounts'] or g['r']['flow_paths']):
@@ -736,7 +738,9 @@ def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cance
             res['summaries'].append(g['out'])
     log(f'完成:账户汇总表 {len(res["summaries"])} 份' + (f',新整理流水 {res["tidied"]} 份' if tidy else '')
         + (f';{len(res["no_flow"])} 个没认出流水' if res['no_flow'] else '')
-        + (f';{len(res["failed"])} 个失败' if res['failed'] else '') + '。')
+        + (f';{len(res["failed"])} 个失败' if res['failed'] else '') + '。'
+        + (f'\n待整理清单里有 {res["pending"]} 份大流水,以后点「🏦 清洗银行流水」旁的小箭头 →'
+           f'「整理上次跳过的大流水」接着整理。' if res.get('pending') else ''))
     return res
 
 
@@ -937,7 +941,7 @@ def _proc_tidy(conn, path, flow_dir):
 
 
 def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=None, workers=None,
-               monitor=None):
+               monitor=None, only=None):
     """多个人员 / 企业的银行流水一起清洗。items:[(人员文件夹, 'banks子目录' 或 '', 户名可补)]。
 
     - 先给每个人写账户汇总表(小的人先做),再整理各份流水:小文件先整理,几份同时进行;
@@ -945,13 +949,18 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
       界面可以选跳过(还没开始的不做;正在做的停下来,文件恢复原样);
     - 同时做几份看 CPU 核数(最多 4),并按可用内存控制(大流水整理时 5 万笔约 1.6 GB);
     - 取消:不再开始新的,正在做的做完为止(不会写一半)。
-    返回 {人员文件夹: {'out', 'r', 'tidied', 'skipped', 'error'}};取消时抛 Cancelled。"""
+    - only:只整理这些流水(路径集合),用于「整理上次跳过的大流水」。
+    返回 {人员文件夹: {'out', 'r', 'tidied', 'skipped', 'done', 'failed_tidy', 'error'}};
+    skipped / failed_tidy 是 [(路径, 笔数, 大小)],done 是整理好(或早已整理)的路径。取消时抛 Cancelled。"""
     import heapq
     import time
     workers = workers or auto_workers()
     monitor = monitor or FlowMonitor()
     monitor.workers = workers
-    results = {pdir: {'out': None, 'r': None, 'tidied': 0, 'skipped': [], 'error': ''} for pdir, _s, _f in items}
+    results = {pdir: {'out': None, 'r': None, 'tidied': 0, 'skipped': [], 'done': [], 'failed_tidy': [],
+                      'error': ''} for pdir, _s, _f in items}
+    only = {os.path.normcase(os.path.normpath(x)) for x in only} if only is not None else None
+    job_info = {}                            # 路径 → (笔数, 大小)
     flow_dir_of = {pdir: (os.path.join(pdir, sub) if sub else pdir) for pdir, sub, _f in items}
     item_of = {it[0]: it for it in items}
     renamed = {pdir: {} for pdir, _s, _f in items}
@@ -991,6 +1000,9 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                 + (f';{bad} 个文件不是流水表格,未计入' if bad else ''))
         if tidy:
             for fp, nrec, size in jobs:
+                if only is not None and os.path.normcase(os.path.normpath(fp)) not in only:
+                    continue
+                job_info[fp] = (nrec, size)
                 seq[0] += 1
                 heapq.heappush(tidy_heap, (size, seq[0], pdir, fp, nrec))
                 pending_tidy[pdir] += 1
@@ -1008,13 +1020,18 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
             if dst != fp:
                 renamed[pdir][os.path.basename(fp)] = os.path.basename(dst)
                 _ledger_moved(pdir, fp, dst)
+        if st:
+            results[pdir]['done'].append(fp)
+        elif _is_big(*job_info.get(fp, (0, 0))):
+            results[pdir]['failed_tidy'].append((fp, *job_info.get(fp, (0, 0))))
         monitor.set(fp, '完成' if st else '失败')
         close_person(pdir)
 
     def skipped_tidy(pdir, fp, why):
-        results[pdir]['skipped'].append(fp)
+        results[pdir]['skipped'].append((fp, *job_info.get(fp, (0, 0))))
         monitor.set(fp, '已跳过')
-        log(f'  跳过整理:{os.path.basename(fp)}({why};账户汇总照常算进去,以后可点「清洗银行流水」再整理)')
+        log(f'  跳过整理:{os.path.basename(fp)}({why};账户汇总照常算进去。已记入待整理清单,'
+            f'以后点「🏦 清洗银行流水」旁的小箭头 →「整理上次跳过的大流水」即可)')
         close_person(pdir)
 
     def close_person(pdir):
@@ -1161,6 +1178,7 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                     else:
                         recover_tidy(key[1], flow_dir_of[key[0]])
                         monitor.set(key[1], '失败')
+                        results[key[0]]['failed_tidy'].append((key[1], *job_info.get(key[1], (0, 0))))
                         close_person(key[0])
                         log(f'  [提示] {os.path.basename(key[1])} 整理失败: {val}')
                     continue
@@ -1236,3 +1254,133 @@ def _rewrite_summary_names(out, light, renamed):
         write_xlsx(light, out)
     except Exception:
         pass
+
+
+# ---------- 待整理清单:跳过 / 没整理成的大流水,下次一键接着整理 ----------
+
+PENDING_NAME = '待整理流水.json'
+
+
+def pending_root(path):
+    """待整理清单放哪:归档库 / 普通文件夹放在它自己下面;选的是某个人时放在所在归档库(没有就放这个人下面)。"""
+    from .library import LEDGER_NAME
+    path = os.path.normpath(path)
+    kind, items = plan_folder(path)
+    if kind == 'person':
+        pdir = items[0][0]
+        up = os.path.dirname(pdir)
+        return up if os.path.isfile(long_path(os.path.join(up, LEDGER_NAME))) else pdir
+    return path
+
+
+def _is_tidied_path(path):
+    """只看工作簿目录,不整本读:有「整理后流水」就算整理过。"""
+    import zipfile
+    if not path.lower().endswith('.xlsx'):
+        return False
+    try:
+        with zipfile.ZipFile(long_path(path)) as z:
+            return '整理后流水' in z.read('xl/workbook.xml').decode('utf-8', 'ignore')
+    except Exception:
+        return False
+
+
+def _pending_file(root):
+    return os.path.join(root, PENDING_NAME)
+
+
+def load_pending(root):
+    """待整理清单(去掉已经不在、或已经整理好的)。每项:{'path', 'person', 'sub', 'rows', 'size', 'why', 'at'}。"""
+    import json
+    try:
+        with open(long_path(_pending_file(root)), encoding='utf-8') as fp:
+            data = json.load(fp)
+    except (OSError, ValueError):
+        return []
+    out = []
+    for e in data.get('files', []):
+        p = os.path.join(root, *e['file'].split('/'))
+        if os.path.isfile(long_path(p)) and not _is_tidied_path(p):
+            out.append(dict(e, path=p))
+    return out
+
+
+def _save_pending(root, entries):
+    import json
+    f = _pending_file(root)
+    if not entries:
+        try:
+            os.remove(long_path(f))
+        except OSError:
+            pass
+        return
+    rows = [{k: v for k, v in e.items() if k != 'path'} for e in entries]
+    tmp = f + '.tmp'
+    with open(long_path(tmp), 'w', encoding='utf-8') as fp:
+        json.dump({'说明': '跳过或没整理成的大流水。在「🏦 清洗银行流水」小箭头里点「整理上次跳过的大流水」接着整理;'
+                           '整理好的会自动从这里去掉。', 'files': rows}, fp, ensure_ascii=False, indent=1)
+    os.replace(long_path(tmp), long_path(f))
+
+
+def record_pending(root, items, got):
+    """一次清洗结束后更新待整理清单:整理好的去掉,跳过 / 失败的大流水加进来。返回清单里现在有几份。"""
+    import time
+    try:
+        old = {os.path.normcase(e['path']): e for e in load_pending(root)}
+        sub_of = {pdir: sub for pdir, sub, _f in items}
+        for pdir, g in got.items():
+            for fp in g.get('done', []):
+                old.pop(os.path.normcase(os.path.normpath(fp)), None)
+            for why, lst in (('跳过', g.get('skipped', [])), ('没整理成', g.get('failed_tidy', []))):
+                for fp, nrec, size in lst:
+                    fp = os.path.normpath(fp)
+                    old[os.path.normcase(fp)] = {
+                        'file': os.path.relpath(fp, root).replace(os.sep, '/'),
+                        'person': os.path.relpath(pdir, root).replace(os.sep, '/') if pdir != root else '',
+                        'sub': sub_of.get(pdir, FLOW_SUB), 'rows': nrec, 'size': size, 'why': why,
+                        'at': time.strftime('%Y-%m-%d %H:%M'), 'path': fp}
+        entries = [e for e in old.values() if os.path.isfile(long_path(e['path'])) and not _is_tidied_path(e['path'])]
+        _save_pending(root, entries)
+        return len(entries)
+    except Exception:
+        return 0
+
+
+def run_pending(root, summary=True, log=print, progress=None, cancel=None, workers=None, monitor=None):
+    """只整理待整理清单里的流水(大流水照样可以再跳过,跳过的留在清单里)。
+    返回和 run_on_folder 一样的结果。"""
+    entries = load_pending(root)
+    res = {'kind': 'pending', 'people': 0, 'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [],
+           'cancelled': False, 'skipped': [], 'pending': 0}
+    if not entries:
+        _save_pending(root, [])
+        log('待整理清单是空的:跳过的大流水都已经整理好了。')
+        return res
+    items, seen = [], set()
+    for e in entries:
+        pdir = os.path.join(root, *e['person'].split('/')) if e.get('person') else root
+        if pdir not in seen:
+            seen.add(pdir)
+            items.append((pdir, e.get('sub', FLOW_SUB), bool(e.get('person'))))
+    res['people'] = len(items)
+    log(f'接着整理上次跳过的大流水:{len(entries)} 份,涉及 {len(items)} 个人员/企业。')
+    for e in entries:
+        log(f'  {e["file"]}({e.get("rows", 0):,} 笔,{e.get("why", "")} 于 {e.get("at", "")})')
+    try:
+        got = clean_many(items, summary=summary, tidy=True, log=log, progress=progress, cancel=cancel,
+                         workers=workers, monitor=monitor, only=[e['path'] for e in entries])
+    except Cancelled:
+        res['cancelled'] = True
+        log('已取消。没做完的流水没有改动,仍在待整理清单里。')
+        return res
+    for pdir, g in got.items():
+        res['tidied'] += g['tidied']
+        res['skipped'].extend(fp for fp, *_ in g['skipped'])
+        if g['out']:
+            res['summaries'].append(g['out'])
+        if g['error']:
+            res['failed'].append(os.path.basename(pdir))
+    res['pending'] = record_pending(root, items, got)
+    log(f'完成:整理好 {res["tidied"]} 份' + (f';还有 {res["pending"]} 份留在待整理清单' if res['pending'] else
+                                          ',待整理清单已清空') + '。')
+    return res
