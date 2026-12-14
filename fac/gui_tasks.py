@@ -153,6 +153,30 @@ class TasksMixin:
         lay.addStretch()
         return gb
 
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        # 布局要等这一轮事件处理完才更新按钮宽度
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, self._fit_texts)
+
+    def _fit_texts(self):
+        """窗口窄(笔记本 150% 缩放、最小窗口)时:入口按钮只显示标题,模式按钮的副标题放不下就藏起来,
+        不显示半截字。完整说明在鼠标悬停提示里。"""
+        if not hasattr(self, '_task_btns'):
+            return
+        for (title, sub), b in zip(TASKS, self._task_btns):
+            full = f'{title}    {sub}'
+            fm = b.fontMetrics()
+            pad = b.sizeHint().width() - fm.horizontalAdvance(b.text())     # 边框、内边距、图标
+            need = fm.horizontalAdvance(full) + pad + 4
+            want = full if b.width() >= need else title
+            if b.text() != want:
+                b.setText(want)
+        for t, sub in getattr(self, '_mode_labels', []):
+            btn = t.parentWidget()
+            room = btn.width() - t.sizeHint().width() - 56
+            sub.setVisible(room >= sub.fontMetrics().horizontalAdvance(sub.text()))
+
     # ---------- 切换 ----------
 
     def _task(self):
@@ -171,6 +195,8 @@ class TasksMixin:
                 f'background:{"#E3EEFC" if on else "white"};color:{"#1D4ED8" if on else "#334155"};'
                 f'font-weight:{600 if on else 400};}}')
         self._stack_task.setCurrentIndex(i)
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, self._fit_texts)          # 选中的那个是粗体,宽度变了
         if hasattr(self, 'lbl_task_help'):
             self.lbl_task_help.setText(TASK_HELP[self._task_idx])
         if i == 1:

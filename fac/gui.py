@@ -595,9 +595,9 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
                  + (';疑似空值单独放' if self._ck['empty_detect'].isChecked() else '')),
                 ('银行流水清洗', clean or '<span style="color:#B45309;">不清洗</span>'),
                 ('执行前', '先预览清单' if self._ck['preview'].isChecked() else '<span style="color:#B45309;">不预览,直接执行</span>')]
-        self.lbl_set_sum.setText('<table cellspacing="0" cellpadding="2">' + ''.join(
-            f'<tr><td style="color:{TEXT_SEC};white-space:nowrap;">{k}</td><td>&nbsp;{v}</td></tr>' for k, v in rows)
-            + '</table>')
+        # 不用表格:窄窗口里表格不折行会被裁掉;一行一项,自动折行
+        self.lbl_set_sum.setText('<br>'.join(
+            f'<span style="color:{TEXT_SEC};">{k}:</span>{v}' for k, v in rows))
 
     def _build_person_settings(self):
         page = QWidget()

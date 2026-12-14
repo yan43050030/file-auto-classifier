@@ -961,3 +961,23 @@ def test_settings_summary_and_dialog(win):
     win._flow_ck['tidy_flows'].setChecked(False)
     assert '不清洗' in win.lbl_set_sum.text()
     assert win._ck['preview'].window() is win._dlg_settings
+
+
+def test_narrow_window_no_half_text(win, app):
+    """窄窗口(笔记本 150% 缩放 / 最小窗口):入口按钮只显示标题、模式副标题藏起来,不显示半截字;
+    宽窗口恢复完整说明。"""
+    import time
+    win.show()
+    for (W, H), short in (((760, 520), True), ((1400, 800), False)):
+        win.resize(W, H)
+        t0 = time.time()
+        while time.time() - t0 < 0.5:
+            app.processEvents()
+            time.sleep(0.02)
+        for b in win._task_btns:
+            assert b.width() >= b.sizeHint().width() - 4, (W, b.text())
+        assert ('    ' in win._task_btns[0].text()) is (not short)
+        for t, sub in win._mode_labels:
+            if sub.isVisible():
+                assert sub.width() >= sub.minimumSizeHint().width() - 4
+    assert '<table' not in win.lbl_set_sum.text()
