@@ -394,11 +394,11 @@ def _is_current(wb):
 
 
 def pivot_is_current(book_bytes):
-    """不整本读入,只看压缩包里透视表的名字。"""
+    """不整本读入,只看压缩包里透视表的名字。book_bytes 也可以是文件路径。"""
     import io
     import zipfile
     try:
-        z = zipfile.ZipFile(io.BytesIO(book_bytes))
+        z = zipfile.ZipFile(book_bytes if isinstance(book_bytes, str) else io.BytesIO(book_bytes))
         return any(f'name="{PT_NAME}"' in z.read(n).decode('utf-8', 'ignore')
                    for n in z.namelist() if n.startswith('xl/pivotTables/') and n.endswith('.xml'))
     except Exception:

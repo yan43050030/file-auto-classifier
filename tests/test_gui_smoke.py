@@ -423,8 +423,13 @@ def test_mode_cards_and_button_color(win):
     assert win.btn_mode_person.isChecked() and '按人归档' in win.windowTitle()
     assert win.btn_run.property('mode') == 'person'
     assert win._stack_out.currentIndex() == 0 and win._stack_settings.currentIndex() == 0
-    assert win.btn_sync.isVisibleTo(win) and win.btn_add_archives.isVisibleTo(win)
+    assert win.btn_add_archives.isVisibleTo(win) and not win.btn_sync.isVisibleTo(win)
+    win._set_task(1)                                   # 同步、清洗在「整理已有文件夹」里
+    assert win.btn_sync.isVisibleTo(win) and win.btn_accounts.isVisibleTo(win)
+    assert win.btn_run.text().endswith('体检')
+    win._set_task(0)
     win.cmb_mode.setCurrentIndex(1)
+    assert not win._task_bar.isVisibleTo(win)
     assert win.btn_mode_org.isChecked() and '文件整理' in win.windowTitle()
     assert win.btn_run.property('mode') == 'organize'
     assert win.btn_run.toolTip().startswith('文件整理')
@@ -898,3 +903,61 @@ def test_claim_unclassified_review_and_move(win, app, tmp_path, monkeypatch):
     flow = lib / '张三_110101199001012336' / '银行流水'
     assert (flow / '开户信息.xlsx').is_file() and (flow / '建行.xlsx').is_file()
     assert (unc / '农行.csv').is_file()
+
+
+def test_three_tasks_fix_checkup_and_extract(win, app, tmp_path, monkeypatch):
+    """三个入口:整理已有文件夹(体检 → 一键处理 → 自动再体检)、涉案信息摘录、拖文件夹进来就是选它。"""
+    pytest.importorskip('pandas')
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from flow_samples import ccb_xlsx, opening_xlsx
+    from PySide6.QtWidgets import QMessageBox
+    from fac.library import LEDGER_NAME
+    lib = tmp_path / 'lib'
+    flow = lib / '张三_110101199001012336' / '银行流水'
+    flow.mkdir(parents=True)
+    (lib / LEDGER_NAME).write_text('', encoding='utf-8')
+    (flow / '建行.xlsx').write_bytes(ccb_xlsx())
+    (flow / '开户.xlsx').write_bytes(opening_xlsx())
+    win.show()
+    win.txt_lib.setText(str(lib))
+    monkeypatch.setattr(QMessageBox, 'exec', lambda self: 0)
+    monkeypatch.setattr(QMessageBox, 'information', lambda *a, **k: None)
+    # 整理已有文件夹:不填 = 归档库;点开始先体检
+    win._task_btns[1].click()
+    assert win._stack_task.currentIndex() == 1 and win.btn_run.text().endswith('体检')
+    assert '整理已有文件夹' in win.lbl_task_help.text()
+    win.btn_run.click()
+    _wait(app, lambda: win._fix_scan is not None)
+    assert win._fix_scan['kind'] == 'library' and win.btn_run.text().endswith('一键处理勾选的')
+    assert 'untidied' in win._fix_checks and win._fix_checks['untidied'].isChecked()
+    win.btn_run.click()
+    _wait(app, lambda: (flow / '账户汇总_张三.xlsx').is_file() and win.btn_run.isEnabled()
+          and win._fix_scan is not None and not [k for k in win._fix_checks if k != 'claim'])
+    assert not [k for k in win._fix_checks if k != 'claim'], list(win._fix_checks)
+    assert '都做完了' in win.lbl_fix.text()
+    # 手工整理的文件夹:当作材料归档
+    plain = tmp_path / '乱放的材料'
+    (plain / '张三').mkdir(parents=True)
+    (plain / '张三' / '说明.txt').write_text('x', encoding='utf-8')
+    win._task_drop(str(plain))
+    _wait(app, lambda: win._fix_scan and win._fix_scan.get('input') == str(plain))
+    assert win._fix_scan['kind'] == 'material' and win.btn_run.text().endswith('当作材料归档')
+    assert not win.inputs                                    # 拖进来是选它,不是加材料
+    # 涉案信息摘录
+    win._task_btns[2].click()
+    assert win.btn_run.text().endswith('生成摘录表')
+    win.btn_run.click()
+    _wait(app, lambda: (lib / '涉案信息摘录.xlsx').is_file() and win.btn_run.isEnabled())
+    assert (lib / '涉案信息摘录.xlsx').is_file() and '已生成' in win.lbl_ext.text()
+    # 记住上次用的入口;回到新材料
+    assert win._gather_cfg()['person_task'] == 2
+    win._task_btns[0].click()
+    assert win.btn_run.text().endswith('开始归档') and win._stack_task.currentIndex() == 0
+
+
+def test_settings_summary_and_dialog(win):
+    assert '银行流水清洗' in win.lbl_set_sum.text() and '账户汇总表' in win.lbl_set_sum.text()
+    win._flow_ck['account_summary'].setChecked(False)
+    win._flow_ck['tidy_flows'].setChecked(False)
+    assert '不清洗' in win.lbl_set_sum.text()
+    assert win._ck['preview'].window() is win._dlg_settings

@@ -48,7 +48,14 @@ def build_parser():
     p.add_argument('--claim-unclassified', metavar='归档库',
                    help='认领「未分类」:读里面的开户信息和流水,按户名 / 证件号 / 账号卡号放到人并清洗'
                         '(加 --dry-run 只列清单不移动)')
-    p.add_argument('--dry-run', action='store_true', help='配合 --claim-unclassified:只列清单,不移动')
+    p.add_argument('--dry-run', action='store_true', help='配合 --claim-unclassified / --checkup:只列清单,不改动')
+    p.add_argument('--checkup', metavar='文件夹',
+                   help='整理已有文件夹:体检归档库(同步记录、跳过的大流水、没清洗的流水、旧透视表、过期汇总表、'
+                        '未分类),然后处理默认勾选的各项(加 --dry-run 只体检;加 --with-claim 顺带认领未分类)')
+    p.add_argument('--with-claim', action='store_true', help='配合 --checkup:顺带认领「未分类」')
+    p.add_argument('--extract-info', metavar='归档库',
+                   help='涉案信息摘录:从开户信息摘出姓名、证件号、各银行预留手机号、住址、工作单位、账号卡号,'
+                        '生成《涉案信息摘录.xlsx》')
     p.add_argument('--tidy-pending', metavar='归档库',
                    help='只整理这个归档库「待整理流水.json」里记着的大流水(上次跳过或没整理成的),别的不动')
     p.add_argument('--accounts-only', metavar='目录',
@@ -270,6 +277,43 @@ def main(argv=None):
         print(res['summary']['text'])
         print(f'已生成:{out}')
         sys.exit(0)
+
+    if args.checkup:
+        from . import checkup
+        scan = checkup.inspect(args.checkup, pw_path=(args.pw_file or [''])[0])
+        if scan['kind'] == 'missing':
+            print(f'错误:目录不存在: {args.checkup}', file=sys.stderr)
+            sys.exit(2)
+        if scan['kind'] == 'material':
+            print('这不是本软件分好的归档库,按材料归档:去掉 --checkup,把它作为输入目录运行即可'
+                  '(原件会先备份在「原文件备份_日期」里)。')
+            sys.exit(2)
+        print(f'体检:{scan["root"]}({scan["people"]} 个人员 / 企业)')
+        if not scan['items']:
+            print('  都做完了,没有要处理的。')
+        for it in scan['items']:
+            print(f'  [{"x" if it["on"] else " "}] {it["title"]}({it["n"]}):{it["detail"]}')
+        if args.dry_run:
+            sys.exit(0)
+        keys = {it['key'] for it in scan['items'] if it['on'] and not it.get('info')}
+        failed = False
+        if keys:
+            res = checkup.run(scan, keys, summary=not args.no_account_summary, log=print)
+            failed = bool(res['failed'])
+        if args.with_claim and any(it['key'] == 'claim' for it in scan['items']):
+            from . import claim
+            res = claim.run(scan['root'], summary=not args.no_account_summary, tidy=not args.no_tidy_flows,
+                            log=print)
+            failed = failed or bool(res['failed'])
+        sys.exit(1 if failed else 0)
+
+    if args.extract_info:
+        from . import info_extract
+        if not os.path.isdir(args.extract_info):
+            print(f'错误:目录不存在: {args.extract_info}', file=sys.stderr)
+            sys.exit(2)
+        res = info_extract.run(args.extract_info, log=print)
+        sys.exit(0 if res['out'] else 1)
 
     if args.claim_unclassified:
         from . import claim

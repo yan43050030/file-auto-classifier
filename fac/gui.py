@@ -37,6 +37,7 @@ from . import extract as ex
 from .gui_style import QSS, TEXT_SEC, CARD_BG, BORDER, PRIMARY, apply_theme  # noqa: F401
 from .gui_style import fit_tree_columns, roomy_dialog
 from .gui_organize import OrganizeMixin
+from .gui_tasks import TasksMixin, TASK_HELP
 from .gui_tips import apply_tooltips, TIPS
 from .gui_bridge import UiBridge, in_main_thread
 
@@ -155,7 +156,7 @@ class _FlowLayout(QLayout):
 
 # ---------- 主窗口 ----------
 
-class MainWindow(OrganizeMixin, QMainWindow):
+class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f'{APP_NAME} {VERSION}')
@@ -245,23 +246,37 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.btn_mode_person, self.btn_mode_org = btns
         main.addLayout(mr)
         main.addWidget(self.cmb_mode)
+        # 按人归档的三个入口:新材料 / 整理已有文件夹 / 涉案信息摘录(整行宽,文件整理时隐藏)
+        main.addWidget(self._build_task_bar())
 
         # ── 中部:左 = 材料 + 结果放哪;右 = 设置(随模式切换) ──
         mid = QHBoxLayout(); mid.setSpacing(10)
         lw = QWidget()
         left = QVBoxLayout(lw); left.setSpacing(8); left.setContentsMargins(0, 0, 0, 0)
-        left.addWidget(self._build_input_card(), 1)
-        left.addWidget(self._build_output_card())
+        self._stack_task = QStackedWidget()
+        p0 = QWidget()
+        l0 = QVBoxLayout(p0); l0.setSpacing(8); l0.setContentsMargins(0, 0, 0, 0)
+        l0.addWidget(self._build_input_card(), 1)
+        l0.addWidget(self._build_output_card())
+        self._stack_task.addWidget(p0)
+        self._stack_task.addWidget(self._build_fix_card())
+        self._stack_task.addWidget(self._build_extract_card())
+        # 同步、清洗银行流水(含认领未分类、整理跳过的大流水)属于「整理已有文件夹」
+        for w in (self.btn_sync, self.btn_accounts):
+            self._fix_ops.addWidget(w)
+        self._fix_ops.addStretch()
+        left.addWidget(self._stack_task, 1)
         # 窗口矮(笔记本 125%/150% 缩放)时左栏整体滚动,而不是把列表压没、按钮叠在一起
         mid.addWidget(self._scroll_plain(lw), 3)
         self._stack_settings = QStackedWidget()
-        self._stack_settings.addWidget(self._build_person_settings())
+        self._stack_settings.addWidget(self._build_person_side())
         self._stack_settings.addWidget(self._build_organize_settings())
         self._stack_settings.setMinimumWidth(290)
         mid.addWidget(self._stack_settings, 2)
         main.addLayout(mid, 1)
 
         # 不常用的设置、名单、规则放对话框里(控件照常存在,随时可用)
+        self._build_settings_dialog()
         self._build_roster_dialog()
         self._build_rules_dialog()
         self._build_more_person_dialog()
@@ -520,6 +535,70 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self._lib_info_timer.timeout.connect(self._refresh_lib_info)
         return gb
 
+    def _build_person_side(self):
+        """右栏(按人归档):当前入口的说明 + 当前设置一览;设置本身在「⚙ 全部设置…」里。"""
+        page = QWidget()
+        lay = QVBoxLayout(page); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(8)
+        gb = QGroupBox('这个入口做什么')
+        gl = QVBoxLayout(gb)
+        self.lbl_task_help = QLabel(TASK_HELP[0])
+        self.lbl_task_help.setWordWrap(True)
+        self.lbl_task_help.setTextFormat(Qt.RichText)
+        gl.addWidget(self.lbl_task_help)
+        lay.addWidget(gb)
+        gb = QGroupBox('当前设置(一般不用改)')
+        gl = QVBoxLayout(gb); gl.setSpacing(6)
+        self.lbl_set_sum = QLabel('')
+        self.lbl_set_sum.setWordWrap(True)
+        self.lbl_set_sum.setTextFormat(Qt.RichText)
+        gl.addWidget(self.lbl_set_sum)
+        r = QHBoxLayout(); r.setSpacing(6)
+        self.btn_settings = QPushButton('⚙ 全部设置…')
+        self.btn_settings.setToolTip('认人(名单、自动识别)、每人文件夹怎么分、文件名、预览、银行流水清洗、'
+                                     '命中多人、内容匹配、密码本、分类规则……全部在这里')
+        self.btn_settings.clicked.connect(self._open_settings)
+        r.addWidget(self.btn_settings)
+        self.btn_roster2 = QPushButton('✏ 名单…')
+        self.btn_roster2.setToolTip('编辑人员名单(一般不用:身份证号、企业、归档库里已有的人都会自动认)')
+        self.btn_roster2.clicked.connect(self._edit_roster)
+        r.addWidget(self.btn_roster2)
+        r.addStretch()
+        gl.addLayout(r)
+        lay.addWidget(gb)
+        lay.addStretch()
+        return self._scroll_plain(page)
+
+    def _build_settings_dialog(self):
+        dlg = self._dialog('全部设置(按人归档)', 520, 640)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(self._person_settings_page, 1)
+        self._close_row(dlg, lay)
+        self._dlg_settings = dlg
+
+    def _open_settings(self):
+        self._dlg_settings.exec()
+        self._refresh_plan()
+
+    def _refresh_settings_sum(self):
+        if not hasattr(self, 'lbl_set_sum'):
+            return
+        summ, tidy = self._flow_opts()
+        cat = self._unit_mode() == 'category'
+        clean = '、'.join(x for x, on in (('账户汇总表', summ), ('整理页 + 透视表', tidy)) if on) if cat else ''
+        auto = '、'.join(label for label, key in (('身份证号', 'auto_id'), ('企业', 'auto_company'),
+                                                 ('智能识别', 'intelligent'), ('归档库已有的人', 'lib_roster'))
+                         if self._ck[key].isChecked())
+        rows = [('认人', (self.lbl_roster_sum.text() if hasattr(self, 'lbl_roster_sum') else '')
+                 + (f';自动认:{auto}' if auto else '')),
+                ('每人文件夹', self.cmb_unit.currentText()
+                 + (';精简文件名' if self.ck_short.isChecked() else '')
+                 + (';疑似空值单独放' if self._ck['empty_detect'].isChecked() else '')),
+                ('银行流水清洗', clean or '<span style="color:#B45309;">不清洗</span>'),
+                ('执行前', '先预览清单' if self._ck['preview'].isChecked() else '<span style="color:#B45309;">不预览,直接执行</span>')]
+        self.lbl_set_sum.setText('<table cellspacing="0" cellpadding="2">' + ''.join(
+            f'<tr><td style="color:{TEXT_SEC};white-space:nowrap;">{k}</td><td>&nbsp;{v}</td></tr>' for k, v in rows)
+            + '</table>')
+
     def _build_person_settings(self):
         page = QWidget()
         lay = QVBoxLayout(page); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(8)
@@ -595,6 +674,12 @@ class MainWindow(OrganizeMixin, QMainWindow):
         lay.addWidget(gb)
         lay.addStretch()
         return self._scroll_plain(page)
+
+    @property
+    def _person_settings_page(self):
+        if getattr(self, '_pset_page', None) is None:
+            self._pset_page = self._build_person_settings()
+        return self._pset_page
 
     def _build_organize_settings(self):
         page = QWidget()
@@ -870,6 +955,8 @@ class MainWindow(OrganizeMixin, QMainWindow):
             self.lbl_lib_info.setText('这个文件夹还不是归档库(开始归档后就是)。')
         self._refresh_pending()
         self._refresh_roster_summary()
+        if hasattr(self, 'txt_fix'):
+            self._fix_default()
 
     def _pending_count(self):
         out = self.txt_lib.text().strip()
@@ -894,14 +981,14 @@ class MainWindow(OrganizeMixin, QMainWindow):
         if n:
             self.lbl_lib_info.setText(base +
                                       f' · <span style="color:#B45309;">有 {n} 份大流水还没整理'
-                                      f'(点「🏦 清洗银行流水(待整理 {n})」接着整理)</span>')
+                                      f'(点「🗂 整理已有文件夹」→ 体检,接着整理)</span>')
 
     # ---------- 认领未分类 ----------
 
-    def _claim_unclassified(self):
+    def _claim_unclassified(self, d=None):
         """读「未分类」里的开户信息和流水,按户名 / 证号 / 卡号认出是谁;先列清单,确认后移过去并清洗。"""
         from . import claim
-        d = self.txt_lib.text().strip()
+        d = d or self.txt_lib.text().strip()
         unc = os.path.join(d, '未分类') if d else ''
         if not unc or not os.path.isdir(unc):
             QMessageBox.information(self, '认领未分类', f'归档库里没有「未分类」文件夹:\n{d or "(没填)"}')
@@ -1042,6 +1129,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
             parts.append(f'归档库已有 <b>{len(lib)}</b> 人')
         parts.append(f'名单 <b>{len(roster)}</b> 人')
         self.lbl_roster_sum.setText(' + '.join(parts))
+        self._refresh_settings_sum()
         names = [p.name + (f'({"、".join(p.aliases)})' if p.aliases else '')
                  for p in roster.persons]
         names += [n for n, _c in lib]
@@ -1399,9 +1487,22 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.progress.setVisible(False)
         self.lbl_prog.setVisible(False)
         self._refresh_pending()
+        try:
+            self._show_accounts_msg(d, res)
+        finally:
+            self._fix_after_job()
+
+    def _show_accounts_msg(self, d, res):
         if res.get('cancelled'):
             return
         msg = f'账户汇总表 {len(res["summaries"])} 份'
+        if res.get('kind') == 'checkup':
+            st = res.get('synced')
+            msg = ((f'同步归档记录:挪动 / 改名 {st["moved"]} 个,记为已删除 {st["gone"]} 个。\n' if st else '')
+                   + f'整理流水 {res["tidied"]} 份,账户汇总表 {len(res["summaries"])} 份')
+            if not res['tidied'] and not res['summaries'] and st:
+                msg = msg.split('\n')[0]
+            res = dict(res, tidied=0)
         if res.get('kind') == 'claim':
             msg = (f'从「未分类」移出 {res.get("moved", 0)} 份,放到 {res.get("people", 0)} 个人员/企业;'
                    f'留在未分类 {len(res.get("left") or [])} 份表格。\n' + msg)
@@ -1411,7 +1512,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
             msg += f';{len(res["skipped"])} 份大流水按你的选择跳过了整理'
         msg += '。'
         if res.get('pending'):
-            msg += (f'\n\n还有 {res["pending"]} 份大流水没整理,已记在待整理清单里。以后点「🏦 清洗银行流水(待整理 {res["pending"]})」'
+            msg += (f'\n\n还有 {res["pending"]} 份大流水没整理,已记在待整理清单里。以后点「🗂 整理已有文件夹」→ 体检'
                     '或结果栏的「整理跳过的大流水」,只整理这几份。')
         elif res.get('kind') == 'pending':
             msg += '\n\n待整理清单已清空。'
@@ -1510,7 +1611,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
                     any(u.isLocalFile() for u in md.urls()):
                 if t == QEvent.Drop:
                     self._set_drop_hint(False)
-                    _drop_urls(ev, self._add_input)
+                    _drop_urls(ev, self._task_drop)
                 else:
                     self._set_drop_hint(True)
                     ev.acceptProposedAction()
@@ -1524,7 +1625,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         _accept_urls(e)
 
     def dropEvent(self, e):
-        _drop_urls(e, self._add_input)
+        _drop_urls(e, self._task_drop)
 
     def _choose_out(self, mode=None):
         mode = mode or self._mode()
@@ -1714,6 +1815,12 @@ class MainWindow(OrganizeMixin, QMainWindow):
         text = '点「开始归档」后一次做完:' + ' → '.join(steps)
         if self._ck['preview'].isChecked():
             text += '。先弹出预览清单,确认后才动文件。'
+        self._refresh_settings_sum()
+        if self._task() == 1:
+            text = ('「整理已有文件夹」:先「🔍 体检」看还有什么没做完(只读),勾好后点「一键处理勾选的」;'
+                    '不是本软件分好的文件夹,点「当作材料归档」。')
+        elif self._task() == 2:
+            text = '点「生成摘录表」:从归档库的开户信息摘出姓名、证件号、各银行预留手机号、住址,生成《涉案信息摘录.xlsx》。'
         self.lbl_plan.setText(text)
 
     def _show_howto(self):
@@ -1746,7 +1853,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
                     '</pre>'
                     '<p><b>银行流水清洗</b>(「怎么放」里可关):归档后自动给每人的银行流水做账户汇总表,'
                     '并在流水文件里加「整理后流水」「对手透视」和可拖动的「透视表」;理财等反复买进赎回不算收支。'
-                    '以前归档的,点「结果放到」里的「🏦 清洗银行流水」补做。</p>'
+                    '以前归档的,点「🗂 整理已有文件夹」→ 体检补做。</p>'
                     '<p>勾着「先预览清单」时,开始后先弹出「哪个文件 → 哪个文件夹」的清单,确认后才动文件,'
                     '分错的可以在清单里直接改。</p>')
         t = QTextEdit()
@@ -1786,6 +1893,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
             'intelligent_exclude': self.txt_iexclude.text().strip(),
             'empty_max_kb': self.spin_emptykb.value(),
             'work_mode': self._mode(),
+            'person_task': self._task(),
             'org_layout': self.cmb_layout.currentText().split('—')[0].strip(),
             'org_op_mode': 'copy' if self._rg_op.checkedId() == 1 else 'move',
             'org_large_mb': self.spin_large.value(),
@@ -1836,6 +1944,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
             self.spin_mindup.setValue(int(cfg.get('org_min_dup_kb', 10)))
             for k, cb in self._ckg.items():
                 cb.setChecked(bool(cfg.get(k, cb.isChecked())))
+            self._task_idx = int(cfg.get('person_task', 0)) if cfg.get('person_task') in (0, 1, 2) else 0
             self._on_mode_changed()
             # 所有 checkbox 统一迭代设置
             for ck_key, cb in self._ck.items():
@@ -1914,7 +2023,7 @@ class MainWindow(OrganizeMixin, QMainWindow):
         t.setAlternatingRowColors(True)
         lay.addWidget(t, 1)
         lay.addWidget(self._hint('跳过的流水不整理(原文件不动;正在做的会停下并恢复原样),账户汇总照常把它算进去;'
-                                 '以后想整理,在「结果放到」里点「🏦 清洗银行流水」再做。'))
+                                 '以后想整理,点「🗂 整理已有文件夹」→ 体检,会列出来。'))
         box = QDialogButtonBox()
         b1 = box.addButton('跳过勾选的', QDialogButtonBox.ActionRole)
         b1.setToolTip('勾选的大流水不整理了:还没开始的直接跳过,正在做的停下来、文件恢复原样。')
@@ -2155,7 +2264,8 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.btn_run.setText('▶  开始整理' if organize else '▶  开始归档')
         self.btn_run.setToolTip(TIPS['▶  开始整理' if organize else '▶  开始归档'])
         self._show_mode(organize)
-        self._refresh_plan()
+        self._task_bar.setVisible(not organize)
+        self._set_task(self._task())
 
     # (按钮底色, 边框, 标题色)
     _MODE_STYLE = {'person': ('#E3EEFC', '#2563EB', '#1D4ED8'),
@@ -2215,6 +2325,12 @@ class MainWindow(OrganizeMixin, QMainWindow):
         self.btn_res_report.setVisible(False)
 
     def _start(self):
+        if self._mode() != 'organize' and self._task() == 1:
+            self._fix_start()
+            return
+        if self._mode() != 'organize' and self._task() == 2:
+            self._ext_start()
+            return
         if not self.inputs:
             QMessageBox.warning(self, '提示', '请先添加压缩包/文件夹/文件。')
             return
