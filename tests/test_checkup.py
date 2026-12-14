@@ -101,3 +101,52 @@ def test_cli_checkup_and_extract(tmp_path, capsys):
     assert '流水还没清洗' in out and '涉案信息摘录' in out
     assert (lib / '涉案信息摘录.xlsx').is_file() and (flow / '账户汇总_张三.xlsx').is_file()
     assert set(_keys(CK.inspect(str(lib)))) <= {'claim'}
+
+
+def test_regroup_unit_subfolders(tmp_path):
+    """之前按「按单位建子文件夹」放的:体检提示,一键改成按资料类型分,流水接着清洗,归档记录跟着走。"""
+    src = tmp_path / 'in'
+    src.mkdir()
+    import zipfile
+    with zipfile.ZipFile(src / '建设银行反馈.zip', 'w') as z:
+        z.writestr('张三_110101199001012336_交易明细.xlsx', ccb_xlsx())
+    with zipfile.ZipFile(src / '公安局.zip', 'w') as z:
+        z.writestr('张三_110101199001012336_户籍.pdf', b'%PDF-1.4 ' + b'x' * 4000)
+    out = tmp_path / 'lib'
+    run_job(JobOptions([str(src)], str(out), Roster.from_text('张三'), intelligent=False, content_match=False,
+                       auto_id=True, unit_mode='subfolder'),
+            log=Q, progress=lambda *a: None, ask_password=lambda n, a: None, done_cb=lambda r: None)
+    person = next(p for p in out.iterdir() if p.name.startswith('张三'))
+    assert {d.name for d in person.iterdir()} == {'建设银行反馈', '公安局'}
+    scan = CK.inspect(str(out))
+    assert _keys(scan).get('regroup') == 2
+    on = {i['key'] for i in scan['items'] if i['on']}
+    assert 'regroup' in on
+    res = CK.run(scan, on, log=Q, workers=1)
+    assert {d.name for d in person.iterdir()} == {'银行流水', '其他数据'}
+    flow = person / '银行流水'
+    assert any(f.name.startswith('【建设银行反馈】') for f in flow.glob('*.xlsx'))
+    assert (person / '其他数据' / '【公安局】张三_110101199001012336_户籍.pdf').is_file() or \
+        list((person / '其他数据').glob('【公安局】*户籍*.pdf'))
+    assert res['tidied'] == 1 and list(flow.glob('账户汇总_*.xlsx'))
+    from fac.library import Library
+    st = Library(str(out)).sync()
+    assert st['gone'] == 0 and st['moved'] == 0                 # 归档记录已经跟着走了
+    assert set(_keys(CK.inspect(str(out)))) <= {'claim'}
+
+
+def test_folder_name_in_archive_identifies_person(tmp_path):
+    """压缩包里「张三_证号/交易明细.xlsx」:文件名里没人,按所在文件夹的证号归到这个人(标为需要核对);
+    压缩包名(银行名)不当人 / 企业认。"""
+    import zipfile
+    src = tmp_path / 'in'
+    src.mkdir()
+    with zipfile.ZipFile(src / '中国建设银行股份有限公司反馈.zip', 'w') as z:
+        z.writestr('张三_110101199001012336/交易明细.xlsx', ccb_xlsx())
+        z.writestr('说明.txt', '无')
+    out = tmp_path / 'out'
+    run_job(JobOptions([str(src)], str(out), Roster([]), intelligent=True, auto_id=True, auto_company=True,
+                       unit_mode='category'),
+            log=Q, progress=lambda *a: None, ask_password=lambda n, a: None, done_cb=lambda r: None)
+    assert list(out.glob('*110101199001012336/银行流水/*交易明细*'))
+    assert list((out / '未分类').glob('*说明*'))

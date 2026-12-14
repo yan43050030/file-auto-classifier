@@ -473,6 +473,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         # 文件所在的上下文:压缩包里的文件夹路径(含内层压缩包名)+ 压缩包名。
         # 只写「工商银行.xlsx」的文件,常常放在「张三/」文件夹或「张三.zip」里
         ctx_of = {}
+        dir_of = {}     # 只有文件夹路径(不含压缩包名:银行、公安局这类单位名不能当人 / 企业来认)
         for sub, unit in extracted:
             for root, _, files in os.walk(sub):
                 rel_dir = os.path.relpath(root, sub)
@@ -482,11 +483,13 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                     fp = os.path.join(root, f)
                     all_files.append((fp, f, unit))
                     ctx_of[fp] = ' '.join(x for x in (rel_dir if rel_dir != '.' else '', unit) if x)
+                    dir_of[fp] = rel_dir if rel_dir != '.' else ''
         # 非压缩包的直接文件也加入分类
         loose_root = {}
         for fp, unit, ctx, root in loose_files:
             all_files.append((fp, os.path.basename(fp), unit))
             ctx_of[fp] = ' '.join(x for x in (ctx, unit) if x)
+            dir_of[fp] = ctx or ''
             loose_root[fp] = root
 
         # 内容匹配对"名单 + 智能识别 + 证号兜底"都有用,不再要求名单非空
@@ -620,6 +623,24 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                     pi.doubt = _DOUBT_VIA.get(m[1], '')
                     plan.append(pi)
                     continue
+            # 文件名里什么都没有:看所在文件夹(如压缩包里的「张三_1101…/交易明细.xlsx」)
+            d = dir_of.get(fp, '')
+            hit = None
+            if d:
+                ids = sorted(set(find_ids(d))) if opts.auto_id else []
+                if len(ids) == 1:
+                    hit = safe_folder_name(ids[0])
+                elif imatch is not None:
+                    m = imatch.match(d)
+                    hit = m[0] if m else None
+                if hit is None and cmatch is not None:
+                    m = cmatch.match(d)
+                    hit = m[0] if m else None
+            if hit:
+                pi = PlanItem(fp, fname, unit, 'place', [hit], via='所在文件夹/压缩包名')
+                pi.doubt = _DOUBT_VIA['所在文件夹/压缩包名']
+                plan.append(pi)
+                continue
             plan.append(PlanItem(fp, fname, unit, 'place', ['未分类'],
                                  via='未分类'))
 

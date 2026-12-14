@@ -22,8 +22,8 @@ from .accounts import (FLOW_SUB, SUMMARY_PREFIX, UNCLS, _is_tidied_path, flow_fi
 from .library import LEDGER_NAME, Library
 from .util import long_path
 
-KEYS = ('sync', 'pending', 'untidied', 'pivot', 'stale', 'unc_tidy', 'claim')
-DEFAULT_ON = {'sync', 'pending', 'untidied', 'pivot', 'stale', 'unc_tidy'}     # 认领要先看清单,默认不勾
+KEYS = ('regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'unc_tidy', 'claim')
+DEFAULT_ON = {'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'unc_tidy'}     # 认领要先看清单,默认不勾
 
 
 def _ledger_root(path):
@@ -116,6 +116,9 @@ def inspect(path, pw_path='', log=None):
                 files['unc_tidy'].append(f)
         files['claim'] = tables
     files['stale'] = stale
+    from . import regroup
+    only_p = [os.path.join(root, _person_of(root, path))] if root != path else None
+    files['regroup'] = regroup.plan(root, only_p)
     if root == path:
         missing = _sync_counts(root)
     else:
@@ -129,6 +132,14 @@ def inspect(path, pw_path='', log=None):
     def add(key, n, title, detail):
         if n:
             out.append({'key': key, 'n': n, 'title': title, 'detail': detail, 'on': key in DEFAULT_ON})
+    rg = files['regroup']
+    units = sorted({m['unit'] for m in rg if m['unit']})
+    add('regroup', len(rg), '人员文件夹按压缩包 / 单位分了子文件夹,改成按资料类型分',
+        f'{people_of([m["src"] for m in rg])} 个人员 / 企业的文件放在'
+        + ('「' + '」「'.join(units[:4]) + '」' + (' 等' if len(units) > 4 else '') + '子文件夹里' if units
+           else '人员文件夹里,没分类')
+        + '(之前选了「按单位建子文件夹」)。改成默认放法:放进 银行流水 / 其他数据 / 疑似空值,'
+        '文件名前加【单位】;只挪位置,内容不动,归档记录跟着更新。挪完银行流水会接着清洗')
     add('sync', missing, '同步归档记录',
         f'记录里有、原位置找不到的 {missing} 个(你挪动 / 改名 / 删除了):找回新位置,找不到的记为已删除。'
         '只更新记录,不移动任何文件')
@@ -194,6 +205,13 @@ def run(scan, keys, summary=True, log=print, progress=None, cancel=None, monitor
     files = scan['files']
     res = {'kind': 'checkup', 'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [], 'cancelled': False,
            'skipped': [], 'synced': None, 'people': 0}
+    if 'regroup' in keys and files.get('regroup'):
+        from . import regroup
+        regroup.apply(root, files['regroup'], log)
+        # 挪完重新体检:流水换了位置,接着清洗、重做汇总表
+        again = inspect(scan.get('input') or root)
+        files = again['files']
+        keys |= {'untidied', 'stale'}
     if 'sync' in keys and not scan.get('only_person'):
         st = Library(root, log).sync(cancel)
         res['synced'] = st

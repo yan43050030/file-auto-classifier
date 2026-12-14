@@ -981,3 +981,22 @@ def test_narrow_window_no_half_text(win, app):
             if sub.isVisible():
                 assert sub.width() >= sub.minimumSizeHint().width() - 4
     assert '<table' not in win.lbl_set_sum.text()
+
+
+def test_wheel_does_not_change_combo_and_mode_warning(win, app):
+    """滚轮滑过「每人文件夹」下拉框不改值;改成非默认分法时右边摘要橙色提醒。"""
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    win._dlg_settings.show()
+    app.processEvents()
+    win.cmb_unit.clearFocus()
+    before = win._unit_mode()
+    ev = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
+                     Qt.NoScrollPhase, False)
+    app.sendEvent(win.cmb_unit, ev)
+    assert win._unit_mode() == before == 'category'
+    win._dlg_settings.hide()
+    assert '不是默认' not in win.lbl_set_sum.text()
+    win._set_unit_mode('subfolder')
+    assert '不是默认' in win.lbl_set_sum.text() and '不会清洗' in win.lbl_set_sum.text()
+    win._set_unit_mode('category')

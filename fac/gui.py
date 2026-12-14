@@ -15,6 +15,7 @@ import threading
 from PySide6.QtCore import Qt, Signal, QThread, QSize, QEvent, QRect, QPoint
 from PySide6.QtGui import QFont, QIcon, QAction, QColor
 from PySide6.QtWidgets import (
+    QAbstractSpinBox, QAbstractScrollArea,
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QGroupBox, QListWidget, QListWidgetItem, QPushButton, QLabel,
     QScrollBar,
@@ -590,7 +591,9 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
                          if self._ck[key].isChecked())
         rows = [('认人', (self.lbl_roster_sum.text() if hasattr(self, 'lbl_roster_sum') else '')
                  + (f';自动认:{auto}' if auto else '')),
-                ('每人文件夹', self.cmb_unit.currentText()
+                ('每人文件夹', (self.cmb_unit.currentText() if cat else
+                           f'<span style="color:#B45309;"><b>{self.cmb_unit.currentText()}</b>'
+                           '(不是默认的「按资料类型分」,银行流水不会清洗)</span>')
                  + (';精简文件名' if self.ck_short.isChecked() else '')
                  + (';疑似空值单独放' if self._ck['empty_detect'].isChecked() else '')),
                 ('银行流水清洗', clean or '<span style="color:#B45309;">不清洗</span>'),
@@ -1600,6 +1603,15 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
 
     def eventFilter(self, obj, ev):
         t = ev.type()
+        # 滚轮滑过下拉框 / 数字框时不改它的值(以前滚动设置栏时会把「每人文件夹」悄悄改成
+        # 「按单位建子文件夹」):没点进去就把滚轮交给外面的滚动区
+        if t == QEvent.Wheel and isinstance(obj, (QComboBox, QAbstractSpinBox)) and not obj.hasFocus():
+            p = obj.parentWidget()
+            while p is not None and not isinstance(p, QAbstractScrollArea):
+                p = p.parentWidget()
+            if p is not None:
+                QApplication.sendEvent(p.verticalScrollBar(), ev)
+            return True
         if t in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop, QEvent.DragLeave) \
                 and isinstance(obj, QWidget) and (obj.window() is self or
                                                   obj.window().parent() is self):
