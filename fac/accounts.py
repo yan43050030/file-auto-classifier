@@ -585,7 +585,8 @@ def tidy_file(path, flow_dir, log=None, parsed=None):
     动手之前,原件按原路径移到 流水原件/ 留底(改名移动,不额外占空间)。
     另加 Excel 原生数据透视表(「透视数据」+「透视表」,字段可拖动)。
     返回 (状态, 结果路径):'new' 新整理 / 'pivot' 之前整理过、这次补上透视表 /
-    'kept' 早就整理过 / None 认不出流水表或失败。"""
+    'kept' 早就整理过 / None 认不出流水表或失败。
+    ('pivot' 也包括旧版透视表换成新版:按对手列收支笔数、金额、差额。)"""
     from . import pivot as PV
     from .flowcore import quick_tools as QT
     from .util import unique_path
@@ -595,9 +596,9 @@ def tidy_file(path, flow_dir, log=None, parsed=None):
     name = os.path.basename(path)
     gen = _tidied_sheets(b)
     if gen:
-        if any(n.startswith(PV.PIVOT_SHEET) for n in gen):
+        if any(n.startswith(PV.PIVOT_SHEET) for n in gen) and PV.pivot_is_current(b):
             return 'kept', path
-        return _add_pivot_in_place(path, b, name, log)      # 5.3 整理过的:补上透视表
+        return _add_pivot_in_place(path, b, name, log)      # 5.3 整理过的补上透视表;5.4 / 5.5 的换成新版
     on_book, pv = PV.hook(b, name, _bank_of(name), parsed=parsed)
     try:
         body, _rep = QT.tidy_one(name, b, on_book=on_book)

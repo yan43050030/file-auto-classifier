@@ -301,6 +301,39 @@ def test_tidy_adds_real_pivot_table(tmp_path):
     assert len(data) == 5 and sum(r[9] for r in data[1:]) == pytest.approx(3499.9)
 
 
+def test_old_pivot_upgraded_counts_and_net(tmp_path):
+    """5.4 / 5.5 的旧透视表(只有收付求和)换成新版:按对手列收入 / 支出笔数和金额、差额、合计笔数;
+    没有对方户名的按摘要分开,和「对手透视」同一口径。"""
+    import io, zipfile
+    import openpyxl
+    from fac import pivot as PV
+    p = _person(tmp_path)
+    A.build(str(p), summary=False, tidy=True)
+    flow = p / '银行流水'
+    f = flow / '【建行】交易流水_张三.xlsx'
+    assert PV.pivot_is_current(f.read_bytes())
+    assert A.tidy_file(str(f), str(flow))[0] == 'kept'
+    src = zipfile.ZipFile(io.BytesIO(f.read_bytes()))      # 改成旧版的名字,模拟 5.4 的文件
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as dst:
+        for i in src.infolist():
+            b = src.read(i.filename)
+            if i.filename.startswith('xl/pivotTables/'):
+                b = b.replace(f'name="{PV.PT_NAME}"'.encode(), b'name="\xe8\xb5\x84\xe9\x87\x91\xe9\x80\x8f\xe8\xa7\x86"')
+            dst.writestr(i, b)
+    f.write_bytes(buf.getvalue())
+    assert not PV.pivot_is_current(f.read_bytes())
+    st, dst_path = A.tidy_file(str(f), str(flow))
+    assert st == 'pivot' and dst_path == str(f) and PV.pivot_is_current(f.read_bytes())
+    wb = openpyxl.load_workbook(f)
+    assert [n for n in wb.sheetnames if n.startswith(('透视', '对手透视'))] == ['对手透视', '透视数据', '透视表']
+    assert wb.active.title == '整理后流水'
+    rows = {r[0]: r for r in wb['透视表'].iter_rows(min_row=4, values_only=True) if r[0]}
+    assert rows['某公司'][1:3] == (1, 5000.3) and rows['某公司'][5] == pytest.approx(5000.3)
+    assert rows['（无对方户名）ATM取现'][3:7] == (1, 500, -500, 1)
+    assert rows['总计'][1:] == pytest.approx((1, 5000.3, 3, 1500.4, 3499.9, 4))
+
+
 def test_pivot_added_to_previously_tidied_flows(tmp_path):
     """5.3 整理过(有「整理后流水」、没有透视表)的流水:只补透视表,原件留底不变,汇总不重复计算。"""
     from fac.flowcore import quick_tools as QT
@@ -328,7 +361,7 @@ def test_libreoffice_recomputes_pivot(tmp_path):
     A.build(str(p), summary=False, tidy=True)
     f = p / '银行流水' / '【建行】交易流水_张三.xlsx'
     wb = openpyxl.load_workbook(f)
-    ours = [r for r in wb['透视表'].iter_rows(min_row=5, values_only=True)]
+    ours = [r for r in wb["透视表"].iter_rows(min_row=4, values_only=True)]
     for row in wb['透视表'].iter_rows(min_row=3):          # 清空,让 LibreOffice 自己算
         for c in row:
             c.value = None
@@ -343,9 +376,14 @@ def test_libreoffice_recomputes_pivot(tmp_path):
     lo = openpyxl.load_workbook(out / 'blank.xlsx')
     ws = lo['透视表']
     assert ws._pivots
-    got = [r[:4] for r in ws.iter_rows(min_row=5, values_only=True)]
+    lo_rows = list(ws.iter_rows(min_row=1, values_only=True))
+    h = next(i for i, r in enumerate(lo_rows) if r[0] == '对手')
+    assert lo_rows[h][:7] == ('对手', '收入笔数', '收入金额', '支出笔数', '支出金额', '差额(收-支)', '合计笔数')
+    got = [r[:7] for r in lo_rows[h + 1:] if r[0] is not None]
     assert [r[0] for r in got][:-1] == [r[0] for r in ours][:-1]  # 同样的对手、同样的顺序(总计行名随软件语言)
-    assert got[-1][3] == pytest.approx(ours[-1][3])                # 总计一致
+    for g, o in zip(got, ours):                                    # 笔数、金额、差额逐格一致
+        assert [x or 0 for x in g[1:]] == pytest.approx([x or 0 for x in o[1:]])
+    assert got[-1][1:] == pytest.approx((1, 5000.3, 3, 1500.4, 3499.9, 4))
 
 
 def _co_xlsx():
