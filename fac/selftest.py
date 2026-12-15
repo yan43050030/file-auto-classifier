@@ -78,6 +78,7 @@ def run(out_path):
         ws.append(['2024-01-03', '-50.00', '1050.00', '王五', '6222000000000002', '消费'])
         b = io.BytesIO()
         wb.save(b)
+        sample[0] = b.getvalue()
         p = QT.parse_all([('流水.xlsx', b.getvalue())])[0]
         n = len(p.res.records) if p.res else 0
         if n != 2:
@@ -93,8 +94,38 @@ def run(out_path):
             raise RuntimeError(r)
         return '2 个工作进程'
 
+    def clean():
+        # 真正的并行清洗:进程池做账户汇总,大流水单独进程整理(和用户电脑上走同一条路);不许退回一份一份做
+        import tempfile
+        from . import accounts as A
+        if not sample[0]:
+            raise RuntimeError('上一步没生成样例流水')
+        old = A.BIG_ROWS, A.PROBE_SECS
+        A.BIG_ROWS, A.PROBE_SECS = 1, 90
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                logs = []
+                items = []
+                for k in range(2):
+                    fd = os.path.join(d, f'人{k}', A.FLOW_SUB)
+                    os.makedirs(fd)
+                    with open(os.path.join(fd, '流水.xlsx'), 'wb') as f:
+                        f.write(sample[0])
+                    items.append((os.path.dirname(fd), A.FLOW_SUB, True))
+                got = A.clean_many(items, log=logs.append, workers=2)
+                bad = [m for m in logs if '一份一份做' in m or '失败' in m or '还没做完' in m]
+                if bad:
+                    raise RuntimeError(bad[0])
+                n = sum(g['tidied'] for g in got.values())
+                if n != 2 or not all(g['out'] for g in got.values()):
+                    raise RuntimeError(f'整理了 {n} 份,应为 2 份')
+        finally:
+            A.BIG_ROWS, A.PROBE_SECS = old
+        return '进程池 + 大流水单独进程'
+
+    sample = [b'']
     for name, fn in (('依赖', deps), ('界面', gui), ('解压', unzip), ('UnRAR', unrar), ('认流水', flow),
-                     ('并行工作进程', workers)):
+                     ('并行工作进程', workers), ('并行清洗', clean)):
         step(name, fn)
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(('OK' if ok else 'FAIL') + '\n' + '\n'.join(lines) + '\n')

@@ -293,6 +293,35 @@ def _archive_loose(root, items, make_opts, log, progress, cancel):
 
 def run(scan, keys, summary=True, log=print, progress=None, cancel=None, monitor=None, workers=None,
         make_opts=None):
+    """按勾选处理,日志另存一份在归档库「分类日志_体检_时间.txt」(卡住、出错时能看到做到哪一步)。"""
+    import datetime
+    import time
+    path = os.path.join(scan['root'], f'分类日志_体检_{datetime.datetime.now():%Y%m%d_%H%M%S}.txt')
+    try:
+        fh = open(long_path(path), 'w', encoding='utf-8')
+    except OSError:
+        fh = None
+
+    def tee(m):
+        log(m)
+        if fh is not None:
+            try:
+                fh.write(f'{time.strftime("%H:%M:%S")} {m}\n')
+                fh.flush()
+            except (OSError, ValueError):
+                pass
+    try:
+        return _run(scan, keys, summary, tee, progress, cancel, monitor, workers, make_opts)
+    except Exception as e:
+        tee(f'[错误] {e}')
+        raise
+    finally:
+        if fh is not None:
+            fh.close()
+
+
+def _run(scan, keys, summary=True, log=print, progress=None, cancel=None, monitor=None, workers=None,
+         make_opts=None):
     """按勾选处理(认领由界面另行先列清单;命令行另调 claim.run)。返回和 run_on_folder 相似的结果。
     make_opts(inputs, out_dir) → JobOptions:归档手动放进来的材料时用(界面传当前设置)。"""
     from . import accounts as A

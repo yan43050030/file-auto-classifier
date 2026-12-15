@@ -735,3 +735,110 @@ def test_pipeline_tidies_unclassified_flows(tmp_path):
     assert res['tidied'] == 2
     st = Library(str(out)).sync()
     assert st['gone'] == 0 and st['unregistered'] == 0
+
+
+class _HangPool:
+    """假进程池:账户汇总当场做完,整理流水永远不回(模拟卡住的工作进程)。"""
+    def __init__(self, *a, **k):
+        self.hung = []
+
+    def submit(self, fn, *a):
+        import concurrent.futures as cf
+        f = cf.Future()
+        if fn is A._job_tidy:
+            self.hung.append(f)
+            return f
+        f.set_result(fn(*a))
+        return f
+
+    def shutdown(self, *a, **k):
+        pass
+
+
+def _no_big(monkeypatch):
+    monkeypatch.setattr(A, 'BIG_ROWS', 1 << 40)
+    monkeypatch.setattr(A, 'BIG_SIZE', 1 << 40)
+
+
+def test_cancel_stops_hung_job_right_away(tmp_path, monkeypatch):
+    """正在整理的流水卡住时点取消:马上停下(不等它做完),文件原样,抛 Cancelled。"""
+    import concurrent.futures as cf
+    import threading
+    import time
+    _no_big(monkeypatch)
+    monkeypatch.setattr(cf, 'ProcessPoolExecutor', _HangPool)
+    lib, big, smalls = _people_with_big(tmp_path, big_rows=50)
+    raw = {p: p.read_bytes() for p in smalls + [big]}
+    stop = threading.Event()
+    threading.Timer(1.5, stop.set).start()
+    t0 = time.time()
+    with pytest.raises(A.Cancelled):
+        A.clean_many([(str(p), A.FLOW_SUB, True) for p in sorted(lib.iterdir())],
+                     log=lambda m: None, cancel=stop, workers=2)
+    assert time.time() - t0 < 10
+    assert all(p.read_bytes() == b for p, b in raw.items())
+
+
+def test_hung_job_times_out_and_goes_to_pending(tmp_path, monkeypatch):
+    """一份流水做得远超正常用时(卡住):停下、文件原样、记为没整理成,别的照常做完,不会一直卡着。"""
+    import concurrent.futures as cf
+    import time
+    _no_big(monkeypatch)
+    for k, v in (('JOB_TIMEOUT', 1), ('TIMEOUT_EST_FACTOR', 0), ('TIMEOUT_SEC_PER_MB', 0)):
+        monkeypatch.setattr(A, k, v)
+    monkeypatch.setattr(cf, 'ProcessPoolExecutor', _HangPool)
+    lib, big, smalls = _people_with_big(tmp_path, big_rows=50)
+    raw = {p: p.read_bytes() for p in smalls + [big]}
+    logs = []
+    t0 = time.time()
+    got = A.clean_many([(str(p), A.FLOW_SUB, True) for p in sorted(lib.iterdir())],
+                       log=logs.append, workers=2)
+    assert time.time() - t0 < 60
+    assert any('还没做完,已停下' in m for m in logs), logs
+    assert all(g['out'] for g in got.values())                              # 账户汇总照常
+    assert sum(len(g['failed_tidy']) for g in got.values()) == 4           # 4 份都卡住 → 都记下来
+    assert all(p.read_bytes() == b for p, b in raw.items())
+
+
+def test_workers_that_never_answer_fall_back(tmp_path, monkeypatch):
+    """工作进程开了但不干活(安全软件拦截等):等一会儿没回音就改为一份一份做,不会一直等。"""
+    import concurrent.futures as cf
+
+    class _Silent(_HangPool):
+        def submit(self, fn, *a):
+            return cf.Future()                       # 什么都不回
+    monkeypatch.setattr(cf, 'ProcessPoolExecutor', _Silent)
+    monkeypatch.setattr(A, 'PROBE_SECS', 1)
+    lib, big, smalls = _people_with_big(tmp_path, big_rows=50)
+    logs = []
+    got = A.clean_many([(str(p), A.FLOW_SUB, True) for p in sorted(lib.iterdir())], log=logs.append, workers=3)
+    assert any('一份一份做' in m for m in logs)
+    assert all(g['out'] and g['tidied'] == 1 for g in got.values()), got
+
+
+def test_cancel_while_big_flow_running(tmp_path, monkeypatch):
+    """大流水正在单独进程里整理时点取消:马上停下,文件恢复原样。"""
+    import threading
+    import time
+    lib, big, smalls = _big_people(tmp_path, monkeypatch, big_rows=12000)
+    m = A.FlowMonitor()
+    raw = big.read_bytes()
+    stop = threading.Event()
+
+    def canceller():
+        t0 = time.time()
+        while time.time() - t0 < 60:
+            rows, _ = m.snapshot()
+            if rows and rows[0][5] == '进行中' and rows[0][6] > 1:
+                stop.set()
+                return
+            time.sleep(0.2)
+    th = threading.Thread(target=canceller)
+    th.start()
+    with pytest.raises(A.Cancelled):
+        A.clean_many([(str(p), A.FLOW_SUB, True) for p in sorted(lib.iterdir())],
+                     log=lambda x: None, workers=2, monitor=m, cancel=stop)
+    th.join()
+    assert stop.is_set()
+    assert big.read_bytes() == raw and not list(big.parent.glob('*.tmp'))
+    assert not (big.parent / A.ORIG_DIR / big.name).exists()

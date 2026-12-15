@@ -945,9 +945,20 @@ def recover_tidy(path, flow_dir):
     return False
 
 
+PROBE_SECS = 120                 # 工作进程多久没报到算开不起来(第一次启动 exe 要解包,安全软件还要扫描)
+JOB_TIMEOUT = 30 * 60            # 一份最少等这么久;再大的流水按大小 / 笔数放宽,超过就停下记入待整理
+TIMEOUT_EST_FACTOR = 4           # 大流水:预计用时的几倍
+TIMEOUT_SEC_PER_MB = 120         # 每 MB 再放宽多少秒
+
+
+def _probe():
+    return os.getpid()
+
+
 def _proc_tidy(conn, path, flow_dir):
     """(单独进程里)整理一份大流水,结果从管道送回。"""
     try:
+        conn.send(('start', os.getpid()))
         conn.send(('ok', _job_tidy(path, flow_dir)))
     except Exception as e:  # noqa: BLE001
         conn.send(('err', str(e)[:200]))
@@ -990,13 +1001,19 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
     done = [0]
     budget = max(1 << 30, int(_avail_ram() * 0.6))
     running = {}                             # 句柄 → (种类, 键, 说明, 估算内存);句柄是 future 或 (进程, 管道)
+    started = {}                             # 句柄 → 开始时间(看有没有卡住、给界面显示已用多久)
 
     def short(pdir):
         return os.path.basename(os.path.normpath(pdir))
 
     def report():
         if progress:
-            now = '、'.join(x[2] for x in list(running.values())[:3])
+            t0 = time.time()
+            parts = []
+            for h, x in list(running.items())[:3]:
+                el = t0 - started.get(h, t0)
+                parts.append(x[2] + (f'(已用 {_fmt_secs(el)})' if el >= 60 else ''))
+            now = '、'.join(parts)
             left = ''
             if monitor.has_jobs():
                 _rows, secs = monitor.snapshot()
@@ -1078,7 +1095,9 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
             drop_skipped_waiting(monitor.take_skips())
             if sum_queue:
                 (pdir, sub, fill), _sz = sum_queue.pop(0)
-                running[object()] = ('s', pdir, f'{short(pdir)} 账户汇总', 0)
+                h = object()
+                running[h] = ('s', pdir, f'{short(pdir)} 账户汇总', 0)
+                started[h] = time.time()
                 report()
                 try:
                     on_summary(pdir, *_job_summary(pdir, sub, fill, summary and pdir not in no_summary))
@@ -1087,7 +1106,9 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                     log(f'  [提示] {short(pdir)} 的账户汇总生成失败: {e}')
             elif tidy_heap:
                 _sz, _n, pdir, fp, nrec = heapq.heappop(tidy_heap)
-                running[object()] = ('t', (pdir, fp), f'{short(pdir)} · {os.path.basename(fp)}({nrec:,} 笔)', 0)
+                h = object()
+                running[h] = ('t', (pdir, fp), f'{short(pdir)} · {os.path.basename(fp)}({nrec:,} 笔)', 0)
+                started[h] = time.time()
                 monitor.set(fp, '进行中')
                 report()
                 try:
@@ -1097,6 +1118,7 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                     close_person(pdir)
                     log(f'  [提示] {os.path.basename(fp)} 整理失败: {e}')
             running.clear()
+            started.clear()
             done[0] += 1
         report()
 
@@ -1107,38 +1129,156 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
     import concurrent.futures as cf
     import multiprocessing as mp
     ctx = mp.get_context('spawn')
-    try:
-        pool = cf.ProcessPoolExecutor(max_workers=workers, mp_context=ctx)
-    except Exception as e:
-        log(f'  [提示] 不能同时清洗多份({e}),改为一份一份做。')
-        run_inline()
-        return results
     used = 0
     stopping = False
+    pool = None
+    big_ok = set()                           # 已经报到的大流水进程
+
+    class _NoProc(Exception):
+        """这台电脑上工作进程开不起来(或开起来不干活,多半是安全软件拦了)。"""
+
+    def kill_pool():
+        """直接结束工作进程(取消 / 卡住时),不等正在做的做完。"""
+        nonlocal pool
+        if pool is None:
+            return
+        procs = list((getattr(pool, '_processes', None) or {}).values())
+        for pr in procs:
+            try:
+                pr.terminate()
+            except Exception:
+                pass
+        try:
+            pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+        for pr in procs:
+            try:
+                pr.join(5)
+            except Exception:
+                pass
+        pool = None
+
+    def get_pool():
+        """开工作进程;第一次开时先试一下能不能干活,PROBE_SECS 秒没回音就当开不了。"""
+        nonlocal pool
+        if pool is not None:
+            return pool
+        try:
+            pool = cf.ProcessPoolExecutor(max_workers=workers, mp_context=ctx)
+            f = pool.submit(_probe)
+            f.result(timeout=PROBE_SECS)
+        except Exception as e:  # noqa: BLE001
+            kill_pool()
+            raise _NoProc(str(e) or '工作进程没有响应')
+        return pool
 
     def start_big(pdir, fp, nrec, cost):
         a, b = ctx.Pipe(duplex=False)
-        p = ctx.Process(target=_proc_tidy, args=(b, fp, flow_dir_of[pdir]), daemon=True)
-        p.start()
+        pr = ctx.Process(target=_proc_tidy, args=(b, fp, flow_dir_of[pdir]), daemon=True)
+        pr.start()
         b.close()
-        running[(p, a)] = ('b', (pdir, fp), f'{short(pdir)} · {os.path.basename(fp)}({nrec:,} 笔)', cost)
+        h = (pr, a)
+        running[h] = ('b', (pdir, fp), f'{short(pdir)} · {os.path.basename(fp)}({nrec:,} 笔)', cost)
+        started[h] = time.time()
         monitor.set(fp, '进行中')
+
+    def limit_of(kind, key):
+        """最多等多久(秒):远超正常用时,只为防止一直卡着。"""
+        if kind == 's':
+            return max(JOB_TIMEOUT, sizes.get(key, 0) / (1 << 20) * TIMEOUT_SEC_PER_MB)
+        nrec, size = job_info.get(key[1], (0, 0))
+        return max(JOB_TIMEOUT, TIMEOUT_EST_FACTOR * monitor.estimate(nrec),
+                   size / (1 << 20) * TIMEOUT_SEC_PER_MB)
+
+    def stop_running(requeue):
+        """停下正在做的全部(取消 / 卡住 / 换成一份一份做):整理到一半的恢复原样;requeue 时放回队列。"""
+        nonlocal used
+        kill_pool()
+        for h, (kind, key, _label, _cost) in list(running.items()):
+            if kind == 'b':
+                pr, conn = h
+                try:
+                    pr.terminate()
+                    pr.join(5)
+                    conn.close()
+                except Exception:
+                    pass
+            if kind in ('b', 't'):
+                try:
+                    recover_tidy(key[1], flow_dir_of[key[0]])
+                except OSError:
+                    pass
+            if requeue:
+                if kind == 's':
+                    sum_queue.insert(0, (item_of[key], 0))
+                else:
+                    nrec, size = job_info.get(key[1], (0, 0))
+                    heapq.heappush(tidy_heap, (size, 0, key[0], key[1], nrec))
+                    monitor.set(key[1], '等待')
+            else:
+                if kind != 's':
+                    monitor.set(key[1], '已跳过')
+        running.clear()
+        started.clear()
+        used = 0
+
+    def timed_out(h, kind, key, label):
+        """这一份做得太久(卡住了):停下,记下来,别的接着做。"""
+        nonlocal used
+        mins = int((time.time() - started.get(h, time.time())) // 60)
+        log(f'  [提示] {label} 做了 {mins} 分钟还没做完,已停下'
+            + ('(账户汇总表没生成)' if kind == 's' else ',文件恢复原样,记入待整理清单,以后可以单独再整理') + '。')
+        if kind == 'b':
+            pr, conn = h
+            pr.terminate()
+            pr.join(5)
+            conn.close()
+            used -= running.pop(h)[3]
+            started.pop(h, None)
+        else:
+            # 进程池里的一份卡住:只能把整个池子停掉,别的正在做的放回队列重做
+            others = {x: v for x, v in running.items() if x is not h and v[0] != 'b'}
+            used -= running.pop(h)[3]
+            started.pop(h, None)
+            kill_pool()
+            for x, (k2, key2, _l, c2) in others.items():
+                running.pop(x)
+                started.pop(x, None)
+                used -= c2
+                if k2 == 's':
+                    sum_queue.insert(0, (item_of[key2], 0))
+                else:
+                    recover_tidy(key2[1], flow_dir_of[key2[0]])
+                    nrec, size = job_info.get(key2[1], (0, 0))
+                    heapq.heappush(tidy_heap, (size, 0, key2[0], key2[1], nrec))
+        done[0] += 1
+        if kind == 's':
+            results[key]['error'] = '账户汇总超时'
+            return
+        recover_tidy(key[1], flow_dir_of[key[0]])
+        monitor.set(key[1], '失败')
+        results[key[0]]['failed_tidy'].append((key[1], *job_info.get(key[1], (0, 0))))
+        close_person(key[0])
 
     try:
         while sum_queue or tidy_heap or running:
-            if cancel is not None and cancel.is_set() and not stopping:
+            if cancel is not None and cancel.is_set():
                 stopping = True
-                log('正在取消:不再开始新的,等正在处理的几份做完(不会写一半)……')
+                log('正在取消:停下正在处理的,整理到一半的恢复原样……')
+                stop_running(requeue=False)
+                break
             skips = monitor.take_skips()
             if skips:
                 drop_skipped_waiting(skips)
                 for h, (kind, key, label, cost) in list(running.items()):
                     if kind == 'b' and key[1] in skips:          # 正在做的大流水:停下,恢复原样
-                        p, conn = h
-                        p.terminate()
-                        p.join(5)
+                        pr, conn = h
+                        pr.terminate()
+                        pr.join(5)
                         conn.close()
                         running.pop(h)
+                        started.pop(h, None)
                         used -= cost
                         done[0] += 1
                         if recover_tidy(key[1], flow_dir_of[key[0]]):
@@ -1146,25 +1286,29 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                         else:
                             skipped_tidy(key[0], key[1], '你选了跳过,已停下,文件恢复原样')
             # 能开就开:先做账户汇总,再按从小到大整理;内存不够时等
-            while not stopping and len(running) < workers and (sum_queue or tidy_heap):
+            while len(running) < workers and (sum_queue or tidy_heap):
                 if sum_queue:
                     cost = _summary_cost(sum_queue[0][1])
                     if running and used + cost > budget:
                         break
-                    (pdir, sub, fill), _sz = sum_queue.pop(0)
-                    f = pool.submit(_job_summary, pdir, sub, fill, summary and pdir not in no_summary)
+                    (pdir, sub, fill), _sz = sum_queue[0]
+                    f = get_pool().submit(_job_summary, pdir, sub, fill, summary and pdir not in no_summary)
+                    sum_queue.pop(0)
                     running[f] = ('s', pdir, f'{short(pdir)} 账户汇总', cost)
+                    started[f] = time.time()
                 else:
                     size, _n, pdir, fp, nrec = tidy_heap[0]
                     cost = _tidy_cost(size)
                     if running and used + cost > budget:
                         break
-                    heapq.heappop(tidy_heap)
                     if _is_big(nrec, size):
+                        heapq.heappop(tidy_heap)
                         start_big(pdir, fp, nrec, cost)          # 大流水单独进程:可以单独停下
                     else:
-                        f = pool.submit(_job_tidy, fp, flow_dir_of[pdir])
+                        f = get_pool().submit(_job_tidy, fp, flow_dir_of[pdir])
+                        heapq.heappop(tidy_heap)
                         running[f] = ('t', (pdir, fp), f'{short(pdir)} · {os.path.basename(fp)}({nrec:,} 笔)', cost)
+                        started[f] = time.time()
                 used += cost
             report()
             if not running:
@@ -1174,23 +1318,39 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                 cf.wait(futs, timeout=0.5, return_when=cf.FIRST_COMPLETED)
             else:
                 time.sleep(0.3)
+            now = time.time()
             for h in list(running):
+                if h not in running:
+                    continue
                 kind, key, label, cost = running[h]
                 if kind == 'b':
-                    p, conn = h
-                    if conn.poll():
-                        try:
+                    pr, conn = h
+                    tag = None
+                    try:
+                        while conn.poll():
                             tag, val = conn.recv()
-                        except (EOFError, OSError):
-                            tag, val = 'err', '进程意外退出'
-                    elif not p.is_alive():
-                        tag, val = 'err', '进程意外退出(可能内存不够)'
-                    else:
-                        continue
+                            if tag == 'start':
+                                big_ok.add(h)
+                                tag = None
+                                continue
+                            break
+                    except (EOFError, OSError):
+                        tag, val = 'err', '进程意外退出'
+                    if tag is None:
+                        if not pr.is_alive():
+                            tag, val = 'err', '进程意外退出(可能内存不够)'
+                        elif h not in big_ok and now - started.get(h, now) > PROBE_SECS:
+                            raise _NoProc('整理大流水的进程开不起来')
+                        elif now - started.get(h, now) > limit_of(kind, key):
+                            timed_out(h, kind, key, label)
+                            continue
+                        else:
+                            continue
                     running.pop(h)
+                    started.pop(h, None)
                     used -= cost
                     done[0] += 1
-                    p.join(5)
+                    pr.join(5)
                     conn.close()
                     if tag == 'ok':
                         finish_tidy(key[0], key[1], *val)
@@ -1202,8 +1362,11 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                         log(f'  [提示] {os.path.basename(key[1])} 整理失败: {val}')
                     continue
                 if not h.done():
+                    if now - started.get(h, now) > limit_of(kind, key):
+                        timed_out(h, kind, key, label)
                     continue
                 running.pop(h)
+                started.pop(h, None)
                 used -= cost
                 done[0] += 1
                 try:
@@ -1226,27 +1389,15 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                 else:
                     finish_tidy(key[0], key[1], *out)
         report()
-    except cf.process.BrokenProcessPool:
-        # 工作进程被系统结束(多半是内存不够):剩下的一份一份做
-        log('  [提示] 同时清洗的进程意外退出(可能内存不够),剩下的改为一份一份做。')
-        for h, (kind, key, label, cost) in list(running.items()):
-            if kind == 's':
-                sum_queue.insert(0, (item_of[key], 0))
-            elif kind == 't':
-                heapq.heappush(tidy_heap, (0, 0, key[0], key[1], 0))
-            else:
-                p, conn = h
-                p.terminate()
-                p.join(5)
-                recover_tidy(key[1], flow_dir_of[key[0]])
-                heapq.heappush(tidy_heap, (0, 0, key[0], key[1], BIG_ROWS))
-        running.clear()
-        pool.shutdown(wait=False, cancel_futures=True)
-        pool = None
+    except (cf.process.BrokenProcessPool, _NoProc) as e:
+        if isinstance(e, _NoProc):
+            log(f'  [提示] 不能同时清洗多份({e};可能被安全软件拦了),改为一份一份做。')
+        else:
+            log('  [提示] 同时清洗的进程意外退出(可能内存不够),剩下的改为一份一份做。')
+        stop_running(requeue=True)
         run_inline()
     finally:
-        if pool is not None:
-            pool.shutdown(wait=True, cancel_futures=True)
+        kill_pool()
     if stopping:
         raise Cancelled
     return results
