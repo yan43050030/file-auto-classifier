@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFrame, QGridLay
 
 from .gui_style import BORDER, PRIMARY, TEXT_SEC
 
-INFO_NAME = '涉案信息摘录.xlsx'
+INFO_NAME = '人员信息表.xlsx'
 
 
 def _short(path):
@@ -122,18 +122,16 @@ class TasksMixin:
         self._fix_checks = {}
         self._fix_scan = None
 
-        # 单项操作:老用户习惯的按钮(体检里都有)
+        # 单项操作(同步归档记录、清洗银行流水在主界面「其他工具」里)
         t = QLabel('单项操作(不体检,直接做):')
         t.setStyleSheet(f'color:{TEXT_SEC};font-size:12px;')
         lay.addWidget(t)
         ops = QHBoxLayout()
         ops.setSpacing(6)
         self._fix_ops = ops
-        for w in (self.btn_sync, self.btn_accounts):
-            ops.addWidget(w)
-        self.btn_extract = QPushButton('🧾 重新生成人员信息表')
+        self.btn_extract = QPushButton('🧾 单独重做人员信息表')
         self.btn_extract.setToolTip('按归档库现在的文件重新摘录:姓名、证件号、手机号、住址、工作单位,'
-                                    '单位的信用代码、法定代表人、联系人……生成《涉案信息摘录.xlsx》')
+                                    '单位的信用代码、法定代表人、联系人……生成《人员信息表.xlsx》')
         self.btn_extract.clicked.connect(self._ext_start)
         ops.addWidget(self.btn_extract)
         ops.addStretch()

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""涉案信息摘录:从归档库各人的开户信息里摘出姓名、证件号、各银行预留的手机号、住址、工作单位、账号卡号,
-写成《涉案信息摘录.xlsx》(放在归档库根目录):
+"""人员信息表(旧名「涉案信息摘录」):从归档库各人的开户信息里摘出姓名、证件号、各银行预留的手机号、住址、工作单位、账号卡号,
+写成《人员信息表.xlsx》(放在归档库根目录):
 
 - 按人汇总:每人一行,手机号 / 住址 / 工作单位去重,注明来自哪几家银行
 - 逐条明细:每家银行登记的每条开户信息一行,附来源文件和行号,方便核对各家登记的是否一致
@@ -18,7 +18,9 @@ from .idcard import valid_id18
 from .library import LEDGER_NAME
 from .util import long_path
 
-OUT_NAME = '涉案信息摘录.xlsx'
+OUT_NAME = '人员信息表.xlsx'
+# 旧版本的文件名:重新生成时删掉,免得归档库里留两份
+OLD_NAMES = ('涉案信息摘录.xlsx',)
 SHEET_EXTS = ('.xlsx', '.xls', '.xlsm', '.csv', '.txt', '.htm', '.html', '.et')
 _MAX = 30 * 1024 * 1024
 
@@ -407,6 +409,12 @@ def write(root, recs, out_path=None):
     tmp = out_path + '.tmp'
     wb.save(long_path(tmp))
     os.replace(long_path(tmp), long_path(out_path))
+    if os.path.dirname(os.path.abspath(out_path)) == os.path.abspath(root):
+        for old in OLD_NAMES:
+            try:
+                os.remove(long_path(os.path.join(root, old)))
+            except OSError:
+                pass
     return out_path, len(rows), len(rev)
 
 

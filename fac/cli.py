@@ -54,8 +54,8 @@ def build_parser():
                         '未分类),然后处理默认勾选的各项(加 --dry-run 只体检;加 --with-claim 顺带认领未分类)')
     p.add_argument('--with-claim', action='store_true', help='配合 --checkup:顺带认领「未分类」')
     p.add_argument('--extract-info', metavar='归档库',
-                   help='涉案信息摘录:从开户信息摘出姓名、证件号、各银行预留手机号、住址、工作单位、账号卡号,'
-                        '生成《涉案信息摘录.xlsx》')
+                   help='人员信息表:从开户信息摘出姓名、证件号、各银行预留手机号、住址、工作单位、账号卡号,'
+                        '生成《人员信息表.xlsx》')
     p.add_argument('--tidy-pending', metavar='归档库',
                    help='只整理这个归档库「待整理流水.json」里记着的大流水(上次跳过或没整理成的),别的不动')
     p.add_argument('--accounts-only', metavar='目录',
@@ -89,7 +89,7 @@ def build_parser():
     p.add_argument('--no-auto-claim', action='store_true',
                    help='不按开户信息把「未分类」里的开户信息 / 流水自动放到人')
     p.add_argument('--no-extract-info', action='store_true',
-                   help='不生成人员信息表(默认在归档库根目录生成《涉案信息摘录.xlsx》:姓名、证件号、手机号、住址、'
+                   help='不生成人员信息表(默认在归档库根目录生成《人员信息表.xlsx》:姓名、证件号、手机号、住址、'
                         '工作单位,单位的信用代码、法定代表人、联系人……)')
     p.add_argument('--no-tidy-flows', action='store_true',
                    help='不做流水整理(默认在流水文件里加「整理后流水」「对手透视」和可拖动的数据透视表,原件留底在「银行流水/流水原件」)')

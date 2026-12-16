@@ -30,6 +30,7 @@ QPushButton {{
     background: {CARD_BG}; color: {TEXT}; font-size: 13px;
 }}
 QPushButton:hover {{ border-color: {PRIMARY}; color: {PRIMARY}; }}
+QPushButton:disabled, QToolButton:disabled {{ color: #A0AEC0; background: #F1F5F9; border-color: #E2E8F0; }}
 QToolButton {{
     border: 1px solid {BORDER}; border-radius: 7px; padding: 6px 12px; padding-right: 26px;
     min-height: 22px; background: {CARD_BG}; color: {TEXT}; font-size: 13px;

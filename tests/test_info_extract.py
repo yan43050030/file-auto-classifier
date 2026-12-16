@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""涉案信息摘录:各银行预留的手机号、地址去重汇总;同一号码在几个人名下的反查出来。"""
+"""人员信息表:各银行预留的手机号、地址去重汇总;同一号码在几个人名下的反查出来。"""
 import io
 import os
 import sys
@@ -125,3 +125,15 @@ def test_flow_like_table_not_extracted(tmp_path):
     (d / '明细.xlsx').write_bytes(_xlsx(['姓名', '证件号码', '交易金额', '交易日期'],
                                         [('张三', '110101199001012336', '100', '2024-01-01')]))
     assert IE.collect(str(d), log=Q) == []
+
+
+def test_old_file_name_replaced(tmp_path):
+    """旧版本生成的《涉案信息摘录.xlsx》:重新生成时换成《人员信息表.xlsx》,不留两份。"""
+    from fac import info_extract as IE
+    (tmp_path / '涉案信息摘录.xlsx').write_bytes(b'old')
+    rec = {'name': '张三', 'id': '', 'phones': ['13800000000'], 'address': '', 'work': '', 'job': '', 'legal': '',
+           'contact': '', 'email': '', 'gender': '', 'birth': '', 'open_date': '', 'status': '', 'bank': '工商银行',
+           'branch': '', 'account': '', 'card': '', 'person': '张三', 'file': 'x.xlsx', 'row': 2}
+    IE.write(str(tmp_path), [rec])
+    assert (tmp_path / '人员信息表.xlsx').is_file()
+    assert not (tmp_path / '涉案信息摘录.xlsx').exists()

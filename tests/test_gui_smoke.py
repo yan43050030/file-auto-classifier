@@ -424,10 +424,12 @@ def test_mode_cards_and_button_color(win):
     assert win.btn_mode_person.isChecked() and '按人归档' in win.windowTitle()
     assert win.btn_run.property('mode') == 'person'
     assert win._stack_out.currentIndex() == 0 and win._stack_settings.currentIndex() == 0
-    assert win.btn_add_archives.isVisibleTo(win) and not win.btn_sync.isVisibleTo(win)
+    assert win.btn_add_archives.isVisibleTo(win) and win.btn_sync.isVisibleTo(win)
     assert win.btn_fix.isVisibleTo(win) and win.btn_between.isVisibleTo(win)
-    # 同步、清洗银行流水在「体检 / 补做」窗口里
-    assert win.btn_sync.window() is win._dlg_fix and win.btn_accounts.window() is win._dlg_fix
+    # 同步、清洗银行流水回到主界面「其他工具」里
+    assert win.btn_sync.window() is win and win.btn_accounts.window() is win
+    # 结果栏按钮位置固定:一直显示,用不上时变灰
+    assert win.btn_res_pending.isVisibleTo(win) and not win.btn_res_pending.isEnabled()
     win.cmb_mode.setCurrentIndex(1)
     assert not win.btn_fix.isVisibleTo(win)
     assert win.btn_mode_org.isChecked() and '文件整理' in win.windowTitle()
@@ -563,10 +565,9 @@ def test_accounts_menu_other_folder(win, app, tmp_path, monkeypatch):
     done = {}
     monkeypatch.setattr(win, '_on_accounts_done', lambda path, res: done.update(res))
     acts = [a for a in win.btn_accounts.menu().actions() if a.text() and a.isVisible()]
-    assert [a.text() for a in acts] == ['清洗上面这个归档库(全部人员)', '只清洗归档库里的某个人…',
-                                        '认领「未分类」:按开户信息 / 卡号放到人…',
+    assert [a.text() for a in acts] == ['只清洗归档库里的某个人…',
                                         '清洗别的文件夹里的流水(不是归档库)…']
-    acts[3].trigger()
+    acts[1].trigger()
     _wait(app, lambda: done)
     assert done['kind'] == 'plain' and (d / '账户汇总_流水资料.xlsx').is_file()
 
@@ -726,7 +727,7 @@ def test_person_flows_dialog_runs(win, app, tmp_path, monkeypatch):
     monkeypatch.setattr(win, '_on_person_flows_done', lambda res, out, err: done.update(res=res, out=out, err=err))
 
     def pick():
-        dlg, lists, extras, d_from, d_to = win._pf_dialog
+        dlg, lists, extras, d_from, d_to, _ck = win._pf_dialog
         for key, names in (('A', ('张三_110101199003078515', '王芳')), ('B', ('李四',))):
             lw = lists[key]
             for i in range(lw.count()):
@@ -770,7 +771,7 @@ def test_plan_line_says_what_start_does(win):
     win.cmb_mode.setCurrentIndex(1)
     assert '开始整理' in win.lbl_plan.text() and '撤销' in win.lbl_plan.text()
     win._ckg['org_scan_only'].setChecked(True)
-    assert '只体检不整理' in win.lbl_plan.text()
+    assert '只出体检报告' in win.lbl_plan.text()
     assert '开始整理' in win.lst_inputs.placeholder
 
 
@@ -859,8 +860,8 @@ def test_pending_big_flows_resume_from_button(win, app, tmp_path, monkeypatch):
     win.txt_lib.setText(str(lib))
     win._refresh_lib_info()
     assert win.btn_accounts.text() == '🏦 清洗银行流水(待整理 1)'
-    assert win.act_pending.isVisible() and '(1 份)' in win.act_pending.text()
-    assert not win.btn_res_pending.isHidden() and '还没整理' in win.lbl_lib_info.text()
+    assert win.btn_res_pending.isEnabled() and '(1)' in win.btn_res_pending.text()
+    assert '还没整理' in win.lbl_lib_info.text()
     asked = []
     monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: asked.append(a[2]) or QMessageBox.Yes)
     done = {}
@@ -871,8 +872,9 @@ def test_pending_big_flows_resume_from_button(win, app, tmp_path, monkeypatch):
     assert done['kind'] == 'pending' and done['tidied'] == 1 and done['pending'] == 0
     assert (d / '对公大流水.xlsx').is_file()
     win._refresh_lib_info()
-    assert win.btn_accounts.text() == '🏦 清洗银行流水' and not win.act_pending.isVisible()
-    assert win.btn_res_pending.isHidden() and '还没整理' not in win.lbl_lib_info.text()
+    assert win.btn_accounts.text() == '🏦 清洗银行流水'
+    assert not win.btn_res_pending.isEnabled() and not win.btn_res_pending.isHidden()
+    assert '还没整理' not in win.lbl_lib_info.text()
 
 
 def test_claim_unclassified_review_and_move(win, app, tmp_path, monkeypatch):
@@ -944,7 +946,7 @@ def test_checkup_window_fix_and_extract(win, app, tmp_path, monkeypatch):
     _wait(app, lambda: (flow / '账户汇总_张三.xlsx').is_file() and win.btn_run.isEnabled()
           and win._fix_scan is not None and not [k for k in win._fix_checks if k != 'claim'])
     assert not [k for k in win._fix_checks if k != 'claim'], list(win._fix_checks)
-    assert (lib / '涉案信息摘录.xlsx').is_file() and 'extract' in win._fix_ok
+    assert (lib / '人员信息表.xlsx').is_file() and 'extract' in win._fix_ok
     # 手工整理的文件夹:当作材料归档
     plain = tmp_path / '乱放的材料'
     (plain / '张三').mkdir(parents=True)
@@ -955,9 +957,9 @@ def test_checkup_window_fix_and_extract(win, app, tmp_path, monkeypatch):
     assert not win.inputs                                    # 体检窗口开着:拖进来是体检它,不是加材料
     # 单独重新生成人员信息表
     win.txt_fix.setText(str(lib))
-    (lib / '涉案信息摘录.xlsx').unlink()
+    (lib / '人员信息表.xlsx').unlink()
     win.btn_extract.click()
-    _wait(app, lambda: (lib / '涉案信息摘录.xlsx').is_file() and win.btn_run.isEnabled())
+    _wait(app, lambda: (lib / '人员信息表.xlsx').is_file() and win.btn_run.isEnabled())
     assert win._last_result_rows[0][0] == '人员信息表'
     win._dlg_fix.hide()
     win._task_drop(str(plain))                               # 窗口关了:拖进来是加材料
@@ -983,7 +985,7 @@ def test_result_dialog_after_archive(win, app, tmp_path, monkeypatch):
     names = [r[0] for r in win._last_result_rows]
     assert names[:1] == ['按人归档'] and '账户汇总表' in names and '流水整理' in names
     assert '人员信息表' in names and '反馈核对表' in names and '未分类' in names, names
-    assert (tmp_path / 'out' / '涉案信息摘录.xlsx').is_file()
+    assert (tmp_path / 'out' / '人员信息表.xlsx').is_file()
     win._last_result_dlg.close()
 
 
@@ -1031,3 +1033,39 @@ def test_wheel_does_not_change_combo_and_mode_warning(win, app):
     win._set_unit_mode('subfolder')
     assert '不是默认' in win.lbl_set_sum.text() and '不会清洗' in win.lbl_set_sum.text()
     win._set_unit_mode('category')
+
+
+def test_rule_rows_delete_one_and_check_value(win):
+    """高级分类规则:每条右边 ✕ 只删这一条;值写错标红、这条不生效。"""
+    win._add_rule(); win._add_rule()
+    (ck1, cmb1, val1, tgt1), (ck2, cmb2, val2, tgt2) = win._rule_rows[-2:]
+    cmb1.setCurrentIndex(cmb1.findData('size_gt'))
+    assert val1.placeholderText() == '如 10MB'
+    val1.setText('十兆'); tgt1.setText('大文件')
+    cmb2.setCurrentIndex(cmb2.findData('ext')); val2.setText('pdf'); tgt2.setText('PDF')
+    rules = win._get_rules()
+    assert [r.rule_type for r in rules][-1:] == ['ext'] and not any(r.value == '十兆' for r in rules)
+    val1.setText('10MB')
+    assert any(r.value == '10MB' for r in win._get_rules())
+    n = len(win._rule_rows)
+    row_w = ck1.parentWidget()
+    from PySide6.QtWidgets import QPushButton
+    [b for b in row_w.findChildren(QPushButton) if b.text() == '✕'][0].click()
+    assert len(win._rule_rows) == n - 1 and (ck2, cmb2, val2, tgt2) in win._rule_rows
+
+
+def test_result_buttons_fixed_and_follow_library(win, tmp_path):
+    """结果栏:未分类 / 核对表按归档库里有没有来亮起,没有时变灰但位置不动。"""
+    lib = tmp_path / 'lib'; (lib / '未分类').mkdir(parents=True)
+    win.cmb_mode.setCurrentIndex(0)
+    win.txt_lib.setText(str(lib)); win._refresh_lib_info()
+    assert not win.btn_res_unclassified.isEnabled() and win.btn_res_unclassified.isVisibleTo(win)
+    assert '现在不可用' in win.btn_res_unclassified.toolTip()
+    (lib / '未分类' / 'a.txt').write_text('x', encoding='utf-8')
+    (lib / '反馈核对表.xlsx').write_bytes(b'x')
+    win._refresh_lib_info()
+    assert win.btn_res_unclassified.isEnabled() and win.btn_res_report.isEnabled()
+    assert '现在不可用' not in win.btn_res_unclassified.toolTip()
+    win.cmb_mode.setCurrentIndex(1)
+    assert not win.btn_res_unclassified.isVisibleTo(win)
+    win.cmb_mode.setCurrentIndex(0)

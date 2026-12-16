@@ -98,8 +98,8 @@ def test_cli_checkup_and_extract(tmp_path, capsys):
             cli.main(argv)
         assert e.value.code == code
     out = capsys.readouterr().out
-    assert '流水还没清洗' in out and '涉案信息摘录' in out
-    assert (lib / '涉案信息摘录.xlsx').is_file() and (flow / '账户汇总_张三.xlsx').is_file()
+    assert '流水还没清洗' in out and '人员信息表' in out
+    assert (lib / '人员信息表.xlsx').is_file() and (flow / '账户汇总_张三.xlsx').is_file()
     assert set(_keys(CK.inspect(str(lib)))) <= {'claim'}
 
 
@@ -163,7 +163,7 @@ def test_all_checks_listed_and_loose_material(tmp_path):
                                          account_summary=True, tidy_flows=True, extract_info=True)
     run_job(opts([str(tmp_path / 'in')], str(out)),
             log=Q, progress=lambda *a: None, ask_password=lambda n, a: None, done_cb=lambda r: None)
-    assert (out / '涉案信息摘录.xlsx').is_file() or True
+    assert (out / '人员信息表.xlsx').is_file() or True
     scan = CK.inspect(str(out))
     assert [i['key'] for i in scan['items']] == [k for k in CK.KEYS]
     assert all(i['detail'] for i in scan['items'])
