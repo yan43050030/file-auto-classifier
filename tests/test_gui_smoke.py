@@ -29,6 +29,8 @@ def win(app, tmp_path, monkeypatch):
     from fac.gui import MainWindow
     w = MainWindow()
     w._no_modal = True          # 结果清单不阻塞测试
+    assert w._pages.currentIndex() == 0          # 第一次打开是工作台
+    w._nav_btns[1].click()                       # 大多数测试在「材料归档」页上做
     yield w
     w.close()
 
@@ -650,13 +652,43 @@ def test_roster_summary_counts_library_people(win, tmp_path):
 
 
 def test_dialogs_hold_their_controls(win):
-    """名单 / 更多设置 / 规则都在对话框里,控件照常存在。"""
+    """名单 / 规则在对话框里;原来「更多设置」里的控件都在「设置」页,控件照常存在。"""
     assert win.txt_roster.window() is win._dlg_roster
-    assert win.txt_pwfile.window() is win._dlg_more
-    assert win.spin_emptykb.window() is win._dlg_more
-    assert win._ck['content_match'].window() is win._dlg_more
-    assert win.spin_mindup.window() is win._dlg_more_org
     assert win._rule_area.window() is win._dlg_rules
+    for w in (win.txt_pwfile, win.spin_emptykb, win._ck['content_match'], win.spin_mindup, win._ck['delete_ok'],
+              win._ckg['org_dup'], win._ckg['org_hidden'], win.spin_large, win.txt_iexclude, win.spin_minfreq):
+        assert win._pages.indexOf(win._pages.widget(2)) == 2
+        assert win._pages.widget(2).isAncestorOf(w), w
+    # 两个「⚙ 设置…」和「高级设置…」都去设置页
+    win.btn_settings.click()
+    assert win._pages.currentIndex() == 2 and win._set_tabs.currentIndex() == 0
+    win.btn_more.click()
+    assert win._set_tabs.currentIndex() == 1
+    win._nav_btns[2].click()
+    win.btn_more_org.click()
+    assert win._pages.currentIndex() == 2 and win._set_tabs.currentIndex() == 0
+
+
+def test_nav_pages_and_workbench(win, tmp_path):
+    """左侧导航:工作台 / 材料归档 / 文件整理 / 设置;工作台显示归档库现状,拖进材料转到材料归档页。"""
+    from fac.library import LEDGER_NAME
+    lib = tmp_path / 'lib'; (lib / '张三_110101199003078515' / '银行流水').mkdir(parents=True)
+    (lib / LEDGER_NAME).write_text('', encoding='utf-8')
+    (lib / '未分类').mkdir(); (lib / '未分类' / 'a.txt').write_text('x', encoding='utf-8')
+    win.txt_lib.setText(str(lib))
+    win._nav_btns[0].click()
+    assert win._pages.currentIndex() == 0 and not win.btn_run.isVisibleTo(win)
+    assert win._wb_cards['people'][1].text() == '1' and win._wb_cards['unc'][1].text() == '1'
+    win._nav_btns[2].click()
+    assert win._mode() == 'organize' and win._pages.currentIndex() == 1 and win.btn_run.isVisibleTo(win)
+    assert win.btn_run.text().endswith('开始整理')
+    win._nav_btns[3].click()
+    assert win._pages.currentIndex() == 2 and win._nav_btns[3].isChecked()
+    win._nav_btns[0].click()
+    f = tmp_path / '反馈.zip'; f.write_bytes(b'PK')
+    win._add_input(str(f))
+    assert win._pages.currentIndex() == 1 and win._mode() == 'person' and win._nav_btns[1].isChecked()
+    assert win._gather_cfg()['page'] == 1
 
 
 def test_rules_roundtrip_and_count(win):
@@ -994,7 +1026,7 @@ def test_settings_summary_and_dialog(win):
     # 会得到什么的几项在主界面直接勾;其余在「全部设置」里
     for k in ('preview', 'account_summary', 'tidy_flows', 'extract_info'):
         assert win._ck[k].window() is win, k
-    assert win._ck['auto_id'].window() is win._dlg_settings
+    assert win._pages.widget(2).isAncestorOf(win._ck['auto_id'])
     assert win._gather_cfg()['extract_info'] is True
 
 
@@ -1020,7 +1052,7 @@ def test_wheel_does_not_change_combo_and_mode_warning(win, app):
     """滚轮滑过「每人文件夹」下拉框不改值;改成非默认分法时右边摘要橙色提醒。"""
     from PySide6.QtCore import QPoint, QPointF, Qt
     from PySide6.QtGui import QWheelEvent
-    win._dlg_settings.show()
+    win._open_settings()
     app.processEvents()
     win.cmb_unit.clearFocus()
     before = win._unit_mode()
@@ -1028,7 +1060,7 @@ def test_wheel_does_not_change_combo_and_mode_warning(win, app):
                      Qt.NoScrollPhase, False)
     app.sendEvent(win.cmb_unit, ev)
     assert win._unit_mode() == before == 'category'
-    win._dlg_settings.hide()
+    win._nav_btns[1].click()
     assert '不是默认' not in win.lbl_set_sum.text()
     win._set_unit_mode('subfolder')
     assert '不是默认' in win.lbl_set_sum.text() and '不会清洗' in win.lbl_set_sum.text()

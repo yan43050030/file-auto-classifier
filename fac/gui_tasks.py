@@ -46,7 +46,10 @@ class TasksMixin:
         lbl = getattr(self, 'lbl_mode_desc', None)
         if lbl is None:
             return
-        full = self._mode_desc[1 if self._mode() == 'organize' else 0]
+        if hasattr(self, '_fit_nav'):
+            self._fit_nav()
+        full = self._page_desc() if hasattr(self, '_page_desc') else self._mode_desc[
+            1 if self._mode() == 'organize' else 0]
         fm = lbl.fontMetrics()
         lbl.setText(fm.elidedText(full, Qt.ElideRight, max(0, lbl.width())))
         lbl.setToolTip(full)

@@ -39,6 +39,7 @@ from .gui_style import QSS, TEXT_SEC, CARD_BG, BORDER, PRIMARY, apply_theme  # n
 from .gui_style import fit_tree_columns, roomy_dialog
 from .gui_organize import OrganizeMixin
 from .gui_tasks import TasksMixin
+from .gui_home import HomeMixin
 from .gui_tips import apply_tooltips, TIPS
 from .gui_bridge import UiBridge, in_main_thread
 
@@ -157,7 +158,7 @@ class _FlowLayout(QLayout):
 
 # ---------- 主窗口 ----------
 
-class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
+class MainWindow(HomeMixin, TasksMixin, OrganizeMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f'{APP_NAME} {VERSION}')
@@ -175,6 +176,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self._big_seen = False
         self._last_out = ''
         self._last_report = ''
+        self._loading = True
         self._setup_ui()
         self._wire_plan()
         from PySide6.QtCore import QTimer
@@ -194,10 +196,15 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self._gc_timer.setInterval(2000)
         self._gc_timer.timeout.connect(gc.collect)
         self._gc_timer.start()
-        self._apply_cfg(conf.load_config())
+        cfg = conf.load_config()
+        self._apply_cfg(cfg)
         self._set_icon()
         apply_tooltips(self)
         self._on_mode_changed()
+        self._loading = False
+        # 打开时回到上次的页面(第一次打开是工作台)
+        page = cfg.get('page', 0)
+        self._goto_page(page if page in (0, 1, 2) else 0)
 
     def _set_icon(self):
         try:
@@ -222,7 +229,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.cmb_mode.setVisible(False)
         self.cmb_mode.setToolTip('当前工作模式')
         self.cmb_mode.currentIndexChanged.connect(self._on_mode_changed)
-        # 一条细栏:软件名 + 版本号 | 两个一样宽的模式按钮 | 当前模式是干什么的
+        # 一条细栏:软件名 + 版本号 | 当前页面是干什么的
         top = QFrame(); top.setObjectName('topBar')
         top.setStyleSheet(f'QFrame#topBar{{background:{CARD_BG};border:1px solid {BORDER};border-radius:10px;}}'
                           'QFrame#topBar QLabel{border:none;background:transparent;}')
@@ -231,34 +238,10 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
                               f'&nbsp;<span style="color:{TEXT_SEC};font-size:12px;">{VERSION}</span>')
         self.lbl_app.setTextFormat(Qt.RichText)
         mr.addWidget(self.lbl_app)
-        mr.addSpacing(8)
-        seg = QFrame(); seg.setObjectName('modeSeg')
-        seg.setStyleSheet('QFrame#modeSeg{background:#F1F5F9;border:1px solid #E2E8F0;border-radius:9px;}')
-        sl = QHBoxLayout(seg); sl.setContentsMargins(3, 3, 3, 3); sl.setSpacing(3)
+        mr.addSpacing(12)
         self._mode_labels = []
         self._mode_desc = ['案件材料、查询反馈 → 每人一个文件夹,清洗银行流水,出人员信息表',
                            '与案件无关的杂乱文件:下载目录、移动硬盘 → 按类型 / 时间整理']
-        btns = []
-        for i, (title, tip) in enumerate([('📋  按人归档', TIPS['📋  按人归档']),
-                                          ('📁  文件整理', TIPS['📁  文件整理'])]):
-            b = QPushButton()
-            b.setObjectName('modeBtn')
-            b.setCheckable(True)
-            b.setCursor(Qt.PointingHandCursor)
-            b.setToolTip(tip)
-            bl = QHBoxLayout(b); bl.setContentsMargins(10, 0, 10, 0)
-            t = QLabel(title)
-            t.setAttribute(Qt.WA_TransparentForMouseEvents)
-            t.setAlignment(Qt.AlignCenter)
-            bl.addWidget(t)
-            self._mode_labels.append((t, t))
-            b.clicked.connect(lambda _c=False, i=i: self.cmb_mode.setCurrentIndex(i))
-            b.setFixedHeight(34)
-            b.setMinimumWidth(130)
-            sl.addWidget(b, 1)
-            btns.append(b)
-        self.btn_mode_person, self.btn_mode_org = btns
-        mr.addWidget(seg)
         self.lbl_mode_desc = QLabel('')
         self.lbl_mode_desc.setStyleSheet(f'color:{TEXT_SEC};font-size:12px;')
         self.lbl_mode_desc.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -266,8 +249,16 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         main.addWidget(top)
         main.addWidget(self.cmb_mode)
 
-        # ── 中部:左 = 材料 + 结果放哪;右 = 设置(随模式切换) ──
-        mid = QHBoxLayout(); mid.setSpacing(10)
+        # ── 中部:左 = 导航;右 = 当前页面 ──
+        body = QHBoxLayout(); body.setSpacing(10)
+        body.addWidget(self._build_nav())
+        self._pages = QStackedWidget()
+        body.addWidget(self._pages, 1)
+        main.addLayout(body, 1)
+
+        # 「材料归档」「文件整理」共用一个工作页:左 = 材料 + 结果放哪;右 = 会得到什么 / 怎么整理
+        work = QWidget()
+        mid = QHBoxLayout(work); mid.setSpacing(10); mid.setContentsMargins(0, 0, 0, 0)
         lw = QWidget()
         left = QVBoxLayout(lw); left.setSpacing(8); left.setContentsMargins(0, 0, 0, 0)
         self._stack_task = QStackedWidget()
@@ -282,16 +273,16 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self._stack_settings = QStackedWidget()
         self._stack_settings.addWidget(self._build_person_side())
         self._stack_settings.addWidget(self._build_organize_settings())
-        self._stack_settings.setMinimumWidth(290)
+        self._stack_settings.setMinimumWidth(305)
         mid.addWidget(self._stack_settings, 2)
-        main.addLayout(mid, 1)
+        self._work_page = work
 
-        # 不常用的设置、名单、规则放对话框里(控件照常存在,随时可用)
-        self._build_settings_dialog()
+        # 名单、规则放对话框里;其余设置都在「设置」页(控件照常存在,随时可用)
         self._build_roster_dialog()
         self._build_rules_dialog()
-        self._build_more_person_dialog()
-        self._build_more_org_dialog()
+        self._pages.addWidget(self._build_workbench())   # 0 工作台
+        self._pages.addWidget(work)                      # 1 材料归档 / 文件整理
+        self._pages.addWidget(self._build_settings_page())  # 2 设置
         # 体检 / 补做(同步、清洗银行流水、人员信息表这些单项操作也在里面)
         self._build_fix_dialog()
 
@@ -388,7 +379,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
 
         # 按屏幕可用区域决定初始大小:笔记本(1366×768、125%/150% 缩放)
         # 上窗口不能比屏幕还高,否则底部的「开始」按钮会被挡住
-        self.setMinimumSize(760, 520)
+        self.setMinimumSize(820, 520)
         w, h = 1080, 740
         try:
             scr = QApplication.primaryScreen()
@@ -398,7 +389,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
                 h = min(h, int(g.height() * 0.92))
         except Exception:
             pass
-        self.resize(max(w, 760), max(h, 520))
+        self.resize(max(w, 820), max(h, 520))
 
     @staticmethod
     def _scroll(page):
@@ -631,7 +622,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.lbl_set_sum.setTextFormat(Qt.RichText)
         gl.addWidget(self.lbl_set_sum)
         r = _FlowLayout(6)
-        self.btn_settings = QPushButton('⚙ 全部设置…')
+        self.btn_settings = QPushButton('⚙ 设置…')
         self.btn_settings.setToolTip('认人(名单、自动识别)、每人文件夹怎么分、文件名、'
                                      '命中多人、内容匹配、密码本、分类规则……')
         self.btn_settings.clicked.connect(self._open_settings)
@@ -645,16 +636,10 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         lay.addStretch()
         return self._scroll_plain(page)
 
-    def _build_settings_dialog(self):
-        dlg = self._dialog('全部设置(按人归档)', 520, 640)
-        lay = QVBoxLayout(dlg)
-        lay.addWidget(self._person_settings_page, 1)
-        self._close_row(dlg, lay)
-        self._dlg_settings = dlg
-
-    def _open_settings(self):
-        self._dlg_settings.exec()
-        self._refresh_plan()
+    def _open_settings(self, tab=0):
+        """「⚙ 设置」:切到左侧导航的「设置」页(tab 0 = 常用,1 = 高级设置)。"""
+        self._goto_page(2)
+        self._set_tabs.setCurrentIndex(tab)
 
     def _refresh_settings_sum(self):
         if not hasattr(self, 'lbl_set_sum'):
@@ -733,21 +718,15 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         gl.addWidget(cb)
         gl.addWidget(self._hint('账户汇总表、流水整理、人员信息表、先预览清单这几项在主界面右边直接勾。'))
         r = QHBoxLayout(); r.setSpacing(6)
-        self.btn_more = QPushButton('⚙ 更多设置…')
-        self.btn_more.clicked.connect(lambda: self._dlg_more.exec())
+        self.btn_more = QPushButton('高级设置…')
+        self.btn_more.setToolTip('命中多人、内容匹配、按人拆分、去重、识别阈值、密码本、分类规则、模板……')
+        self.btn_more.clicked.connect(lambda: self._set_tabs.setCurrentIndex(1))
         r.addWidget(self.btn_more)
         self.lbl_more = self._hint('')
         r.addWidget(self.lbl_more, 1)
         gl.addLayout(r)
         lay.addWidget(gb)
-        lay.addStretch()
-        return self._scroll_plain(page)
-
-    @property
-    def _person_settings_page(self):
-        if getattr(self, '_pset_page', None) is None:
-            self._pset_page = self._build_person_settings()
-        return self._pset_page
+        return page
 
     def _build_organize_settings(self):
         page = QWidget()
@@ -789,8 +768,10 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
             cb = QCheckBox(label); cb.setChecked(default); self._ckg[key] = cb
             gl.addWidget(cb)
         r = QHBoxLayout(); r.setSpacing(6)
-        self.btn_more_org = QPushButton('⚙ 更多设置…')
-        self.btn_more_org.clicked.connect(lambda: self._dlg_more_org.exec())
+        self.btn_more_org = QPushButton('⚙ 设置…')
+        self.btn_more_org.setToolTip('挑出重复 / 旧版本 / 垃圾文件、清理空文件夹、大文件、解压、隐藏文件、分类规则……'
+                                     '(在左侧「设置」页)')
+        self.btn_more_org.clicked.connect(lambda: self._open_settings(0))
         r.addWidget(self.btn_more_org)
         r.addStretch()
         gl.addLayout(r)
@@ -798,7 +779,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         lay.addStretch()
         return self._scroll_plain(page)
 
-    # ---------- 对话框:名单 / 规则 / 更多设置 ----------
+    # ---------- 对话框:名单 / 规则 ----------
 
     def _dialog(self, title, w, h):
         dlg = QDialog(self)
@@ -874,13 +855,49 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         for b in getattr(self, '_rule_btns', []):
             b.setText(f'高级分类规则({n} 条)…' if n else '高级分类规则…')
 
-    def _build_more_person_dialog(self):
-        dlg = self._dlg_more = self._dialog('按人归档 — 更多设置', 820, 600)
-        outer = QVBoxLayout(dlg)
-        page = QWidget()
-        ol = QVBoxLayout(page); ol.setSpacing(8); ol.setContentsMargins(12, 12, 12, 12)
+    # ---------- 设置页(左侧导航「设置」):常用 / 高级设置 两个页签 ----------
 
-        ol.addWidget(QLabel('<b>一个文件同时写了多个人时</b>'))
+    @staticmethod
+    def _section(title, sub=''):
+        gb = QGroupBox(title)
+        lay = QVBoxLayout(gb); lay.setSpacing(6)
+        if sub:
+            h = QLabel(sub)
+            h.setWordWrap(True)
+            h.setStyleSheet(f'color:{TEXT_SEC};font-size:12px;')
+            lay.addWidget(h)
+        return gb, lay
+
+    def _build_settings_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(6)
+        lay.addWidget(self._hint('改动立即生效,下次开始时按这里的设置做;关掉软件也记住。'
+                                 '一般不用改 —— 每次都要看的几项在「材料归档」右边直接勾。'))
+        self._set_tabs = QTabWidget()
+        lay.addWidget(self._set_tabs, 1)
+
+        # 常用
+        c = QWidget(); cl = QVBoxLayout(c); cl.setSpacing(8); cl.setContentsMargins(4, 8, 4, 8)
+        cl.addWidget(self._group_label('按人归档'))
+        cl.addWidget(self._build_person_settings())
+        cl.addWidget(self._group_label('文件整理'))
+        gb, gl = self._section('挑出什么、整理后清理')
+        self._ckg = getattr(self, '_ckg', {})
+        for key, label, default in [
+                ('org_dup', '挑出重复文件(内容相同的只留一份,其余归入「重复文件」)', True),
+                ('org_versions', '挑出旧版本(报告(1)/副本/最终版,旧的归入「旧版本」)', True),
+                ('org_junk', '挑出垃圾文件(Thumbs.db/临时文件/未完成下载/空文件)', True),
+                ('org_empty', '整理后清理空文件夹', True)]:
+            cb = QCheckBox(label); cb.setChecked(default); self._ckg[key] = cb
+            gl.addWidget(cb)
+        cl.addWidget(gb)
+        cl.addStretch()
+        self._set_tabs.addTab(self._scroll_plain(c), '常用')
+
+        # 高级设置
+        a = QWidget(); al = QVBoxLayout(a); al.setSpacing(8); al.setContentsMargins(4, 8, 4, 8)
+        al.addWidget(self._group_label('按人归档'))
+        gb, ol = self._section('一个文件同时写了多个人时')
         self._rb_multi = QButtonGroup(self)
         r1 = QRadioButton('只放进最匹配的那个人(名字最长的优先)')
         r1.setChecked(True)
@@ -889,27 +906,31 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         r2 = QRadioButton('每个人的文件夹各放一份')
         self._rb_multi.addButton(r2, 1)
         ol.addWidget(r2)
-        ol.addWidget(self._sep())
+        al.addWidget(gb)
 
-        ol.addWidget(QLabel('<b>认人 / 处理</b>'))
-        grid = QGridLayout(); grid.setSpacing(8)
-        for idx, (key, label, default) in enumerate([
+        gb, ol = self._section('深度处理', '比较慢,材料多时会拖长时间;一般不用开。')
+        for key, label, default in [
                 ('content_match', '内容匹配:读 Excel/Word/PDF/文本查人', False),
                 ('split_excel', 'Excel 按人拆分:多人表按行拆每人一份(原表保留)', False),
                 ('dedup', '内容去重:同文件夹内文件只留一份', False),
-                ('auto_pw_txt', '把输入文件夹里的 .txt 也当候选密码本(txt 仍照常分类)', False),
-                ('delete_ok', '⚠ 成功后删除压缩包(移入回收站)', False)]):
+                ('auto_pw_txt', '把输入文件夹里的 .txt 也当候选密码本(txt 仍照常分类)', False)]:
             cb = QCheckBox(label); cb.setChecked(default); self._ck[key] = cb
-            grid.addWidget(cb, idx // 2, idx % 2)
-        ol.addLayout(grid)
+            ol.addWidget(cb)
+        al.addWidget(gb)
+
+        gb, ol = self._section('识别阈值')
         ir = QHBoxLayout(); ir.setSpacing(6)
-        ir.addWidget(QLabel('智能识别:同一姓名出现于'))
+        ir.addWidget(QLabel('智能识别:同一姓名出现在'))
         self.spin_minfreq = QSpinBox()
         self.spin_minfreq.setRange(2, 999)
         self.spin_minfreq.setValue(10)
         self.spin_minfreq.setFixedWidth(64)
         ir.addWidget(self.spin_minfreq)
-        ir.addWidget(QLabel('个以上文件才算人名;额外排除词:'))
+        ir.addWidget(QLabel('个以上文件才算人名'))
+        ir.addStretch()
+        ol.addLayout(ir)
+        ir = QHBoxLayout(); ir.setSpacing(6)
+        ir.addWidget(QLabel('智能识别额外排除词:'))
         self.txt_iexclude = QLineEdit()
         self.txt_iexclude.setPlaceholderText('逗号分隔,如:某某专案,某某工程(常见机构/地名已内置排除)')
         ir.addWidget(self.txt_iexclude, 1)
@@ -922,12 +943,14 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.spin_emptykb.setSuffix(' KB')
         self.spin_emptykb.setFixedWidth(84)
         er.addWidget(self.spin_emptykb)
-        er.addWidget(self._hint('且无实质内容的银行交易流水(只有表头、"查无账户"等)才放「疑似空值」;'
-                                '"查无"回函是 Word(十几 KB)时可调到 30 左右'), 1)
+        er.addStretch()
         ol.addLayout(er)
-        ol.addWidget(self._sep())
+        ol.addWidget(self._hint('且无实质内容的银行交易流水(只有表头、"查无账户"等)才放「疑似空值」;'
+                                '"查无"回函是 Word(十几 KB)时可调到 30 左右'))
+        al.addWidget(gb)
 
-        ol.addWidget(QLabel('<b>密码本</b>(加密压缩包先用其中的密码自动尝试,不行再问你)'))
+        gb, ol = self._section('密码本', '加密压缩包先用其中的密码自动尝试,不行再问你。'
+                                         '主界面「🔑 密码本…」按钮也能选。')
         pwf = QHBoxLayout(); pwf.setSpacing(6)
         self.txt_pwfile = QLineEdit()
         self.txt_pwfile.setPlaceholderText('可选:含解压密码的 txt(每行一个,或「文件名: 密码」)')
@@ -936,48 +959,16 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         b = QPushButton('选择密码本'); b.clicked.connect(self._choose_pw)
         pwf.addWidget(b)
         ol.addLayout(pwf)
-        ol.addWidget(self._sep())
+        al.addWidget(gb)
 
-        r = QHBoxLayout(); r.setSpacing(8)
-        r.addWidget(self._rules_button())
-        for txt, slot in [('保存模板...', self._save_tpl), ('加载模板...', self._load_tpl)]:
-            b = QPushButton(txt); b.clicked.connect(slot)
-            r.addWidget(b)
-        r.addStretch()
-        ol.addLayout(r)
-        ol.addWidget(self._hint('模板 = 名单 + 全部选项,换个案子时一键切换。'))
-        ol.addStretch()
-        outer.addWidget(self._scroll(page), 1)
-        self._close_row(dlg, outer)
-
-    def _build_more_org_dialog(self):
-        dlg = self._dlg_more_org = self._dialog('文件整理 — 更多设置', 820, 480)
-        outer = QVBoxLayout(dlg)
-        page = QWidget()
-        gl = QVBoxLayout(page); gl.setSpacing(8); gl.setContentsMargins(12, 12, 12, 12)
-        ggrid = QGridLayout(); ggrid.setSpacing(8)
-        for idx, (key, label, default) in enumerate([
-                ('org_dup', '挑出重复文件(内容相同的只留一份,其余归入「重复文件」)', True),
-                ('org_versions', '挑出旧版本(报告(1)/副本/最终版,旧的归入「旧版本」)', True),
-                ('org_junk', '挑出垃圾文件(Thumbs.db/临时文件/未完成下载/空文件)', True),
-                ('org_empty', '整理后清理空文件夹', True),
+        al.addWidget(self._group_label('文件整理'))
+        gb, gl = self._section('文件整理专属')
+        for key, label, default in [
                 ('org_large', '把大文件单独归入「大文件」文件夹', False),
                 ('org_extract', '顺带解开压缩包:把 zip/rar/7z 里的文件也一起整理', False),
-                ('org_hidden', '包含隐藏文件(以 . 开头的文件)', False)]):
+                ('org_hidden', '包含隐藏文件(以 . 开头的文件)', False)]:
             cb = QCheckBox(label); cb.setChecked(default); self._ckg[key] = cb
-            ggrid.addWidget(cb, idx, 0)
-        gl.addLayout(ggrid)
-        dr = QHBoxLayout(); dr.setSpacing(6)
-        dr.addWidget(QLabel('小于此体积不查重:'))
-        self.spin_mindup = QSpinBox()
-        self.spin_mindup.setRange(0, 1024 * 1024)
-        self.spin_mindup.setValue(10)
-        self.spin_mindup.setSuffix(' KB')
-        self.spin_mindup.setFixedWidth(110)
-        dr.addWidget(self.spin_mindup)
-        dr.addWidget(self._hint('(小于此体积的文件不查重 —— 空模板/配置文件内容相同是常态,'
-                                '误判成重复反而添乱;填 0 则不限)'), 1)
-        gl.addLayout(dr)
+            gl.addWidget(cb)
         sr = QHBoxLayout(); sr.setSpacing(6)
         sr.addWidget(QLabel('大文件阈值:'))
         self.spin_large = QSpinBox()
@@ -988,11 +979,45 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         sr.addWidget(self.spin_large)
         sr.addStretch()
         gl.addLayout(sr)
-        r = QHBoxLayout(); r.addWidget(self._rules_button()); r.addStretch()
-        gl.addLayout(r)
-        gl.addStretch()
-        outer.addWidget(self._scroll(page), 1)
-        self._close_row(dlg, outer)
+        dr = QHBoxLayout(); dr.setSpacing(6)
+        dr.addWidget(QLabel('小于此体积不查重:'))
+        self.spin_mindup = QSpinBox()
+        self.spin_mindup.setRange(0, 1024 * 1024)
+        self.spin_mindup.setValue(10)
+        self.spin_mindup.setSuffix(' KB')
+        self.spin_mindup.setFixedWidth(110)
+        dr.addWidget(self.spin_mindup)
+        dr.addStretch()
+        gl.addLayout(dr)
+        gl.addWidget(self._hint('空模板 / 配置文件内容相同是常态,太小的不查重免得误判;填 0 则不限。'))
+        al.addWidget(gb)
+
+        al.addWidget(self._group_label('两种模式共用'))
+        gb, ol = self._section('分类规则与模板', '分类规则:名单 / 智能识别都没认出时,按扩展名、大小、日期、'
+                                                 '文件名归入指定文件夹。模板 = 名单 + 全部选项,换个案子时一键切换。')
+        r = QHBoxLayout(); r.setSpacing(8)
+        r.addWidget(self._rules_button())
+        for txt, slot in [('保存模板...', self._save_tpl), ('加载模板...', self._load_tpl)]:
+            b = QPushButton(txt); b.clicked.connect(slot)
+            r.addWidget(b)
+        r.addStretch()
+        ol.addLayout(r)
+        al.addWidget(gb)
+
+        gb, ol = self._section('⚠ 危险区', '会删东西的选项单独放在这里;默认都关。')
+        gb.setStyleSheet('QGroupBox{background:#FEF2F2;border:1px solid #FCA5A5;}')
+        cb = QCheckBox('⚠ 成功后删除压缩包(移入回收站)'); cb.setChecked(False); self._ck['delete_ok'] = cb
+        ol.addWidget(cb)
+        al.addWidget(gb)
+        al.addStretch()
+        self._set_tabs.addTab(self._scroll_plain(a), '高级设置')
+        self._set_tabs.currentChanged.connect(lambda _i: self._refresh_plan())
+        return page
+
+    def _group_label(self, text):
+        t = QLabel(text)
+        t.setStyleSheet(f'color:{PRIMARY};font-weight:700;font-size:13px;margin-top:4px;')
+        return t
 
     def _sep(self):
         f = QFrame()
@@ -1029,6 +1054,8 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self._refresh_roster_summary()
         if hasattr(self, 'txt_fix'):
             self._fix_default()
+        if hasattr(self, '_pages') and self._pages.currentIndex() == 0:
+            self._refresh_workbench()
 
     def _res_paths(self):
         """结果栏按钮作用的归档库:刚归档完的那个,否则左边显示的归档库。"""
@@ -1291,6 +1318,11 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         else:
             return
         self._auto_out()
+        # 在工作台 / 设置页拖进来:转到「材料归档」页(工作台上拖的就是案件材料)
+        if hasattr(self, '_pages') and not getattr(self, '_loading', False) and self._pages.currentIndex() != 1:
+            if self._pages.currentIndex() == 0 and self._mode() == 'organize':
+                self.cmb_mode.setCurrentIndex(0)
+            self._goto_page(1)
 
     def _auto_out(self):
         """结果目录默认跟随「最后添加」的压缩包/文件所在目录(文件夹则放在该文件夹里);
@@ -2075,6 +2107,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
             'intelligent_exclude': self.txt_iexclude.text().strip(),
             'empty_max_kb': self.spin_emptykb.value(),
             'work_mode': self._mode(),
+            'page': self._pages.currentIndex() if hasattr(self, '_pages') else 0,
             'person_task': self._task(),
             'org_layout': self.cmb_layout.currentText().split('—')[0].strip(),
             'org_op_mode': 'copy' if self._rg_op.checkedId() == 1 else 'move',
@@ -2448,31 +2481,14 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.btn_run.setToolTip(TIPS['▶  开始整理' if organize else '▶  开始归档'])
         self._show_mode(organize)
         self._refresh_plan()
-
-    # (按钮底色, 边框, 标题色)
-    _MODE_STYLE = {'person': ('#E3EEFC', '#2563EB', '#1D4ED8'),
-                   'organize': ('#FFF1E3', '#EA580C', '#C2410C'),
-                   'off': ('white', '#CBD5E1', '#334155')}
-
-    def _style_mode_btn(self, b, labels, key):
-        bg, bd, fg = self._MODE_STYLE[key]
-        if key == 'off':
-            b.setStyleSheet('QPushButton#modeBtn{background:transparent;border:none;border-radius:7px;padding:0;}'
-                            'QPushButton#modeBtn:hover{background:#E2E8F0;}')
+        # 换模式 = 去那个模式的工作页(打开软件恢复设置时不跳)
+        if not getattr(self, '_loading', False):
+            self._goto_page(1)
         else:
-            b.setStyleSheet(f'QPushButton#modeBtn{{background:{bd};border:none;border-radius:7px;padding:0;}}')
-        t = labels[0]
-        t.setStyleSheet(f'color:{"white" if key != "off" else "#334155"};font-size:14px;'
-                        f'font-weight:{700 if key != "off" else 500};')
+            self._sync_nav()
 
     def _show_mode(self, organize):
-        self.btn_mode_person.setChecked(not organize)
-        self.btn_mode_org.setChecked(organize)
-        self._style_mode_btn(self.btn_mode_person, self._mode_labels[0],
-                             'off' if organize else 'person')
-        self._style_mode_btn(self.btn_mode_org, self._mode_labels[1],
-                             'organize' if organize else 'off')
-        self._fit_texts()
+        self._sync_nav()
         self._stack_out.setCurrentIndex(1 if organize else 0)
         self._refresh_res_btns()
         self._stack_settings.setCurrentIndex(1 if organize else 0)
@@ -2490,6 +2506,7 @@ class MainWindow(TasksMixin, OrganizeMixin, QMainWindow):
         self.btn_run.setEnabled(False)
         self.btn_run.setText('处理中...')
         self.btn_cancel.setEnabled(True)
+        self.btn_cancel.setVisible(True)
         self.btn_cancel.setText('取消')
         self.progress.setValue(0)
         self.progress.setVisible(True)

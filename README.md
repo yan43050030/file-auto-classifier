@@ -60,7 +60,7 @@
 - **试运行预览**:先列出"哪个文件 → 哪个文件夹"清单,确认后再执行;发现分错的可在预览里**双击直接改归属**(支持多选批量改),当场修正再执行。
 - **进度条 + 可取消**;日志同时写入输出目录 `分类日志_时间.txt`。
 - **拖拽添加**:压缩包 / 文件夹直接拖进窗口。
-- **界面**:顶部两个大按钮选模式(按人归档蓝 / 文件整理橙),下面只显示该模式用得到的;常用选项直接勾,名单、不常用选项、规则放在对话框里;归档库里已有的人自动认,一般不用填名单;最下面一行显示上次结果(未分类几个,一点即打开)。
+- **界面**:左侧导航 工作台 / 材料归档 / 文件整理 / 设置;工作台显示归档库现状(人数、未分类、跳过的大流水、需要补做),点卡片直接去处理;常用选项在材料归档页直接勾,其余设置都在「设置」页(常用 / 高级设置,会删东西的单独放在危险区);名单、规则放在对话框里;归档库里已有的人自动认,一般不用填名单;最下面一行显示上次结果(未分类几个,一点即打开)。
 - **配置记忆**:名单、选项自动保存;归档库、整理结果分开记,没选时跟随最后添加的材料(选过则保持);支持保存 / 加载任务模板(同一批人查多轮直接复用)。
 - **命令行模式**:带参数运行即无界面批处理,可配合计划任务自动处理固定收件目录(`-h` 查看用法)。
 - **高分屏清晰**:PySide6(Qt)界面,适配 Windows 125% / 150% / 200% 缩放。
@@ -96,7 +96,7 @@ python 文件自动分类工具.py -i a.zip b.rar -o out --kw 张三 --kw "李�
 ```bash
 pip install -r requirements-lock.txt     # 锁定版本,含 pyinstaller;和 GitHub 打包用的一致
 
-pyinstaller --onefile --windowed --name 文件自动分类工具V5.8.2 ^
+pyinstaller --onefile --windowed --name 文件自动分类工具V5.9.0 ^
   --icon app.ico --add-data "app.ico;." --add-binary "UnRAR.exe;." ^
   --collect-submodules py7zr --collect-submodules rarfile --collect-submodules pyzipper ^
   --collect-submodules send2trash --collect-submodules openpyxl ^
@@ -107,7 +107,7 @@ pyinstaller --onefile --windowed --name 文件自动分类工具V5.8.2 ^
   文件自动分类工具.py
 ```
 
-生成的 `dist/文件自动分类工具V5.8.2.exe` 拷到任意 Windows 电脑双击即用,无需安装 Python 或 WinRAR。
+生成的 `dist/文件自动分类工具V5.9.0.exe` 拷到任意 Windows 电脑双击即用,无需安装 Python 或 WinRAR。
 (如不需要 Word/PDF 内容匹配,可不装 python-docx / pdfplumber,体积更小。)
 
 > 每次发版由 GitHub Actions 在 Windows 环境自动跑完测试后打包,

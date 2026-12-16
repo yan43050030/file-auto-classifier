@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
 """文件自动分类工具核心包。"""
 
-VERSION = 'V5.8.2'
+VERSION = 'V5.9.0'
 APP_NAME = '文件自动分类工具'
