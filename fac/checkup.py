@@ -236,11 +236,11 @@ def _maybe_flow(path, n_tables):
         if os.path.getsize(long_path(path)) > 8 * 1024 * 1024:
             return True
         from .accounts import _read
-        from .flowcore import quick_tools as QT
         b = _read(path)
         if b is None:
             return False
-        p = QT.parse_all([(os.path.basename(path), b)])[0]
+        from . import parse_cache
+        p = parse_cache.parse_flow(os.path.basename(path), b)
         return bool(p.res and p.res.records)
     except Exception:
         return False

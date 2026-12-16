@@ -83,8 +83,6 @@ def plan(root, log=print):
     """返回 {'items': [...], 'left': [...], 'people': {...}}。
     item:{'src', 'rel', 'kind'(银行流水 / 开户信息), 'name', 'id', 'basis', 'folder', 'dest'}
     left:{'rel', 'why'} —— 看过但留在未分类的表格(认不出、或一份里有几个人)。"""
-    from .flowcore import quick_tools as QT
-    from .flowcore import statement_parser as SP
     files = _uncls_files(root)
     flows, opens, left = [], [], []
     for path in files:
@@ -93,12 +91,9 @@ def plan(root, log=print):
         if b is None:
             left.append({'rel': rel, 'why': '读不了(文件太大或被占用)'})
             continue
-        try:
-            b = _strip_generated(b)
-        except Exception:
-            pass
+        from . import parse_cache
         name = os.path.basename(path)
-        p = QT.parse_all([(name, b)])[0]
+        p = parse_cache.parse_flow(name, b)
         if p.res and p.res.records:
             own = []
             for o in p.res.meta.get('own_accounts') or []:
@@ -106,10 +101,7 @@ def plan(root, log=print):
                             'name': _good_name(o.get('name')), 'id': _good_id(o.get('id'))})
             flows.append((path, rel, own))
             continue
-        try:
-            recs = SP.parse_opening_file(b, name)
-        except Exception:
-            recs = []
+        recs = parse_cache.parse_opening(name, b)
         people = {}
         for r in recs:
             n, i = _good_name(r.get('open_name')), _good_id(r.get('open_id'))

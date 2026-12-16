@@ -81,22 +81,16 @@ def load_person(person_dir, log=None):
         b = A._read(path)
         if b is None:
             continue
-        try:
-            b = A._strip_generated(b)
-        except Exception:
-            pass
+        from . import parse_cache
         fname = os.path.basename(path)
-        x = QT.parse_all([(fname, b)])[0]
+        x = parse_cache.parse_flow(fname, b)
         if x.res:
             A.own_from_header(x)
             parsed.append(x)
             if x.res.meta.get('opening_records'):
                 opened.append(x.res.meta['opening_records'])
         else:
-            try:
-                opened.append(SP.parse_opening_file(b, fname))
-            except Exception:
-                pass
+            opened.append(parse_cache.parse_opening(fname, b))
     A._dedupe(parsed)
     p.files = len(parsed)
     for recs in opened:

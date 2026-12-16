@@ -260,11 +260,8 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None):
                 by_path[path] = flow_digest[h]
             continue
         seen_digest[h] = name
-        try:
-            b = _strip_generated(b)
-        except Exception:
-            pass
-        p = QT.parse_all([(name, b)])[0]
+        from . import parse_cache
+        p = parse_cache.parse_flow(name, b, h)
         if p.res:
             own_from_header(p)
             parsed.append(p)
@@ -275,10 +272,7 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None):
             if recs:
                 opened.append((name, recs))
             continue
-        try:
-            recs = SP.parse_opening_file(b, name)
-        except Exception:
-            recs = []
+        recs = parse_cache.parse_opening(name, b, h)
         if recs:
             opened.append((name, recs))
             file_rows.append({'file': name, 'ok': True, 'kind': '开户信息', 'rows': len(recs)})

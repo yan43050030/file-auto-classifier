@@ -204,10 +204,8 @@ def collect(root, log=print, progress=None, cancel=None):
         if not b:
             continue
         person = '' if d == unc or kind != 'library' else os.path.basename(d)
-        try:
-            rows = SP.parse_opening_file(b, os.path.basename(path))
-        except Exception:
-            rows = []
+        from . import parse_cache
+        rows = parse_cache.parse_opening(os.path.basename(path), b)
         # 没有账号 / 卡号 / 银行的不算银行开户信息(户籍表、通讯录也有姓名证号),交给通用摘录
         if not any(r.get('account_no') or r.get('card_no') or r.get('bank_name') for r in rows):
             rows = []

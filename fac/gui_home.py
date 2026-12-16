@@ -18,9 +18,15 @@ from .gui_style import TEXT_SEC, CARD_BG, BORDER, PRIMARY
 NAV_ITEMS = [('🏠', '工作台', 0, None),
              ('📋', '材料归档', 1, 'person'),
              ('📁', '文件整理', 1, 'organize'),
+             ('💳', '流水查看', 3, None),
+             ('🪪', '人员信息', 4, None),
              ('⚙', '设置', 2, None)]
+# 页面序号 → 导航序号(材料归档 / 文件整理共用页面 1,按模式区分)
+PAGE_NAV = {0: 0, 3: 3, 4: 4, 2: 5}
 NAV_DESC = {0: '归档库现状一览;把材料拖进来就能开始',
-            3: '常用 / 高级设置;改动立即生效,关掉软件也记住'}
+            3: '逐笔看一个人名下全部流水,按账户、日期、收付、关键字筛;粗筛提示一点就看',
+            4: '各人在银行登记的手机号、住址、单位……和名下账户;只看,不改文件',
+            5: '常用 / 高级设置;改动立即生效,关掉软件也记住'}
 
 
 class HomeMixin:
@@ -56,7 +62,9 @@ class HomeMixin:
             b.setToolTip({0: '工作台:归档库现状、快速开始',
                           1: '材料归档(按人归档):案件材料、查询反馈 → 每人一个文件夹,清洗银行流水,出人员信息表',
                           2: '文件整理:与案件无关的杂乱文件(下载目录、移动硬盘)→ 按类型 / 时间整理',
-                          3: '设置:认人、每人文件夹、命中多人、深度处理、密码本、分类规则、模板……'}[i])
+                          3: '流水查看:选一个人,逐笔看他名下全部银行流水(跨文件去重),可筛选;只看不改',
+                          4: '人员信息:各人登记的证号、手机号、住址、单位和名下账户;只看不改',
+                          5: '设置:认人、每人文件夹、命中多人、深度处理、密码本、分类规则、模板……'}[i])
             b.clicked.connect(lambda _c=False, i=i: self._nav_click(i))
             self._nav_group.addButton(b, i)
             lay.addWidget(b)
@@ -78,10 +86,8 @@ class HomeMixin:
 
     def _nav_index(self):
         page = self._pages.currentIndex() if hasattr(self, '_pages') else 1
-        if page == 0:
-            return 0
-        if page == 2:
-            return 3
+        if page in PAGE_NAV:
+            return PAGE_NAV[page]
         return 2 if self._mode() == 'organize' else 1
 
     def _goto_page(self, page):
@@ -91,6 +97,10 @@ class HomeMixin:
         self._sync_nav()
         if page == 0:
             self._refresh_workbench()
+        elif page == 3:
+            self._fv_people()
+        elif page == 4:
+            self._ip_load()
 
     def _sync_nav(self):
         if not hasattr(self, '_nav_btns'):

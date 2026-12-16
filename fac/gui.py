@@ -40,6 +40,7 @@ from .gui_style import fit_tree_columns, roomy_dialog
 from .gui_organize import OrganizeMixin
 from .gui_tasks import TasksMixin
 from .gui_home import HomeMixin
+from .gui_viewer import ViewerMixin
 from .gui_tips import apply_tooltips, TIPS
 from .gui_bridge import UiBridge, in_main_thread
 
@@ -158,7 +159,7 @@ class _FlowLayout(QLayout):
 
 # ---------- 主窗口 ----------
 
-class MainWindow(HomeMixin, TasksMixin, OrganizeMixin, QMainWindow):
+class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f'{APP_NAME} {VERSION}')
@@ -204,7 +205,7 @@ class MainWindow(HomeMixin, TasksMixin, OrganizeMixin, QMainWindow):
         self._loading = False
         # 打开时回到上次的页面(第一次打开是工作台)
         page = cfg.get('page', 0)
-        self._goto_page(page if page in (0, 1, 2) else 0)
+        self._goto_page(page if page in (0, 1, 2, 3, 4) else 0)
 
     def _set_icon(self):
         try:
@@ -283,6 +284,8 @@ class MainWindow(HomeMixin, TasksMixin, OrganizeMixin, QMainWindow):
         self._pages.addWidget(self._build_workbench())   # 0 工作台
         self._pages.addWidget(work)                      # 1 材料归档 / 文件整理
         self._pages.addWidget(self._build_settings_page())  # 2 设置
+        self._pages.addWidget(self._build_flow_page())   # 3 流水查看
+        self._pages.addWidget(self._build_info_page())   # 4 人员信息
         # 体检 / 补做(同步、清洗银行流水、人员信息表这些单项操作也在里面)
         self._build_fix_dialog()
 

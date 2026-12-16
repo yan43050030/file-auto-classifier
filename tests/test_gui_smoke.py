@@ -682,8 +682,8 @@ def test_nav_pages_and_workbench(win, tmp_path):
     win._nav_btns[2].click()
     assert win._mode() == 'organize' and win._pages.currentIndex() == 1 and win.btn_run.isVisibleTo(win)
     assert win.btn_run.text().endswith('开始整理')
-    win._nav_btns[3].click()
-    assert win._pages.currentIndex() == 2 and win._nav_btns[3].isChecked()
+    win._nav_btns[5].click()
+    assert win._pages.currentIndex() == 2 and win._nav_btns[5].isChecked()
     win._nav_btns[0].click()
     f = tmp_path / '反馈.zip'; f.write_bytes(b'PK')
     win._add_input(str(f))
@@ -1101,3 +1101,50 @@ def test_result_buttons_fixed_and_follow_library(win, tmp_path):
     win.cmb_mode.setCurrentIndex(1)
     assert not win.btn_res_unclassified.isVisibleTo(win)
     win.cmb_mode.setCurrentIndex(0)
+
+
+def test_flow_and_info_pages(win, app, tmp_path):
+    """流水查看:选人 → 逐笔列出、筛选、合计;人员信息:列出人员、基本信息、名下账户。都只读不改文件。"""
+    pytest.importorskip('pandas')
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from flow_samples import ccb_xlsx, icbc_csv, opening_xlsx
+    from fac.library import LEDGER_NAME
+    lib = tmp_path / 'lib'
+    d = lib / '张三_110101199001012336' / '银行流水'
+    d.mkdir(parents=True)
+    (d / '建设银行.xlsx').write_bytes(ccb_xlsx())
+    (d / '工商银行.csv').write_bytes(icbc_csv())
+    (d / '开户信息.xlsx').write_bytes(opening_xlsx())
+    (lib / LEDGER_NAME).write_text('', encoding='utf-8')
+    before = sorted((p.name, p.stat().st_mtime) for p in d.iterdir())
+    win.txt_lib.setText(str(lib))
+
+    win._nav_btns[3].click()
+    assert win._pages.currentIndex() == 3 and win._nav_btns[3].isChecked()
+    assert not win.btn_run.isVisibleTo(win)
+    assert win.cmb_fv_person.count() == 1
+    _wait(app, lambda: win._fv_data is not None)
+    n_all = win.fv_model.rowCount()
+    assert n_all > 3 and '笔' in win.lbl_fv_sum.text()
+    assert win.cmb_fv_acct.count() >= 3                      # 全部 + 两个有流水的账户
+    win.cmb_fv_dir.setCurrentIndex(1)                         # 只看收入
+    assert 0 < win.fv_model.rowCount() < n_all
+    assert all(r['amount'] > 0 for r in win.fv_model.rows)
+    win.cmb_fv_dir.setCurrentIndex(0)
+    win.txt_fv_search.setText('某电力公司')
+    assert win.fv_model.rowCount() == 1
+    win.txt_fv_search.setText('')
+    win.fv_model.sort(5, 1)                                  # 按金额排序不报错
+    assert win.fv_model.rowCount() == n_all
+
+    win._nav_btns[4].click()
+    assert win._pages.currentIndex() == 4
+    _wait(app, lambda: win.lst_ip.count() > 0)
+    assert '张三' in win.lst_ip.item(0).text()
+    assert '110101199001012336' in win.txt_ip_info.toPlainText()
+    _wait(app, lambda: win.ip_acct_model.rowCount() >= 3)
+    assert win.ip_acct_model.rowCount() >= 3
+    win._ip_goto_flows()
+    assert win._pages.currentIndex() == 3 and win.cmb_fv_person.currentText().startswith('张三')
+    assert sorted((p.name, p.stat().st_mtime) for p in d.iterdir()) == before     # 只看,不改文件
+    assert win._gather_cfg()['page'] == 3
