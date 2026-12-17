@@ -86,7 +86,8 @@ def load_person(person_dir, cancel=None, step=None):
         d['flag'] = s['kind'] if s else ''
         d['why'] = s['why'] if s else ''
     return {'name': who, 'records': recs, 'accounts': r['accounts'], 'suspicious': r.get('suspicious') or [],
-            'sus_counts': r.get('suspicious_counts') or {}, 'files': r['files'], 'total': r['total']}
+            'sus_counts': r.get('suspicious_counts') or {}, 'files': r['files'], 'total': r['total'],
+            'fuzzy_dups': r.get('fuzzy_dups') or []}
 
 
 def filter_records(recs, own='', date_from='', date_to='', direction='', text='', flag=''):

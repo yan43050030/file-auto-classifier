@@ -154,11 +154,17 @@ def clear():
 def parse_flow(name, raw, digest=None):
     """识别一份流水(先去掉本工具加的工作表)。返回 quick_tools.Parsed;filename 用这次的文件名。"""
     from .flowcore import quick_tools as QT
+    from . import flow_templates as FT
+    FT.install()
     digest = digest or hashlib.sha1(raw).hexdigest()
     p, hit = _load('flow', digest)
     if hit:
-        p.filename = name
-        return p
+        # 认列模板改过(新存、改了、删了)的表头格式,旧结果不能用,重新识别
+        used = (p.res.meta.get('template') or {}).get('id') if p.res else None
+        want = FT.current_id(p.res.meta.get('signature')) if p.res else None
+        if used == want:
+            p.filename = name
+            return p
     stats['miss'] += 1
     from .accounts import _strip_generated
     b = raw
@@ -174,6 +180,8 @@ def parse_flow(name, raw, digest=None):
 def parse_opening(name, raw, digest=None):
     """识别开户信息表,返回记录列表(认不出返回 [])。"""
     from .flowcore import statement_parser as SP
+    from . import flow_templates as FT
+    FT.install()
     digest = digest or hashlib.sha1(raw).hexdigest()
     recs, hit = _load('open', digest)
     if hit:

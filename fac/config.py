@@ -54,6 +54,7 @@ DEFAULTS = {
     'org_keep_proj': True,
     'org_hidden': False,
     'org_min_dup_kb': 10,
+    'sus_rules': {},           # 可疑交易粗筛门槛(空 = 默认值,见 suspicious.DEFAULTS)
 }
 
 

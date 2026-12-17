@@ -952,6 +952,35 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                                 '"查无"回函是 Word(十几 KB)时可调到 30 左右'))
         al.addWidget(gb)
 
+        gb, ol = self._section('可疑交易粗筛', '账户汇总表「可疑交易」页、流水查看页「粗筛提示」的门槛;'
+                                            '案件体量大的可调高,免得列出太多。改了以后重新清洗(或体检补做)才更新汇总表。')
+        from .suspicious import DEFAULTS as _SD
+        self.spin_sus = {}
+        grid = QGridLayout(); grid.setHorizontalSpacing(6); grid.setVerticalSpacing(4)
+        for i, (key, label, suffix, lo, hi, step) in enumerate([
+                ('big', '大额存取现、和个人大额转账:单笔', ' 元以上', 1000, 100000000, 10000),
+                ('consume', '大额消费(房产、车辆等):单笔', ' 元以上', 1000, 100000000, 10000),
+                ('festival', '节日前后给个人转账:单笔', ' 元以上', 100, 10000000, 500),
+                ('rare', '"不常往来":全部流水里只往来', ' 笔以内', 1, 100, 1),
+                ('max_per_kind', '每类最多列', ' 笔', 10, 100000, 100)]):
+            sp = QSpinBox()
+            sp.setRange(lo, hi); sp.setSingleStep(step); sp.setValue(_SD[key])
+            sp.setSuffix(suffix); sp.setGroupSeparatorShown(True)
+            sp.setMinimumWidth(150)
+            sp.setToolTip(f'默认 {_SD[key]:,}{suffix.strip()}')
+            sp.valueChanged.connect(lambda _v: self._save_cfg_quiet())
+            self.spin_sus[key] = sp
+            lb = QLabel(label); lb.setWordWrap(True)
+            grid.addWidget(lb, i, 0)
+            grid.addWidget(sp, i, 1)
+        grid.setColumnStretch(0, 1)
+        ol.addLayout(grid)
+        b = QPushButton('恢复默认门槛')
+        b.setToolTip('5 万元 / 5 万元 / 2000 元 / 3 笔 / 500 笔(和 Case Intel 资金审查的默认值一致)')
+        b.clicked.connect(lambda: [sp.setValue(_SD[k]) for k, sp in self.spin_sus.items()])
+        ol.addWidget(b, 0, Qt.AlignLeft)
+        al.addWidget(gb)
+
         gb, ol = self._section('密码本', '加密压缩包先用其中的密码自动尝试,不行再问你。'
                                          '主界面「🔑 密码本…」按钮也能选。')
         pwf = QHBoxLayout(); pwf.setSpacing(6)
@@ -2109,6 +2138,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             'intelligent_min_freq': self.spin_minfreq.value(),
             'intelligent_exclude': self.txt_iexclude.text().strip(),
             'empty_max_kb': self.spin_emptykb.value(),
+            'sus_rules': {k: sp.value() for k, sp in self.spin_sus.items()},
             'work_mode': self._mode(),
             'page': self._pages.currentIndex() if hasattr(self, '_pages') else 0,
             'person_task': self._task(),
@@ -2122,6 +2152,15 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         for ck_key, cb in self._ck.items():
             cfg[ck_key] = cb.isChecked()
         return cfg
+
+    def _save_cfg_quiet(self):
+        """设置页上改了就存(清洗、体检在后台读配置里的门槛);打开软件恢复设置时不存。"""
+        if getattr(self, '_loading', True):
+            return
+        try:
+            conf.save_config(self._gather_cfg())
+        except Exception:
+            pass
 
     def _apply_cfg(self, cfg):
         try:
@@ -2147,6 +2186,12 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             self.txt_pwfile.setText(cfg.get('pw_file', ''))
             self.spin_minfreq.setValue(int(cfg.get('intelligent_min_freq', 10)))
             self.spin_emptykb.setValue(int(cfg.get('empty_max_kb', 10)))
+            from .suspicious import DEFAULTS as _SD
+            for k, sp in self.spin_sus.items():
+                try:
+                    sp.setValue(int((cfg.get('sus_rules') or {}).get(k) or _SD[k]))
+                except (TypeError, ValueError):
+                    sp.setValue(_SD[k])
             self.txt_iexclude.setText(str(cfg.get('intelligent_exclude', '')))
             self.cmb_mode.setCurrentIndex(1 if mode == 'organize' else 0)
             lay_txt = cfg.get('org_layout', '')

@@ -56,6 +56,9 @@ def build_parser():
     p.add_argument('--extract-info', metavar='归档库',
                    help='人员信息表:从开户信息摘出姓名、证件号、各银行预留手机号、住址、工作单位、账号卡号,'
                         '生成《人员信息表.xlsx》')
+    p.add_argument('--export-package', metavar='归档库',
+                   help='导出案件数据包:人员、账户、交易(已去重)、可疑交易、文件情况存成 CSV + manifest.json,'
+                        '放在归档库的「案件数据包_时间」里(用 -o 另指目录)')
     p.add_argument('--tidy-pending', metavar='归档库',
                    help='只整理这个归档库「待整理流水.json」里记着的大流水(上次跳过或没整理成的),别的不动')
     p.add_argument('--accounts-only', metavar='目录',
@@ -322,6 +325,14 @@ def main(argv=None):
             sys.exit(2)
         res = info_extract.run(args.extract_info, log=print)
         sys.exit(0 if res['out'] else 1)
+
+    if args.export_package:
+        from . import export_pkg
+        if not os.path.isdir(args.export_package):
+            print(f'错误:目录不存在: {args.export_package}', file=sys.stderr)
+            sys.exit(2)
+        res = export_pkg.export(args.export_package, out_dir=args.out or None, log=print)
+        sys.exit(0 if res.get('out') else 1)
 
     if args.claim_unclassified:
         from . import claim

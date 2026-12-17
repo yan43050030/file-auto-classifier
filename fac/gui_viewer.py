@@ -2,7 +2,7 @@
 """「流水查看」「人员信息」两页:只看,不改动任何文件。
 
 流水查看:选人 → 他名下全部流水逐笔列出(跨文件去重),可按账户、日期、收付、关键字筛;
-右边是粗筛提示(大额存取现、和不常往来个人的大额转账、节日前后给个人的转账),点一下只看这类。
+右边是粗筛提示(大额存取现、和不常往来个人的大额转账、节日前后给个人的转账、大额消费),点一下只看这类。
 人员信息:归档库里的人员 / 企业列表,选一个看基本信息(各银行登记的手机号、住址、单位……)、
 名下账户和逐条登记。数据和《人员信息表.xlsx》《账户汇总》同一套,读流水用识别缓存。
 """
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCombo
                                QAbstractItemView, QHeaderView, QTextBrowser, QScrollArea)
 
 from .gui_style import TEXT_SEC, CARD_BG, BORDER
+from .gui_mapping import MappingDialog
 
 
 def _money(v):
@@ -187,7 +188,7 @@ class ViewerMixin:
         t = QLabel('<b>粗筛提示</b>')
         t.setTextFormat(Qt.RichText)
         sl.addWidget(t)
-        h = QLabel('和账户汇总表「可疑交易」页同一套规则,只是粗筛;点一类只看这类,深入分析请用 Case Intel。')
+        h = QLabel('和账户汇总表「可疑交易」页同一套规则(门槛在「设置 → 高级设置」里改),只是粗筛;点一类只看这类,深入分析请用 Case Intel。')
         h.setWordWrap(True)
         h.setStyleSheet(f'color:{TEXT_SEC};font-size:12px;')
         sl.addWidget(h)
@@ -214,6 +215,12 @@ class ViewerMixin:
         self.btn_fv_file.setToolTip('打开所选交易所在的流水文件(双击表格里的一行也可以)')
         self.btn_fv_file.clicked.connect(lambda: self._fv_open_row(self.tbl_fv.currentIndex()))
         sl.addWidget(self.btn_fv_file)
+        self.btn_fv_fix = QPushButton('🛠 纠正认列…')
+        self.btn_fv_fix.setToolTip('所选交易所在的流水认错了列(日期 / 金额 / 收支方向 / 对方……)时,手动对应一次,'
+                                   '存成模板:以后表头一样的流水都照它认(没选交易时让你挑一个文件,'
+                                   '整份没认出来的流水也可以)')
+        self.btn_fv_fix.clicked.connect(self._fv_fix_mapping)
+        sl.addWidget(self.btn_fv_fix)
         sl.addStretch()
         sa = QScrollArea()                          # 窗口矮时右栏可滚动,不压扁说明文字
         sa.setWidget(side)
@@ -357,6 +364,56 @@ class ViewerMixin:
             from PySide6.QtWidgets import QMessageBox
             QMessageBox.information(self, '账户汇总表', '这个人还没有账户汇总表。'
                                     '在「材料归档」页右边点「🏦 清洗银行流水」,或「🩺 体检 / 补做」补做。')
+
+    # ---------- 纠正认列(列映射模板) ----------
+
+    def _fv_fix_mapping(self, path=None):
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        if not path:
+            idx = self.tbl_fv.currentIndex()
+            if idx.isValid():
+                path = self.fv_model.rows[idx.row()].get('path')
+        if not path:
+            d = self.cmb_fv_person.currentData() or self.txt_lib.text().strip()
+            start = os.path.join(d, '银行流水') if d and os.path.isdir(os.path.join(d, '银行流水')) else (d or '')
+            path, _f = QFileDialog.getOpenFileName(self, '选要纠正认列的流水文件', start,
+                                                   '表格 (*.xlsx *.xls *.csv *.txt *.htm *.html *.et);;所有文件 (*)')
+        if not path:
+            return
+        from . import accounts as A
+        b = A._read(path)
+        if b is None:
+            QMessageBox.information(self, '纠正认列', '读不了这个文件(打不开或太大)。')
+            return
+        try:
+            b = A._strip_generated(b)
+        except Exception:
+            pass
+        dlg = MappingDialog(self, path, b)
+        if dlg.headers is None:
+            return
+        dlg.exec()
+        if dlg.saved:
+            person = _person_dir_of(path, self.txt_lib.text().strip())
+            if person and QMessageBox.question(
+                    self, '纠正认列', f'模板已保存。现在按新认法重新生成「{os.path.basename(person)}」的账户汇总表吗?'
+                    '(流水文件里的整理页、透视表下次清洗时更新)') == QMessageBox.Yes:
+                self._fv_rebuild(person)
+            elif self.cmb_fv_person.currentData():
+                self._fv_load()
+
+    def _fv_rebuild(self, person):
+        from . import accounts as A
+        self.lbl_fv_sum.setText(f'正在按新认法重新汇总「{os.path.basename(person)}」……')
+
+        def work():
+            try:
+                A.build(person, summary=True, tidy=False, log=lambda *_a: None)
+            except Exception as e:  # noqa: BLE001
+                self._log(f'重新汇总失败:{e}')
+            self._ui_call(self._fv_load)
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ---------- 人员信息 ----------
 
@@ -611,3 +668,19 @@ class _ListModel(QAbstractTableModel):
             return str(self.rows[index.row()][index.column()])
         return None
 
+
+def _person_dir_of(path, lib):
+    """流水文件所在的人员文件夹(归档库/某人/银行流水/…);不在归档库里返回 ''。"""
+    if not lib:
+        return ''
+    lib = os.path.normcase(os.path.abspath(lib))
+    p = os.path.abspath(path)
+    parts = []
+    while True:
+        parent = os.path.dirname(p)
+        if parent == p:
+            return ''
+        if os.path.normcase(parent) == lib:
+            return p if parts and parts[-1] == '银行流水' else ''
+        parts.append(os.path.basename(p))
+        p = parent

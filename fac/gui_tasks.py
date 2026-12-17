@@ -137,6 +137,11 @@ class TasksMixin:
                                     '单位的信用代码、法定代表人、联系人……生成《人员信息表.xlsx》')
         self.btn_extract.clicked.connect(self._ext_start)
         ops.addWidget(self.btn_extract)
+        self.btn_pkg = QPushButton('📦 导出案件数据包')
+        self.btn_pkg.setToolTip('把归档库里认好的人员、账户、交易(已去重)、可疑交易、文件情况存成 CSV + JSON,'
+                                '放在归档库的「案件数据包_时间」文件夹里,给 Case Intel 等工具直接用;只读,不改文件')
+        self.btn_pkg.clicked.connect(self._pkg_start)
+        ops.addWidget(self.btn_pkg)
         ops.addStretch()
         lay.addLayout(ops)
         br = QHBoxLayout()
@@ -401,6 +406,50 @@ class TasksMixin:
         txt = (f'{res["people"]} 个人员 / 单位,{res["records"]} 条信息,号码反查 {res["reverse"]} 条')
         self.lbl_result.setText(self._stamp() + '人员信息表:' + txt)
         self._result_dialog('人员信息表', [('人员信息表', txt, res['out'])])
+
+    def _pkg_start(self):
+        from . import export_pkg
+        t = self.txt_fix.text().strip() if self._dlg_fix.isVisible() else ''
+        d = os.path.normpath(t or self.txt_lib.text().strip() or '.')
+        if not os.path.isdir(d) or not (t or self.txt_lib.text().strip()):
+            QMessageBox.information(self, '案件数据包', f'归档库不存在:{d}\n先选一个归档库。')
+            return
+        if not self.btn_run.isEnabled():
+            QMessageBox.information(self, '案件数据包', '还有任务在处理,等它做完再点。')
+            return
+        self._begin_job()
+
+        def work():
+            try:
+                res = export_pkg.export(d, log=self._log, progress=self._on_progress, cancel=self._cancel)
+            except Exception as e:
+                self._log(f'案件数据包导出失败: {e}')
+                res = {'kind': 'package', 'out': '', 'error': str(e)}
+            self._ui_call(lambda: self._pkg_done(res))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _pkg_done(self, res):
+        self.btn_run.setEnabled(True)
+        self._on_mode_changed()
+        self.btn_cancel.setEnabled(False)
+        self.progress.setVisible(False)
+        self.lbl_prog.setVisible(False)
+        self._fix_after = True
+        self._fix_after_job()
+        if res.get('cancelled'):
+            self.lbl_result.setText(self._stamp() + '案件数据包已取消。')
+            return
+        if not res.get('out'):
+            msg = res.get('error') or '没有导出。'
+            self.lbl_result.setText(self._stamp() + '案件数据包:' + msg)
+            QMessageBox.information(self, '案件数据包', msg)
+            return
+        txt = (f'人员 {res["people"]} 行,账户 {res["accounts"]} 个,交易 {res["transactions"]:,} 笔,'
+               f'可疑交易 {res["suspicious"]} 笔')
+        self.lbl_result.setText(self._stamp() + '案件数据包:' + txt)
+        self._result_dialog('案件数据包', [('案件数据包', txt + '(CSV + manifest.json)', res['out'])],
+                            note='数据包里有流水和身份信息,请和归档库一样保管;字段说明见 manifest.json。')
 
     # ---------- 结果清单 ----------
 

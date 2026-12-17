@@ -159,7 +159,7 @@ def _unit_from_path(parts, root_name):
 
 def _skip_dir(path, name, out_abs):
     """遍历输入文件夹时跳过:输出目录 / 归档库、原文件备份、临时目录、流水整理版 / 流水原件。"""
-    if name.startswith(('.', BACKUP_PREFIX)) or name in ('流水整理版', '流水原件'):
+    if name.startswith(('.', BACKUP_PREFIX, '案件数据包_')) or name in ('流水整理版', '流水原件'):
         return True
     ap = os.path.normcase(os.path.abspath(path))
     if out_abs and (ap == out_abs or ap.startswith(out_abs + os.sep)):

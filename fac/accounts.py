@@ -147,11 +147,18 @@ def _rec_key(r):
             r.get('counterpart') or '')
 
 
-def _dedupe(parsed):
+def _dedupe(parsed, fuzzy_out=None):
     """同一账户的流水分几次调取、时间段有重叠时,重叠部分只算一次。
-    同一文件里完全相同的几笔照常保留(可能真有),后面的文件只去掉前面已经有过的。"""
+    同一文件里完全相同的几笔照常保留(可能真有),后面的文件只去掉前面已经有过的。
+
+    两道:
+      1. 完全相同(账号、日期、时间、金额、余额、对方都一样)→ 后面文件里的去掉;
+      2. 模糊:账号、日期、金额、对方相同,时间 / 余额一边空着或写法不同但不矛盾(比如一份时间到秒、
+         一份只有日期;一份有余额列、一份没有)→ 也是同一笔,后面文件里的去掉,并记进 fuzzy_out
+         (账户汇总「疑似重复」页逐笔列出两边的文件和行号,方便核对)。
+    返回 {文件名: (去掉的笔数, 原笔数)}。"""
     seen = Counter()
-    dropped = {}
+    orig = {id(p): len(p.res.records) for p in parsed if p.res}
     for p in parsed:
         if not p.res:
             continue
@@ -165,13 +172,113 @@ def _dedupe(parsed):
             c[k] += 1
             if c[k] > seen[k]:
                 keep.append(r)
-        n = len(p.res.records) - len(keep)
-        if n:
-            dropped[p.filename] = (n, len(p.res.records))
         for k, v in c.items():
             seen[k] = max(seen[k], v)
         p.res.records = keep
+
+    # 第二道:模糊比对(只在不同文件之间;前面文件里每一笔最多抵掉后面文件里的一笔)
+    pool = {}                               # 模糊键 → [(文件名, 记录, 已抵掉?)]
+    for p in parsed:
+        if not p.res:
+            continue
+        keep, mine = [], []
+        for r in p.res.records:
+            k = _fz_key(r)
+            if k is None:
+                keep.append(r)
+                continue
+            hit = None
+            for cand in pool.get(k, ()):
+                if not cand[2] and cand[0] != p.filename and _fz_compatible(cand[1], r):
+                    hit = cand
+                    break
+            if hit is None:
+                keep.append(r)
+                mine.append((k, r))
+                continue
+            hit[2] = True
+            if fuzzy_out is not None:
+                fuzzy_out.append({'kept_file': hit[0], 'kept_row': hit[1].get('row_no') or '',
+                                  'file': p.filename, 'row': r.get('row_no') or '',
+                                  'account': r.get('own_account') or '', 'date': r['tx_date'],
+                                  'time': f"{hit[1].get('tx_time') or '-'} / {r.get('tx_time') or '-'}",
+                                  'amount': r['amount'], 'counterpart': r.get('counterpart') or '',
+                                  'cp_account': r.get('counterpart_account') or '',
+                                  'balance': f"{_bal_s(hit[1])} / {_bal_s(r)}"})
+        for k, r in mine:
+            pool.setdefault(k, []).append([p.filename, r, False])
+        p.res.records = keep
+    dropped = {}
+    for p in parsed:
+        if p.res and len(p.res.records) < orig[id(p)]:
+            dropped[p.filename] = (orig[id(p)] - len(p.res.records), orig[id(p)])
     return dropped
+
+
+def _norm_acct(a):
+    from .flowcore import statement_parser as SP
+    return SP._norm_acct(a or '')
+
+
+def _fz_key(r):
+    own = _norm_acct(r.get('own_account'))
+    if not own:
+        return None
+    cp = _norm_acct(r.get('counterpart_account')) or re.sub(r'\s+', '', r.get('counterpart') or '')
+    try:
+        amt = Decimal(str(r['amount'])).normalize()
+    except Exception:
+        amt = str(r['amount'])
+    return (own, r.get('_fx') or '', r['tx_date'], amt, cp)
+
+
+def _digits(t):
+    return re.sub(r'\D', '', t or '')
+
+
+def _fz_compatible(a, b):
+    """时间、余额不矛盾:一边空着可以;都有时,时间按较短的那个比(10:15 和 10:15:30 算一样),余额按数值比。"""
+    ta, tb = _digits(a.get('tx_time')), _digits(b.get('tx_time'))
+    if ta and tb:
+        n = min(len(ta), len(tb))
+        if ta[:n] != tb[:n]:
+            return False
+    ba, bb = a.get('balance_after'), b.get('balance_after')
+    if ba is not None and bb is not None and str(ba) != '' and str(bb) != '':
+        try:
+            if Decimal(str(ba)) != Decimal(str(bb)):
+                return False
+        except Exception:
+            if str(ba) != str(bb):
+                return False
+    return True
+
+
+def _bal_s(r):
+    v = r.get('balance_after')
+    return '-' if v is None or v == '' else str(v)
+
+
+def _inner_dups(records):
+    """同一文件里完全相同的行有几组(银行分页导出、重复打印常见;也可能真有两笔一样的,只提示不删)。"""
+    c = Counter(_rec_key(r) for r in records)
+    groups = [v for v in c.values() if v > 1]
+    return len(groups), sum(groups) - len(groups)
+
+
+def _quality(meta, records):
+    """一份流水的识别质量:余额对得上几笔、方向从哪来、认列来源。给「文件情况」页和数据包用。"""
+    chk = meta.get('balance_check') or {}
+    q = {'balance_ok': chk.get('consistent'), 'balance_checked': chk.get('checked'),
+         'direction_source': meta.get('direction_source') or '',
+         'direction_unsure': chk.get('direction_unsure') or 0,
+         'mapping_source': {'auto': '自动', 'template': '模板', 'manual': '手动'}.get(
+             meta.get('mapping_source') or 'auto', meta.get('mapping_source') or ''),
+         'signature': meta.get('signature') or ''}
+    q['inner_dup_groups'], q['inner_dup_rows'] = _inner_dups(records)
+    n, ok = q['balance_checked'] or 0, q['balance_ok'] or 0
+    q['doubtful'] = bool(n >= 5 and ok < n * 0.8 and not chk.get('gaps_between_days'))
+    return q
 
 
 # ---------- 开户信息 ----------
@@ -282,12 +389,18 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None):
                 why = '不是流水表格(回函、说明、扫描件,或表头认不出)'
             file_rows.append({'file': name, 'ok': False, 'error': why})
 
-    dropped = _dedupe(parsed)
+    quality = {p.filename: _quality(p.res.meta, p.res.records) for p in parsed if p.res}
+    fuzzy = []
+    dropped = _dedupe(parsed, fuzzy)
+    fz_n = Counter(x['file'] for x in fuzzy)
     r = QT.stats_from_parsed(parsed)
     for f in r['files']:
         f['kind'] = '交易流水'
         if dropped.get(f['file']):
             f['dup'], f['rows'] = dropped[f['file']]
+            f['fuzzy_dup'] = fz_n.get(f['file'], 0)
+        if f['file'] in quality:
+            f['quality'] = quality[f['file']]
     files = r['files'] + file_rows
 
     accts = r['accounts']
@@ -371,7 +484,7 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None):
     except Exception as e:          # 粗筛出错不影响汇总表本身
         if log:
             log(f'  [提示] 可疑交易粗筛出错,已跳过:{e}')
-    return {'accounts': accts, 'total': t, 'files': files, 'flow_paths': flow_paths,
+    return {'accounts': accts, 'total': t, 'files': files, 'flow_paths': flow_paths, 'fuzzy_dups': fuzzy,
             'suspicious': sus, 'suspicious_counts': sus_counts,
             'parsed_by_path': by_path,
             'dup_paths': dup_paths,
@@ -440,7 +553,7 @@ def write_xlsx(r, path, who=''):
     ]
     if r.get('suspicious_counts'):
         n = sum(r['suspicious_counts'].values())
-        notes.insert(0, f'可疑交易粗筛:{n} 笔(大额存取现、和不常往来个人的大额转账、节日前后给个人的转账),'
+        notes.insert(0, f'可疑交易粗筛:{n} 笔(大额存取现、和不常往来个人的大额转账、节日前后给个人的转账、大额消费),'
                         f'见「可疑交易」页。')
     for n in notes:
         ws.append([n])
@@ -477,20 +590,44 @@ def write_xlsx(r, path, who=''):
         bw.append(['表中所列账户之间谁转给谁:两边流水都有的同一笔(金额相同、3 天内)只算一次。'])
         QT._style(bw, money_cols={6}, text_cols={2, 4})
 
+    if r.get('fuzzy_dups'):
+        dw = wb.create_sheet('疑似重复')
+        dw.append(['留下的(文件)', '行号', '没算的(文件)', '行号', '本方账号', '日期', '时间(两边)', '金额',
+                   '对方户名', '对方账号', '余额(两边)'])
+        for x in r['fuzzy_dups']:
+            dw.append([x['kept_file'], x['kept_row'], x['file'], x['row'], x['account'], x['date'], x['time'],
+                       QT._cell(x['amount'], True), x['counterpart'], x['cp_account'], x['balance']])
+        dw.append([])
+        dw.append(['两份流水里账号、日期、金额、对方都相同,时间 / 余额一边空着或精度不同但不矛盾(例如一份时间到秒、一份只有日期),'
+                   '判为同一笔,只算一次(只在不同文件之间比)。如果其实是两笔不同的交易,请告知以便调整。'])
+        QT._style(dw, money_cols={8}, text_cols={5, 10}, wrap_cols={1, 3})
+
     fs = wb.create_sheet('文件情况')
-    fs.append(['文件', '类型', '结果', '说明'])
+    fs.append(['文件', '类型', '结果', '余额对得上', '收支方向来自', '认列', '说明'])
     for f in r['files']:
         if f['ok']:
             if f.get('kind') == '开户信息':
-                fs.append([f['file'], '开户信息', f'{f["rows"]} 条', ''])
+                fs.append([f['file'], '开户信息', f'{f["rows"]} 条', '', '', '', ''])
             else:
+                q = f.get('quality') or {}
                 sk = ';'.join(f'{k} {v} 行' for k, v in (f.get('skipped') or {}).items())
+                fz = f.get('fuzzy_dup') or 0
                 note = [f.get('format') or '', sk and f'跳过 {sk}',
-                        f.get('dup') and f'与其他文件重叠 {f["dup"]} 笔,未重复计算'] + (f.get('warnings') or [])
-                fs.append([f['file'], '交易流水', f'{f["rows"]} 笔', ';'.join(x for x in note if x)])
+                        f.get('dup') and (f'与其他文件重叠 {f["dup"]} 笔,未重复计算'
+                                          + (f'(其中 {fz} 笔是时间 / 余额写法不同的同一笔,见「疑似重复」页)'
+                                             if fz else '')),
+                        q.get('inner_dup_groups') and
+                        f'文件里有 {q["inner_dup_groups"]} 组完全相同的行(多出 {q["inner_dup_rows"]} 笔),照常计入;'
+                        '可能是银行分页导出重复,也可能真有几笔一样的,请核对',
+                        q.get('direction_unsure') and f'{q["direction_unsure"]} 笔推断不出收支方向,暂按收入计',
+                        q.get('doubtful') and '余额大多对不上,可能认错了列:在「流水查看」页选中这份流水的一笔,点「🛠 纠正认列」'
+                        ] + (f.get('warnings') or [])
+                bal = (f'{q["balance_ok"]}/{q["balance_checked"]}' if q.get('balance_checked') else '')
+                fs.append([f['file'], '交易流水', f'{f["rows"]} 笔', bal, q.get('direction_source') or '',
+                           q.get('mapping_source') or '', ';'.join(x for x in note if x)])
         else:
-            fs.append([f['file'], '', '未计入', f['error']])
-    QT._style(fs, wrap_cols={4}, max_width=90)
+            fs.append([f['file'], '', '未计入', '', '', '', f['error']])
+    QT._style(fs, wrap_cols={7}, max_width=90)
     tmp = path + '.tmp'
     wb.save(long_path(tmp))
     os.replace(long_path(tmp), long_path(path))
@@ -583,6 +720,8 @@ def tidy_file(path, flow_dir, log=None, parsed=None):
     'kept' 早就整理过 / None 认不出流水表或失败。
     ('pivot' 也包括旧版透视表换成新版:按对手列收支笔数、金额、差额。)"""
     from . import pivot as PV
+    from . import flow_templates as FT
+    FT.install()                      # 整理页、对手透视也按本机认列模板认
     from .flowcore import quick_tools as QT
     from .util import unique_path
     b = _read(path)
@@ -821,7 +960,7 @@ def _job_summary(person_dir, flow_sub, fill_name, summary):
     pv = r.get('parsed_by_path', {})
     jobs = [(fp, len(pv[fp].records) if fp in pv else 0, _fsize(fp))
             for fp in r['flow_paths'] + r.get('dup_paths', [])]
-    light = {k: r[k] for k in ('accounts', 'total', 'files', 'between', 'flow_paths') if k in r}
+    light = {k: r[k] for k in ('accounts', 'total', 'files', 'between', 'flow_paths', 'fuzzy_dups') if k in r}
     return out, light, jobs, logs
 
 

@@ -82,7 +82,7 @@ class Library:
         except OSError:
             names = []
         for n in names:
-            if n in SPECIAL_FOLDERS or n.startswith(('.', '原文件备份_')):
+            if n in SPECIAL_FOLDERS or n.startswith(('.', '原文件备份_', '案件数据包_')):
                 continue
             if not os.path.isdir(long_path(os.path.join(out_dir, n))):
                 continue
@@ -333,7 +333,7 @@ class Library:
                 missing.append((rid, st))
         unreg = []
         for root, dirs, files in os.walk(long_path(self.out_dir)):
-            dirs[:] = [d for d in dirs if not d.startswith(('.', '原文件备份_'))]
+            dirs[:] = [d for d in dirs if not d.startswith(('.', '原文件备份_', '案件数据包_'))]
             rel_root = os.path.relpath(root, long_path(self.out_dir))
             for f in files:
                 rel = os.path.normpath(os.path.join(rel_root, f))

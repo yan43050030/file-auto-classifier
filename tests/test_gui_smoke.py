@@ -1148,3 +1148,32 @@ def test_flow_and_info_pages(win, app, tmp_path):
     assert win._pages.currentIndex() == 3 and win.cmb_fv_person.currentText().startswith('张三')
     assert sorted((p.name, p.stat().st_mtime) for p in d.iterdir()) == before     # 只看,不改文件
     assert win._gather_cfg()['page'] == 3
+
+
+def test_phase4_gui_mapping_thresholds_package(win, app, tmp_path, monkeypatch):
+    """纠正认列对话框能打开、试一下、保存模板;粗筛门槛改了立即存进配置;体检窗口里有导出数据包按钮。"""
+    pytest.importorskip('pandas')
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from flow_samples import simple_csv
+    from fac import flow_templates as FT, config as conf, suspicious
+    from fac.gui_mapping import MappingDialog
+    monkeypatch.setenv('FAC_TEMPLATE_FILE', str(tmp_path / 'tpl.json'))
+    raw = simple_csv('张三', '6217000000000000001', [
+        ('2024-01-02', '10:15:30', '1000', '', '1000', '李四', '6222000011', '转账'),
+        ('2024-01-03', '09:00:00', '', '200', '800', '某超市', '', '消费')])
+    dlg = MappingDialog(win, str(tmp_path / 'a.csv'), raw)
+    assert dlg.headers and len(dlg.combos) == len(dlg.headers)
+    assert '认出 <b>2</b> 笔' in dlg.lbl_res.text()
+    dlg.cmb_sign.setCurrentIndex(dlg.cmb_sign.findData('flip'))
+    res = dlg._try()
+    assert res is not None and sum(1 for r in res.records if r['amount'] > 0) == 1
+    dlg._save()
+    assert dlg.saved and FT.load().get(dlg.sig, {}).get('sign') == 'flip'
+    FT.delete(dlg.sig)
+
+    win._loading = False
+    win.spin_sus['big'].setValue(200000)
+    assert conf.load_config()['sus_rules']['big'] == 200000 and suspicious.rules()['big'] == 200000
+    win.spin_sus['big'].setValue(suspicious.DEFAULTS['big'])
+    assert len(win._fv_flag_btns) == len(suspicious.KINDS) == 4
+    assert win.btn_pkg.window() is win._dlg_fix and win.btn_fv_fix.toolTip()

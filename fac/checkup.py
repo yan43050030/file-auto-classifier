@@ -50,7 +50,7 @@ def _loose_items(root):
         return out
     for n in names:
         p = os.path.join(root, n)
-        if n.startswith(('.', '~$', '原文件备份')) or n in ('Thumbs.db', 'desktop.ini'):
+        if n.startswith(('.', '~$', '原文件备份', '案件数据包_')) or n in ('Thumbs.db', 'desktop.ini'):
             continue
         if os.path.isdir(long_path(p)):
             if n in SPECIAL_FOLDERS or os.path.normcase(n) in tops:
