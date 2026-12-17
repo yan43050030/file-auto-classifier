@@ -76,7 +76,7 @@ def load_person(person_dir, cancel=None, step=None):
                 'counterpart': x.get('counterpart') or '', 'cp_account': x.get('counterpart_account') or '',
                 'remark': ' '.join(t for t in (x.get('remark'), x.get('tx_type'), x.get('channel')) if t),
                 'currency': (x.get('raw') or {}).get('currency', '') if isinstance(x.get('raw'), dict) else '',
-                'file': p.filename, 'path': p.path, 'row': x.get('row_no') or ''})
+                'file': p.filename, 'path': p.path, 'row': x.get('row_no') or '', '_src': x})
     recs.sort(key=lambda d: (d['date'], d['time']))
     sus_keys = {}
     for s in r.get('suspicious') or []:

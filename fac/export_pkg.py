@@ -58,7 +58,10 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
     acc_head = ['人员文件夹', '银行', '户名', '账号', '卡号', '币种', '情况', '起始日期', '截止日期', '笔数',
                 '收入', '支出', '当前余额', '余额日期', '来源文件']
     tx_head = ['人员文件夹', '日期', '时间', '银行', '本方账号/卡号', '收付', '金额', '余额', '对方户名', '对方账号',
-               '摘要/类型', '粗筛提示', '来源文件', '原表行号']
+               '摘要/类型', '粗筛提示', '来源文件', '原表行号',
+               # 以下是识别结果的原样字段,给 Case Intel 直接入库用(不用再解析原始流水)
+               '交易类型(原)', '渠道(原)', '摘要(原)', '对方手机号', '对方证件号', '外币代码', '原表日期', '原表时间',
+               '原表各列(JSON)']
     sus_head = ['人员文件夹', '类型', '日期', '时间', '本方账户', '收付', '金额', '对方户名', '对方账号', '摘要',
                 '为什么列出', '来源文件', '原表行号']
     fq_head = ['人员文件夹', '文件', '类型', '结果', '笔数', '余额对得上', '余额核对笔数', '收支方向来自',
@@ -88,9 +91,17 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
                              a.get('count', ''), a.get('in', ''), a.get('out', ''), a.get('balance', ''),
                              a.get('balance_date', ''), '、'.join(a.get('files') or [])])
         for x in d['records']:
+            src = x.get('_src') or {}
+            try:
+                raw = json.dumps(src.get('raw') or {}, ensure_ascii=False, default=str)
+            except Exception:
+                raw = '{}'
             tx_rows.append([f, x['date'], x['time'], x['bank'], x['own'], x['dir'], f"{x['amount']:.2f}",
                             '' if x['balance'] in (None, '') else x['balance'], x['counterpart'], x['cp_account'],
-                            x['remark'], x['flag'], x['file'], x['row']])
+                            x['remark'], x['flag'], x['file'], x['row'],
+                            src.get('tx_type') or '', src.get('channel') or '', src.get('remark') or '',
+                            src.get('counterpart_phone') or '', src.get('counterpart_id_card') or '',
+                            src.get('_fx') or '', src.get('legacy_date') or '', src.get('legacy_time') or '', raw])
         for s in d['suspicious']:
             sus_rows.append([f, s['kind'], s['date'], s['time'], s['own'], s['dir'], f"{s['amount']:.2f}",
                              s['counterpart'], s['cp_account'], s['remark'], s['why'], s['file'], s['row']])
@@ -122,7 +133,9 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
         'notes': ['金额单位:元;收入为正、支出为负(交易.csv 的「金额」带符号)。',
                   '交易已跨文件去重:同一账户分几次调取、时间段重叠的只算一次(含时间 / 余额写法不同的同一笔,见疑似重复.csv)。',
                   '理财 / 基金 / 证券 / 定期的买进赎回照常在交易.csv 里列出;账户.csv 的收入、支出不含这部分。',
-                  '可疑交易只是粗筛,不下结论。'],
+                  '可疑交易只是粗筛,不下结论。',
+                  '交易.csv 后几列(交易类型(原)……原表各列(JSON))是识别结果的原样字段,'
+                  'Case Intel「从归档库导入 → 导入案件数据包」直接用它们入库,不用再解析原始流水。'],
         'columns': {'人员.csv': IE.HEAD_SUM, '账户.csv': acc_head, '交易.csv': tx_head, '可疑交易.csv': sus_head,
                     '文件情况.csv': fq_head, '疑似重复.csv': fz_head},
     }
