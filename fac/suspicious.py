@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
 """账户汇总的「可疑交易」页:粗筛,只列出值得先看一眼的交易。
 
-四类(规则与 Case Intel 资金审查同一套词表 / 节日日期,门槛默认取资金审查的默认值,可在「设置」里改):
+五类(规则与 Case Intel 资金审查同一套词表 / 节日日期,门槛默认取资金审查的默认值,可在「设置」里改):
   1. 大额存取现:单笔 5 万元以上的存现、取现(没有对方账号、摘要是现金类的才算存取现);
   2. 和不常往来的个人之间的大额转账:对方是个人(不是单位、不是本人),单笔 5 万元以上,
      且这个人在此人全部流水里只出现过几次(同一个人有时只写户名、有时只写账号,合在一起数);
   3. 节日前后给个人的转账:春节、中秋前 15 天内 2000 元以上;情人节、5·20、七夕等
      表白类日子 2000 元以上,或 520、1314 这类金额,或 200 元(微信红包上限);
-  4. 大额消费(房产、车辆等):付给房地产、汽车销售、珠宝等单位,单笔 5 万元以上。
+  4. 大额消费(房产、车辆等):付给房地产、汽车销售、珠宝等单位,单笔 5 万元以上;
+  5. 生日转账:本人(及登记的家属)生日前 3 天到当天收到个人 2000 元以上;本人在对方生日前 3 天到当天
+     转给个人 2000 元以上(对方证件号要在流水里、且通过校验)。阳历、阴历生日都算(和 Case Intel 同一口径)。
 
 理财 / 基金 / 证券 / 定期的买进赎回、本人账户之间互转都不算。
 只是提示,不下结论;深入分析(亲属关系、资金链路、存取现配对……)在 Case Intel 的资金审查里做。
@@ -24,7 +26,11 @@ DEFAULTS = {'big': 50000,          # 大额起点(存取现、和个人转账)
             'consume': 50000,      # 大额消费起点
             'festival': 2000,      # 节日前后给个人转账起点
             'rare': 3,             # 对方在全部流水里出现不超过几笔算"不常往来"
+            'birthday': 2000,      # 生日转账起点
+            'birthday_before': 3,  # 生日前几天算(含当天)
+            'birthday_after': 0,   # 生日后几天也算
             'max_per_kind': 500}   # 每类最多列多少笔(按金额从大到小)
+_ZERO_OK = ('birthday_before', 'birthday_after')   # 这两项可以是 0
 RED_PACKET = 20000                # 200 元(分):微信单个红包上限
 # 兼容旧名字
 BIG = Decimal(DEFAULTS['big'])
@@ -32,7 +38,7 @@ FESTIVAL_MIN = Decimal(DEFAULTS['festival'])
 RARE_MAX = DEFAULTS['rare']
 MAX_PER_KIND = DEFAULTS['max_per_kind']
 
-KINDS = ('大额存取现', '和不常往来个人的大额转账', '节日前后给个人的转账', '大额消费(房产、车辆等)')
+KINDS = ('大额存取现', '和不常往来个人的大额转账', '节日前后给个人的转账', '大额消费(房产、车辆等)', '生日转账')
 
 # 大额消费:对方 / 摘要里出现这些词,且对方是单位
 _CONSUME = re.compile(
@@ -59,7 +65,7 @@ def rules():
         for k in out:
             if k in got:
                 v = int(got[k])
-                if v > 0:
+                if v > 0 or (v == 0 and k in _ZERO_OK):
                     out[k] = v
     except Exception:
         pass
@@ -71,21 +77,50 @@ def rules_text(rl=None):
     return (f'单笔 {rl["big"] / 10000:g} 万元以上的存取现(没有对方账号、摘要是现金类);对方是个人(不是单位、不是本人)、'
             f'单笔 {rl["big"] / 10000:g} 万元以上且全部流水里只往来 {rl["rare"]} 笔以内(同一人的户名、账号合在一起数);'
             f'春节 / 中秋前 15 天内给个人(或收个人){rl["festival"]:,} 元以上,情人节 / 5·20 / 七夕等 {rl["festival"]:,} 元以上'
-            f'或 520、1314、200 这类金额;付给房地产、汽车销售、珠宝等单位单笔 {rl["consume"] / 10000:g} 万元以上。'
+            f'或 520、1314、200 这类金额;付给房地产、汽车销售、珠宝等单位单笔 {rl["consume"] / 10000:g} 万元以上;'
+            f'本人(及登记的家属)生日{_window_text(rl)}收到个人 {rl["birthday"]:,} 元以上,或在对方生日{_window_text(rl)}'
+            f'转给个人 {rl["birthday"]:,} 元以上(阳历、阴历生日都算;对方生日要流水里有对方证件号,没有就筛不了这个方向)。'
             '理财证券定期的买进赎回、本人账户之间互转不算。')
 
 
-def screen(parsed, own_numbers, holder_names, rl=None):
+def _window_text(rl):
+    b, a = rl['birthday_before'], rl['birthday_after']
+    s = f'前 {b} 天到当天' if b else '当天'
+    return s + (f'及之后 {a} 天' if a else '')
+
+
+def birth_list(ids, label):
+    """[(证号…)] → [{'who': 标签, 'birth': date, 'id15': bool}],只留通过校验的身份证号。"""
+    from .idcard import birth_of
+    out, seen = [], set()
+    for pid in ids:
+        d, is15 = birth_of(pid)
+        if d and d not in seen:
+            seen.add(d)
+            out.append({'who': label, 'birth': d, 'id15': is15})
+    return out
+
+
+def screen(parsed, own_numbers, holder_names, rl=None, births=None, family=None):
     """parsed:已跨文件去重的识别结果;own_numbers:此人名下账号 / 卡号;holder_names:此人户名。
-    rl:门槛(默认读设置)。返回 (rows, counts),rows 按类型、金额从大到小排好。"""
+    rl:门槛(默认读设置)。
+    births:本人及家属的生日 [{'who': '本人张三', 'birth': date, 'id15': bool}](生日转账的收方方向;没有就不筛);
+    family:已知家属 [(姓名, 证号)];None 表示没有家属登记表 —— 不排除家属,命中的标「关系未核」。
+    返回 (rows, counts),rows 按类型、金额从大到小排好。"""
+    from .flowcore import lunar as LU
+    from .idcard import birth_of
     from .flowcore import festivals as FE
     from .flowcore import fund_kinds as FK
     from .flowcore import names as NM
     from .flowcore import quick_tools as QT
     from .flowcore import statement_parser as SP
 
-    rl = rl or rules()
+    rl = {**DEFAULTS, **(rl or rules())}
     big, consume_min, fest_min = Decimal(rl['big']), Decimal(rl['consume']), Decimal(rl['festival'])
+    bday_min, b_before, b_after = Decimal(rl['birthday']), rl['birthday_before'], rl['birthday_after']
+    births = births or []
+    fam_names = {_name(n) for n, _i in (family or []) if n}
+    fam_ids = {re.sub(r'\s', '', i).upper() for _n, i in (family or []) if i}
     own = {SP._norm_acct(n) for n in own_numbers if n}
     holders = {_name(n) for n in holder_names if n}
 
@@ -185,6 +220,37 @@ def screen(parsed, own_numbers, holder_names, rl=None):
             why = f'{love}当天,{"收到" if is_in else "转给"}个人 {a:,.2f} 元'
         if why:
             add('节日前后给个人的转账', why + (f'(金额 {tag})' if tag else ''))
+
+        # 生日转账:对方是家属的不算;没有家属登记表时照列,标「关系未核」
+        if a < bday_min:
+            continue
+        cp_id = re.sub(r'\s', '', str(r.get('counterpart_id_card') or '')).upper()
+        if cp in fam_names or (cp_id and cp_id in fam_ids):
+            continue
+        hits = []
+        if is_in:
+            for b in births:
+                hit = LU.near_birthday(b['birth'], d, b_before, b_after)
+                if hit:
+                    hits.append(f'{b["who"]}{hit[0]}{LU.gap_text(hit[1])},收到个人 {a:,.2f} 元'
+                                + (';本人证号是 15 位,待核' if b.get('id15') else ''))
+                    break
+        elif cp_id:
+            cb, is15 = birth_of(cp_id)
+            hit = LU.near_birthday(cb, d, b_before, b_after) if cb else None
+            if hit:
+                hits.append(f'对方{r.get("counterpart") or ""}(证件号显示 {cb.isoformat()} 出生){hit[0]}'
+                            f'{LU.gap_text(hit[1])},转给个人 {a:,.2f} 元'
+                            + (';对方证件号是 15 位,待核' if is15 else ''))
+        if hits:
+            tags = []
+            if a >= big:
+                tags.append('大额')
+            if n <= rl['rare']:
+                tags.append(f'不常往来(全部流水里只往来 {n} 笔)')
+            if family is None:
+                tags.append('关系未核')
+            add('生日转账', hits[0] + (';' + '、'.join(tags) if tags else ''))
 
     rows, counts = [], {}
     for k in KINDS:

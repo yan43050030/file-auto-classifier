@@ -449,3 +449,58 @@ def run(root, log=print, progress=None, cancel=None):
     out, n, nrev = write(root, recs)
     log(f'已生成人员信息表:{out}({n} 个人员 / 单位,{len(recs)} 条信息,号码反查 {nrev} 条)')
     return {'kind': 'extract', 'out': out, 'people': n, 'records': len(recs), 'reverse': nrev}
+
+
+# ---------- 粗筛「生日转账」用:本人和家属 ----------
+
+_FAMILY_TABLE = re.compile(r'户籍|户口|常住人口|家庭|婚姻|亲属|家属|同户')
+
+
+def household(person_dir, holder_name=''):
+    """这个人员文件夹里登记的本人证号和家属。
+
+    返回 {'self_ids': [证号…], 'family': [(姓名, 证号)…], 'family_known': bool}。
+    家属只认文件名像户籍 / 家庭 / 婚姻 / 亲属登记表里列出的其他人(同户成员、配偶……);
+    没有这类表时 family_known=False,粗筛就不排除家属,只在说明里标「关系未核」。
+    银行开户信息里户名就是本人的证号也算本人证号。
+    """
+    from .library import parse_folder
+    from . import parse_cache
+    name0, code0 = parse_folder(os.path.basename(os.path.normpath(person_dir)))
+    holder = _clean(holder_name or name0)
+    self_ids = [code0.upper()] if code0 else []
+    family, known = [], False
+    try:
+        tables = _tables(person_dir)
+    except Exception:
+        tables = []
+    for path in tables:
+        b = _read(path)
+        if not b:
+            continue
+        fname = os.path.basename(path)
+        rows = parse_cache.parse_opening(fname, b)
+        if any(r.get('account_no') or r.get('card_no') or r.get('bank_name') for r in rows):
+            for r in rows:
+                pid = _clean(r.get('open_id')).upper()
+                if pid and _clean(r.get('open_name')) == holder and pid not in self_ids:
+                    self_ids.append(pid)
+            continue
+        if not _FAMILY_TABLE.search(fname):
+            continue
+        got = _generic_rows(b, fname)
+        if got:
+            known = True
+        for _s, _row, r in got:
+            nm, pid = _clean(r.get('name')), _clean(r.get('id')).upper()
+            if not nm and not pid:
+                continue
+            if pid and pid in self_ids:
+                continue
+            if nm == holder and (not pid or not code0):
+                if pid and pid not in self_ids:          # 文件夹名里没证号:户籍表里本人那行的证号
+                    self_ids.append(pid)
+                continue
+            if (nm, pid) not in family:
+                family.append((nm, pid))
+    return {'self_ids': self_ids, 'family': family, 'family_known': known}

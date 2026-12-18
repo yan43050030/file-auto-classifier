@@ -42,7 +42,7 @@ def load_person(person_dir, cancel=None, step=None):
     if not paths:
         return {'name': who, 'records': [], 'accounts': [], 'suspicious': [], 'sus_counts': {},
                 'files': [], 'total': {}}
-    r = A.summarize(paths, who_name=who, step=step, cancel=cancel)
+    r = A.summarize(paths, who_name=who, step=step, cancel=cancel, person_dir=person_dir)
     views = []
     for path in r['flow_paths']:
         v = r['parsed_by_path'].get(path)

@@ -962,6 +962,9 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                 ('consume', '大额消费(房产、车辆等):单笔', ' 元以上', 1000, 100000000, 10000),
                 ('festival', '节日前后给个人转账:单笔', ' 元以上', 100, 10000000, 500),
                 ('rare', '"不常往来":全部流水里只往来', ' 笔以内', 1, 100, 1),
+                ('birthday', '生日转账(本人或对方生日前后,给个人 / 收个人):单笔', ' 元以上', 100, 10000000, 500),
+                ('birthday_before', '生日转账:从生日前几天算起(含当天)', ' 天', 0, 30, 1),
+                ('birthday_after', '生日转账:生日后几天也算', ' 天', 0, 30, 1),
                 ('max_per_kind', '每类最多列', ' 笔', 10, 100000, 100)]):
             sp = QSpinBox()
             sp.setRange(lo, hi); sp.setSingleStep(step); sp.setValue(_SD[key])
@@ -976,7 +979,8 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         grid.setColumnStretch(0, 1)
         ol.addLayout(grid)
         b = QPushButton('恢复默认门槛')
-        b.setToolTip('5 万元 / 5 万元 / 2000 元 / 3 笔 / 500 笔(和 Case Intel 资金审查的默认值一致)')
+        b.setToolTip('5 万元 / 5 万元 / 2000 元 / 3 笔 / 生日 2000 元、前 3 天到当天 / 500 笔'
+                     '(和 Case Intel 资金审查的默认值一致)')
         b.clicked.connect(lambda: [sp.setValue(_SD[k]) for k, sp in self.spin_sus.items()])
         ol.addWidget(b, 0, Qt.AlignLeft)
         al.addWidget(gb)
@@ -2189,7 +2193,8 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             from .suspicious import DEFAULTS as _SD
             for k, sp in self.spin_sus.items():
                 try:
-                    sp.setValue(int((cfg.get('sus_rules') or {}).get(k) or _SD[k]))
+                    v = (cfg.get('sus_rules') or {}).get(k)
+                    sp.setValue(int(_SD[k] if v in (None, '') else v))
                 except (TypeError, ValueError):
                     sp.setValue(_SD[k])
             self.txt_iexclude.setText(str(cfg.get('intelligent_exclude', '')))

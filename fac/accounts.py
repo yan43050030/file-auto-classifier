@@ -338,9 +338,10 @@ def _bank_of(text):
         return ''
 
 
-def summarize(paths, log=None, who_name='', step=None, cancel=None):
+def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=None):
     """读一组文件,返回汇总 dict:accounts(有流水的 + 仅开户信息的)、total、files。
-    who_name:户名空着时补上的名字(文件都在此人文件夹里)。"""
+    who_name:户名空着时补上的名字(文件都在此人文件夹里)。
+    person_dir:人员文件夹(粗筛「生日转账」从这里取本人证号和户籍 / 家庭登记表里的家属)。"""
     from .flowcore import quick_tools as QT
     from .flowcore import statement_parser as SP
 
@@ -478,9 +479,11 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None):
     sus, sus_counts = [], {}
     try:
         from . import suspicious
+        births, family = _birthdays(person_dir, who_name, opened, log)
         sus, sus_counts = suspicious.screen(
             parsed, [n for a in accts for n in (a['account'], a['card']) if n],
-            [a['name'] for a in accts if a['name']] + ([who_name] if who_name else []))
+            [a['name'] for a in accts if a['name']] + ([who_name] if who_name else []),
+            births=births, family=family)
     except Exception as e:          # 粗筛出错不影响汇总表本身
         if log:
             log(f'  [提示] 可疑交易粗筛出错,已跳过:{e}')
@@ -489,6 +492,31 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None):
             'parsed_by_path': by_path,
             'dup_paths': dup_paths,
             'between': r.get('between') or []}
+
+
+def _birthdays(person_dir, who_name, opened, log=None):
+    """粗筛「生日转账」要的本人 / 家属生日和家属名单。拿不到就是空的,不影响别的。"""
+    from . import suspicious
+    ids, family = [], None
+    if person_dir:
+        try:
+            from .info_extract import household
+            h = household(person_dir, who_name)
+            ids = list(h['self_ids'])
+            family = h['family'] if h['family_known'] else None
+        except Exception as e:
+            if log:
+                log(f'  [提示] 读家属登记表出错,生日转账不排除家属:{e}')
+    for _n, recs in opened:              # 开户信息里户名是本人的证号
+        for o in recs:
+            pid = str(o.get('open_id') or '').strip().upper()
+            if pid and (not who_name or (o.get('open_name') or '').strip() == who_name) and pid not in ids:
+                ids.append(pid)
+    label = f'本人{who_name}' if who_name else '本人'
+    births = suspicious.birth_list(ids, label)
+    for nm, pid in (family or []):
+        births += suspicious.birth_list([pid], f'家属{nm}') if pid else []
+    return births, family
 
 
 COLS = [('status', '情况'), ('name', '户名'), ('bank', '银行'), ('account', '账号'), ('card', '卡号'),
@@ -649,7 +677,8 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
     def step(what, k, n):
         if progress:
             progress(f'清洗银行流水 · {short} · {what}', k, n)
-    r = summarize(paths, log, who_name if fill_name else '', step, cancel) if paths else None
+    r = summarize(paths, log, who_name if fill_name else '', step, cancel,
+                  person_dir=person_dir if flow_sub else None) if paths else None
     n = 0
     if tidy and r:
         renamed = {}
@@ -945,7 +974,8 @@ def _job_summary(person_dir, flow_sub, fill_name, summary):
     who = who_name or os.path.basename(os.path.normpath(person_dir))
     out = os.path.join(flow_dir, f'{SUMMARY_PREFIX}{who}.xlsx')
     paths = flow_files(flow_dir)
-    r = summarize(paths, logs.append, who_name if fill_name else '') if paths else None
+    r = summarize(paths, logs.append, who_name if fill_name else '',
+                  person_dir=person_dir if flow_sub else None) if paths else None
     if summary and r and r['accounts']:
         write_xlsx(r, out, who)
     else:

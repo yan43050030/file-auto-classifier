@@ -1175,5 +1175,5 @@ def test_phase4_gui_mapping_thresholds_package(win, app, tmp_path, monkeypatch):
     win.spin_sus['big'].setValue(200000)
     assert conf.load_config()['sus_rules']['big'] == 200000 and suspicious.rules()['big'] == 200000
     win.spin_sus['big'].setValue(suspicious.DEFAULTS['big'])
-    assert len(win._fv_flag_btns) == len(suspicious.KINDS) == 4
+    assert len(win._fv_flag_btns) == len(suspicious.KINDS) == 5
     assert win.btn_pkg.window() is win._dlg_fix and win.btn_fv_fix.toolTip()

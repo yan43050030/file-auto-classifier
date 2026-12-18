@@ -67,3 +67,22 @@ def find_ids(text: str):
             # 避免把 18 位号的子串当成 15 位号:上面的负向断言已保证边界
             found.append(v)
     return found
+
+
+def birth_of(s: str):
+    """通过校验的身份证号 → (出生日期 date, 是否 15 位老号码);不是有效身份证号返回 (None, False)。
+
+    15 位号码只校验省份和日期合理性、没有校验位,容易和账号、单据号撞上,调用方要标「待核」。
+    """
+    from datetime import date
+    s = re.sub(r'\s', '', str(s or '')).upper()
+    if valid_id18(s):
+        ymd = s[6:14]
+    elif valid_id15(s):
+        ymd = '19' + s[6:12]
+    else:
+        return None, False
+    try:
+        return date(int(ymd[:4]), int(ymd[4:6]), int(ymd[6:8])), len(s) == 15
+    except ValueError:
+        return None, False

@@ -42,7 +42,8 @@ def test_screen_and_sheet(tmp_path):
     (flow / '理财卡.csv').write_bytes(wealth_csv())     # 王五的理财往返:不列
     r = accounts.summarize(sorted(str(p) for p in flow.iterdir()), who_name='张三')
     c = r['suspicious_counts']
-    assert c == {'大额存取现': 2, '和不常往来个人的大额转账': 1, '节日前后给个人的转账': 2, '大额消费(房产、车辆等)': 0}, c
+    assert c == {'大额存取现': 2, '和不常往来个人的大额转账': 1, '节日前后给个人的转账': 2, '大额消费(房产、车辆等)': 0,
+                 '生日转账': 0}, c
     whys = {x['counterpart'] or x['why']: x['why'] for x in r['suspicious']}
     assert '赵六' in whys and '只往来 1 笔' in whys['赵六']
     assert '春节前（2024-02-10）' in whys['孙八'] and '8888（吉利数）' in whys['孙八']
