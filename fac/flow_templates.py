@@ -101,6 +101,8 @@ def install():
     global _installed
     if _installed:
         return
+    from . import pdf_flow
+    pdf_flow.install()                    # 带文字层的 PDF 流水也能识别
     from .flowcore import statement_parser as SP
     orig = SP.parse_statement
 

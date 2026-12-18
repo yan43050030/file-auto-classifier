@@ -44,7 +44,7 @@ def engine_tag():
         from . import VERSION
         h = hashlib.sha1(VERSION.encode('utf-8'))
         here = os.path.dirname(os.path.abspath(__file__))
-        for rel in ('flowcore/statement_parser.py', 'flowcore/quick_tools.py', 'parse_cache.py'):
+        for rel in ('flowcore/statement_parser.py', 'flowcore/quick_tools.py', 'parse_cache.py', 'pdf_flow.py'):
             try:
                 with open(os.path.join(here, rel), 'rb') as fp:
                     h.update(fp.read())

@@ -36,7 +36,7 @@ _SKIP_DIRS = (TIDY_DIR, ORIG_DIR)
 
 class Cancelled(Exception):
     """清洗过程中点了「取消」(在两份文件之间停下,正在写的文件不会写一半)。"""
-FLOW_EXTS = ('.xlsx', '.xlsm', '.xls', '.csv', '.txt', '.htm', '.html', '.et')
+FLOW_EXTS = ('.xlsx', '.xlsm', '.xls', '.csv', '.txt', '.htm', '.html', '.et', '.pdf')
 _MAX_BYTES = 200 * 1024 * 1024
 
 
@@ -276,9 +276,22 @@ def _quality(meta, records):
              meta.get('mapping_source') or 'auto', meta.get('mapping_source') or ''),
          'signature': meta.get('signature') or ''}
     q['inner_dup_groups'], q['inner_dup_rows'] = _inner_dups(records)
+    q['pdf_image_pages'] = list(meta.get('pdf_image_pages') or [])
     n, ok = q['balance_checked'] or 0, q['balance_ok'] or 0
     q['doubtful'] = bool(n >= 5 and ok < n * 0.8 and not chk.get('gaps_between_days'))
     return q
+
+
+def _pages_text(pages):
+    """[1, 2, 3, 5] → '1-3、5'。"""
+    out, i = [], 0
+    while i < len(pages):
+        j = i
+        while j + 1 < len(pages) and pages[j + 1] == pages[j] + 1:
+            j += 1
+        out.append(str(pages[i]) if i == j else f'{pages[i]}-{pages[j]}')
+        i = j + 1
+    return '、'.join(out)
 
 
 # ---------- 开户信息 ----------
@@ -648,7 +661,9 @@ def write_xlsx(r, path, who=''):
                         f'文件里有 {q["inner_dup_groups"]} 组完全相同的行(多出 {q["inner_dup_rows"]} 笔),照常计入;'
                         '可能是银行分页导出重复,也可能真有几笔一样的,请核对',
                         q.get('direction_unsure') and f'{q["direction_unsure"]} 笔推断不出收支方向,暂按收入计',
-                        q.get('doubtful') and '余额大多对不上,可能认错了列:在「流水查看」页选中这份流水的一笔,点「🛠 纠正认列」'
+                        q.get('doubtful') and '余额大多对不上,可能认错了列:在「流水查看」页选中这份流水的一笔,点「🛠 纠正认列」',
+                        q.get('pdf_image_pages') and
+                        f'PDF 第 {_pages_text(q["pdf_image_pages"])} 页是图片(扫描页),没有文字层,这几页的交易未计入'
                         ] + (f.get('warnings') or [])
                 bal = (f'{q["balance_ok"]}/{q["balance_checked"]}' if q.get('balance_checked') else '')
                 fs.append([f['file'], '交易流水', f'{f["rows"]} 笔', bal, q.get('direction_source') or '',
