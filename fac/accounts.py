@@ -31,7 +31,9 @@ TIDY_SUFFIX = '_整理'
 ORIG_DIR = '流水原件'            # 流水整理前的原件留底
 UNCLS = '未分类'                 # 归档库里没认出是谁的文件:里面的流水也整理,但不写账户汇总表
 GEN_SHEETS = ('整理后流水', '对手透视', '透视数据', '透视表')
-_SKIP_DIRS = (TIDY_DIR, ORIG_DIR)
+DUP_KIND = '重复流水'           # 「文件情况」页里副本 / 节选的类型(不再整理)
+COPY_DIR = '重复副本'           # 体检里挪副本去的子文件夹(不读、不整理)
+_SKIP_DIRS = (TIDY_DIR, ORIG_DIR, COPY_DIR)
 
 
 class Cancelled(Exception):
@@ -360,6 +362,8 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
 
     parsed, opened, file_rows, flow_paths, dup_paths = [], [], [], [], []
     seen_digest = {}
+    seen_path = {}
+    same_bytes = {}                # 字节完全相同的文件 → 先读到的那份
     flow_digest = {}               # sha1 → 这份流水的识别结果(整理 / 透视表直接用,不再读一遍)
     by_path = {}
     for k, path in enumerate(paths):
@@ -377,10 +381,12 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
             file_rows.append({'file': name, 'ok': False,
                               'error': f'与 {seen_digest[h]} 内容相同,未重复计算'})
             if h in flow_digest:
-                dup_paths.append(path)        # 同样是流水:照样整理,只是不重复计算
+                dup_paths.append(path)        # 同样是流水:不重复计算,也不单独整理(见「重复流水文件」页)
                 by_path[path] = flow_digest[h]
+                same_bytes[path] = seen_path[h]
             continue
         seen_digest[h] = name
+        seen_path[h] = path
         from . import parse_cache
         p = parse_cache.parse_flow(name, b, h)
         if p.res:
@@ -404,6 +410,7 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
             file_rows.append({'file': name, 'ok': False, 'error': why})
 
     quality = {p.filename: _quality(p.res.meta, p.res.records) for p in parsed if p.res}
+    dup_groups, copy_of, digests = _dup_groups(flow_paths + dup_paths, by_path, same_bytes, log)
     fuzzy = []
     dropped = _dedupe(parsed, fuzzy)
     fz_n = Counter(x['file'] for x in fuzzy)
@@ -415,6 +422,17 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
             f['fuzzy_dup'] = fz_n.get(f['file'], 0)
         if f['file'] in quality:
             f['quality'] = quality[f['file']]
+    for f in r['files'] + file_rows:
+        if f['file'] in digests:
+            f['digest'] = digests[f['file']]
+        if f['file'] in copy_of:
+            f['copy_of'] = copy_of[f['file']]
+    for p_ in dup_paths:              # 字节相同的副本:「文件情况」页照样列出,写明是谁的副本
+        nm = os.path.basename(p_)
+        if nm in copy_of:
+            for f in file_rows:
+                if f['file'] == nm and not f['ok']:
+                    f['ok'], f['kind'], f['rows'] = True, DUP_KIND, len(by_path[p_].records)
     files = r['files'] + file_rows
 
     accts = r['accounts']
@@ -503,8 +521,36 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
     return {'accounts': accts, 'total': t, 'files': files, 'flow_paths': flow_paths, 'fuzzy_dups': fuzzy,
             'suspicious': sus, 'suspicious_counts': sus_counts,
             'parsed_by_path': by_path,
-            'dup_paths': dup_paths,
+            'dup_paths': dup_paths, 'dup_groups': dup_groups,
+            'tidy_paths': [p_ for p_ in flow_paths + dup_paths if os.path.basename(p_) not in copy_of],
             'between': r.get('between') or []}
+
+
+def _dup_groups(paths, by_path, same_bytes, log=None):
+    """同一个人的几份流水里,哪几份其实是同一份(副本 / 节选)。
+    返回 (分组, {副本文件名: 原件文件名}, {文件名: 内容指纹})。出错不影响汇总。"""
+    from . import dupfiles
+    files, digests = [], {}
+    for p_ in paths:
+        v = by_path.get(p_)
+        if v is None:
+            continue
+        digests[os.path.basename(p_)] = dupfiles.content_digest(dupfiles.fingerprints(v.records))
+        if v.meta.get('pdf_image_pages'):
+            continue                # 有扫描页没读进来:看到的只是一部分,不能说它是别人的副本 / 节选
+        files.append({'path': p_, 'name': os.path.basename(p_), 'records': v.records, 'meta': v.meta,
+                      'tidied': _is_tidied_path(p_), 'same_bytes_as': same_bytes.get(p_)})
+    try:
+        groups = dupfiles.find_groups(files) if len(files) > 1 else []
+    except Exception as e:
+        if log:
+            log(f'  [提示] 重复流水文件比对出错,已跳过:{e}')
+        groups = []
+    copy_of = {}
+    for g in groups:
+        for m in g['members']:
+            copy_of[m['name']] = dupfiles.describe(m, g['original']['name'])
+    return groups, copy_of, digests
 
 
 def _birthdays(person_dir, who_name, opened, log=None):
@@ -643,10 +689,16 @@ def write_xlsx(r, path, who=''):
                    '判为同一笔,只算一次(只在不同文件之间比)。如果其实是两笔不同的交易,请告知以便调整。'])
         QT._style(dw, money_cols={8}, text_cols={5, 10}, wrap_cols={1, 3})
 
+    if r.get('dup_groups'):
+        from . import dupfiles
+        dupfiles.write_sheet(wb, r['dup_groups'])
+
     fs = wb.create_sheet('文件情况')
-    fs.append(['文件', '类型', '结果', '余额对得上', '收支方向来自', '认列', '说明'])
+    fs.append(['文件', '类型', '结果', '余额对得上', '收支方向来自', '认列', '说明', '内容指纹'])
     for f in r['files']:
-        if f['ok']:
+        if f['ok'] and f.get('copy_of'):
+            fs.append([f['file'], DUP_KIND, f'{f["rows"]} 笔', '', '', '', f['copy_of'], f.get('digest', '')])
+        elif f['ok']:
             if f.get('kind') == '开户信息':
                 fs.append([f['file'], '开户信息', f'{f["rows"]} 条', '', '', '', ''])
             else:
@@ -667,7 +719,7 @@ def write_xlsx(r, path, who=''):
                         ] + (f.get('warnings') or [])
                 bal = (f'{q["balance_ok"]}/{q["balance_checked"]}' if q.get('balance_checked') else '')
                 fs.append([f['file'], '交易流水', f'{f["rows"]} 笔', bal, q.get('direction_source') or '',
-                           q.get('mapping_source') or '', ';'.join(x for x in note if x)])
+                           q.get('mapping_source') or '', ';'.join(x for x in note if x), f.get('digest', '')])
         else:
             fs.append([f['file'], '', '未计入', '', '', '', f['error']])
     QT._style(fs, wrap_cols={7}, max_width=90)
@@ -697,7 +749,7 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
     n = 0
     if tidy and r:
         renamed = {}
-        todo = r['flow_paths'] + r.get('dup_paths', [])
+        todo = r['tidy_paths']
         for k, fp in enumerate(todo):
             if cancel is not None and cancel.is_set():
                 raise Cancelled
@@ -1004,8 +1056,9 @@ def _job_summary(person_dir, flow_sub, fill_name, summary):
         return None, None, [], logs
     pv = r.get('parsed_by_path', {})
     jobs = [(fp, len(pv[fp].records) if fp in pv else 0, _fsize(fp))
-            for fp in r['flow_paths'] + r.get('dup_paths', [])]
-    light = {k: r[k] for k in ('accounts', 'total', 'files', 'between', 'flow_paths', 'fuzzy_dups') if k in r}
+            for fp in r['tidy_paths']]
+    light = {k: r[k] for k in ('accounts', 'total', 'files', 'between', 'flow_paths', 'fuzzy_dups', 'dup_groups')
+             if k in r}
     return out, light, jobs, logs
 
 

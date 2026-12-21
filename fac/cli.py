@@ -53,6 +53,8 @@ def build_parser():
                    help='整理已有文件夹:体检归档库(同步记录、跳过的大流水、没清洗的流水、旧透视表、过期汇总表、'
                         '未分类),然后处理默认勾选的各项(加 --dry-run 只体检;加 --with-claim 顺带认领未分类)')
     p.add_argument('--with-claim', action='store_true', help='配合 --checkup:顺带认领「未分类」')
+    p.add_argument('--with-dup', action='store_true',
+                   help='配合 --checkup:把重复的流水文件(副本 / 节选)挪进「银行流水/重复副本」(不删除)')
     p.add_argument('--extract-info', metavar='归档库',
                    help='人员信息表:从开户信息摘出姓名、证件号、各银行预留手机号、住址、工作单位、账号卡号,'
                         '生成《人员信息表.xlsx》')
@@ -307,6 +309,8 @@ def main(argv=None):
         if args.dry_run:
             sys.exit(0)
         keys = {it['key'] for it in scan['items'] if it['on'] and not it.get('info')}
+        if args.with_dup:
+            keys |= {it['key'] for it in scan['items'] if it['key'] == 'dup' and it['n']}
         failed = False
         if keys:
             res = checkup.run(scan, keys, summary=not args.no_account_summary, log=print)

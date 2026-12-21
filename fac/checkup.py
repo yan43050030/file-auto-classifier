@@ -26,7 +26,7 @@ from .accounts import (FLOW_SUB, SUMMARY_PREFIX, UNCLS, _is_tidied_path, flow_fi
 from .library import LEDGER_NAME, Library
 from .util import long_path
 
-KEYS = ('loose', 'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'unc_tidy', 'extract', 'claim')
+KEYS = ('loose', 'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'dup', 'unc_tidy', 'extract', 'claim')
 DEFAULT_ON = {'loose', 'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'unc_tidy', 'extract'}
 # 认领要先看清单,默认不勾
 LOOSE_DIR = '手动放入的材料'
@@ -76,8 +76,9 @@ def _ledger_root(path):
     return ''
 
 
-def _summary_files(flow_dir):
-    """账户汇总表里「文件情况」页列着的文件名;没有汇总表返回 None。"""
+def _summary_files(flow_dir, detail=None):
+    """账户汇总表里「文件情况」页列着的文件名 → 类型;没有汇总表返回 None。
+    detail 给一个 dict 时顺带填 {文件名: (说明, 内容指纹)}。"""
     try:
         names = [f for f in os.listdir(long_path(flow_dir))
                  if f.startswith(SUMMARY_PREFIX) and f.endswith('.xlsx')]
@@ -93,6 +94,9 @@ def _summary_files(flow_dir):
         for r in rows:
             if r and r[0]:
                 got[str(r[0])] = str(r[1] or '')
+                if detail is not None:
+                    detail[str(r[0])] = (str(r[6] or '') if len(r) > 6 else '',
+                                         str(r[7] or '') if len(r) > 7 else '')
         wb.close()
         return got
     except Exception:
@@ -128,10 +132,20 @@ def inspect(path, pw_path='', log=None):
     stale = []
     pend = {os.path.normcase(e['path']): e for e in load_pending(root)}
     from . import pivot as PV
+    from .accounts import DUP_KIND
+    by_digest = {}
     for pdir in persons:
         fd = os.path.join(pdir, FLOW_SUB)
-        listed = _summary_files(fd)
+        det = {}
+        listed = _summary_files(fd, det)
         flows = flow_files(fd)
+        for f in flows:
+            nm = os.path.basename(f)
+            if (listed or {}).get(nm) == DUP_KIND:
+                files['dup'].append(f)
+            dg = det.get(nm, ('', ''))[1]
+            if dg and (listed or {}).get(nm) != DUP_KIND:
+                by_digest.setdefault(dg, []).append(f)
         names = {os.path.basename(f) for f in flows}
         if flows and (listed is None or set(listed) != names):
             stale.append(pdir)
@@ -158,6 +172,9 @@ def inspect(path, pw_path='', log=None):
                 files['unc_tidy'].append(f)
         files['claim'] = tables
     files['stale'] = stale
+    # 同一份流水放进了不同的人的文件夹(交易内容完全相同):只提示,不动 —— 放在谁名下要你定
+    cross = [sorted(v) for v in by_digest.values() if len({_person_of(root, f) for f in v}) > 1]
+    files['dup_cross'] = cross
     from . import regroup
     only_p = [os.path.join(root, _person_of(root, path))] if root != path else None
     files['regroup'] = regroup.plan(root, only_p)
@@ -209,6 +226,13 @@ def inspect(path, pw_path='', log=None):
         '银行流水文件夹里的文件和汇总表对不上(有新增、改名或删除):重新生成'
         + ('(' + '、'.join(os.path.basename(p) for p in stale[:4]) + (' 等' if len(stale) > 4 else '') + ')'
            if stale else ''), '账户汇总表都和流水对得上')
+    dp = files['dup']
+    add('dup', len(dp), '重复的流水文件',
+        f'{people_of(dp)} 个人的银行流水里有同一份流水的副本 / 节选(改了名、加了标记、另存了格式、筛选后另存):'
+        + '、'.join(os.path.basename(x) for x in dp[:3]) + (' 等' if len(dp) > 3 else '')
+        + '。金额本来就不会重复算,也不再单独整理;勾上后挪进各自「银行流水/重复副本」子文件夹(不删除,标记过的副本里有你的工作成果,'
+        '默认不勾)。哪份是原件、为什么,见账户汇总表「重复流水文件」页',
+        '没有重复的流水文件')
     add('unc_tidy', len(files['unc_tidy']), '「未分类」里的表格还没清洗',
         '是流水的加整理页和透视表(不知道是谁,不写账户汇总表);不是流水的不动', '「未分类」里没有要清洗的流水')
     add('extract', files['extract'], '人员信息表要更新',
@@ -217,6 +241,12 @@ def inspect(path, pw_path='', log=None):
     add('claim', len(files['claim']), '认领「未分类」',
         f'「未分类」里有 {len(files["claim"])} 份表格:按开户信息的户名 / 证件号 / 卡号认出是谁,'
         '放到那个人的「银行流水」 —— 会先列清单给你确认', '「未分类」里没有表格')
+    if cross:
+        tip = ';'.join('、'.join(f'{_person_of(root, f)}/{os.path.basename(f)}' for f in g[:3]) for g in cross[:2])
+        out.append({'key': 'dup_cross', 'n': len(cross), 'title': '同一份流水放进了不同的人的文件夹',
+                    'detail': f'{len(cross)} 组交易内容完全相同的流水分在不同的人名下:{tip}'
+                              + (' 等' if len(cross) > 2 else '') + '。请核对该放在谁名下,把多余的挪走(不会自动处理)',
+                    'on': False, 'info': True})
     if pw_path:
         from .pipeline import pw_book_risk
         risk = pw_book_risk(pw_path, root)
@@ -348,6 +378,19 @@ def _run(scan, keys, summary=True, log=print, progress=None, cancel=None, monito
         st = Library(root, log).sync(cancel)
         res['synced'] = st
         log(f'同步归档记录:挪动 / 改名 {st["moved"]} 个,已删除 {st["gone"]} 个,手动放进来的 {st["unregistered"]} 个。')
+    if 'dup' in keys and files.get('dup'):
+        from . import dupfiles
+        moved = files['dup']
+        dupfiles.move_copies(root, moved, log)
+        files = dict(files)
+        stale_now = set(files.get('stale') or [])
+        for f in moved:
+            stale_now.add(os.path.join(root, _person_of(root, f)))
+        files['stale'] = sorted(stale_now)
+        gone = set(moved)
+        for k in ('pending', 'untidied', 'pivot', 'unc_tidy'):
+            files[k] = [f for f in files.get(k) or [] if f not in gone]
+        keys |= {'stale'}
     only = set()
     for k in ('pending', 'untidied', 'pivot', 'unc_tidy'):
         if k in keys:
