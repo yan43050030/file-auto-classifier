@@ -123,3 +123,28 @@ def test_archive_auto_claims_opening_and_flows_of_two_banks(tmp_path):
     assert any(d['via'] == '按开户信息认领' for d in got['doubts'])
     st = Library(str(out)).sync()
     assert st['gone'] == 0 and st['unregistered'] == 0
+
+
+def test_same_name_with_and_without_id_merged(tmp_path):
+    """一份开户信息只写户名「哈某某」(没证号),另一份同名带证号:两份都归到带证号的那个人,不报错。"""
+    import io
+    import openpyxl
+    lib, unc = _lib(tmp_path)
+
+    def book(rows):
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(['户名', '证件号码', '账号', '开户行', '开户日期'])
+        for r in rows:
+            ws.append(r)
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+    (unc / '工行开户信息.xlsx').write_bytes(book([['哈某某', ID, '6222000011110001', '工商银行某支行', '2015-01-01']]))
+    (unc / '农行开户信息.xlsx').write_bytes(book([['哈某某', '', '6228000011110002', '农业银行某支行', '2016-01-01']]))
+    (unc / '农行明细.csv').write_bytes(simple_csv('', '6228000011110002',
+                                               [('2024-01-02', '10:00:00', '100', '', '100', '李四', '6222', '转账')]))
+    pl = C.plan(str(lib), log=lambda m: None)
+    got = {i['rel'].split(os.sep)[-1]: i['folder'] for i in pl['items']}
+    assert got == {'工行开户信息.xlsx': f'哈某某_{ID}', '农行开户信息.xlsx': f'哈某某_{ID}',
+                   '农行明细.csv': f'哈某某_{ID}'}, (got, pl['left'])

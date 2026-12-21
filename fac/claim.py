@@ -131,14 +131,16 @@ def plan(root, log=print):
     for k, y in persons.items():
         if y['id'] and y['name']:
             named.setdefault(y['name'], []).append(k)
+    alias = {}
     for k in [k for k, y in persons.items() if not y['id']]:
         cands = named.get(persons[k]['name'], [])
         if len(cands) == 1:
+            # 并过去以后,原来的键要记下去向,后面查开户信息 / 流水时才找得到
             persons[cands[0]]['accts'] |= persons.pop(k)['accts']
-    alias = {}
-    for k in list(persons):
-        if k[0] == 'name' and k[1] in named and len(named[k[1]]) == 1:
-            alias[k] = named[k[1]][0]
+            alias[k] = cands[0]
+    for nm, ks in named.items():
+        if len(ks) == 1:
+            alias.setdefault(('name', nm), ks[0])
     for k, y in persons.items():
         for a in y['accts']:
             by_acct.setdefault(a, set()).add(k)
