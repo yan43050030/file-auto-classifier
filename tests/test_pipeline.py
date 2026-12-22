@@ -406,3 +406,21 @@ def test_library_people_skips_duplicate_names(tmp_path):
     for n in (f'张三_{ID_A}', f'张三_{ID_B}', '李四', '未分类', ID_A):
         (tmp_path / n).mkdir()
     assert library_people(str(tmp_path)) == [('李四', '')]
+
+
+def test_archive_name_not_like_unit_not_prefixed(tmp_path):
+    """压缩包名不像来源单位(「台账」)时不加【台账】前缀:看包里的文件夹,写着银行的用它,都没有就不加。"""
+    src = tmp_path / 'in'
+    src.mkdir()
+    with zipfile.ZipFile(src / '台账.zip', 'w') as z:
+        z.writestr('张三_户籍.txt', 'a')
+        z.writestr('工商银行/张三_流水.txt', 'b')
+    with zipfile.ZipFile(src / '建设银行反馈.zip', 'w') as z:
+        z.writestr('李四_流水.txt', 'c')
+    out = tmp_path / 'out'
+    run(JobOptions([str(src)], str(out), Roster.from_text(ROSTER), intelligent=False, unit_mode='category'))
+    names = {p.name for p in out.rglob('*.txt') if not p.name.startswith('分类日志')}
+    assert '张三_户籍.txt' in names, names
+    assert '【工商银行】张三_流水.txt' in names, names
+    assert '【建设银行反馈】李四_流水.txt' in names, names
+    assert not any('台账' in n for n in names), names

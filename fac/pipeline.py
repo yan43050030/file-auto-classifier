@@ -143,6 +143,30 @@ def _looks_like_person(part):
                 or re.search(r'\d{15,18}', part))
 
 
+# 来源单位名里常见的机构字样:有这些才把压缩包 / 文件夹名当成【单位】加在文件名前面
+_UNIT_WORD = re.compile(r'单位|局|厅|委|院|所|署|队|站|中心|公司|集团|行|社|保险|证券|基金|平台|支付|'
+                        r'反馈|回函|回复|回执|协查|调证|调取结果|查询结果')
+
+
+def _unit_like(s):
+    """像来源单位(银行、某某局、某某公司、某某反馈……);「台账」「案件材料」「汇总」这类不算。"""
+    if not s or find_ids(s) or re.search(r'\d{15,18}', s):       # 「张三_1101…」是人,不是单位
+        return False
+    from .doctype import _source_says
+    return bool(_source_says(s) or _UNIT_WORD.search(s))
+
+
+def _label_unit(unit, rel_dir=''):
+    """文件名前面加的【单位】:压缩包名像来源单位就用它;不像(「台账」之类)就看压缩包里的文件夹,
+    哪一层写着银行、某某局就用哪层;都不像就不加前缀。
+    (归档记录、反馈核对表里的来源单位仍记压缩包名,和以前导入的对得上。)"""
+    parts = [unit] + [x for x in re.split(r'[\\/]+', rel_dir or '') if x and x != '.']
+    for x in parts:
+        if _unit_like(x):
+            return x
+    return ''
+
+
 def _unit_from_path(parts, root_name):
     """散放材料的来源单位:路径里哪一层写着来源(银行、某某局……)就用哪层;
     都没写的用第一层不像人名的子文件夹(通常就是当初的压缩包名,和导入压缩包时一致);
@@ -333,6 +357,8 @@ def run_job(opts: JobOptions, log, progress, ask_password,
     # 归档库:输出目录里已有的人员/企业文件夹 + 历次归档记录(支持反复导入新反馈)
     lib = Library(opts.out_dir, log=tee)
 
+    label_of = {}        # 文件 → 文件名前面加的【单位】(压缩包名不像来源单位时看里面的文件夹,都不像就不加)
+
     def place(src, fname, unit, folder, move, sub='', category='', auto=''):
         """把 src 放入 out/folder[/…],按 unit_mode 组织。返回是否实际放入。
 
@@ -340,7 +366,9 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         unit_mode=subfolder: 人员/[疑似空值/]单位/文件名(旧方式)
         核对表始终计在 folder(此人)名下。"""
         folder = lib.resolve(folder)
-        name, label, date = _target_name(fname, unit, folder, opts)
+        name, label, date = _target_name(fname, unit, folder, opts, label_of.get(src, unit))
+        if opts.unit_mode == 'subfolder':
+            label = label or unit
         cat = ''
         if opts.unit_mode == 'category':
             if folder in SPECIAL_FOLDERS:
@@ -493,6 +521,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                     fp = os.path.join(root, f)
                     all_files.append((fp, f, unit))
                     ctx_of[fp] = ' '.join(x for x in (rel_dir if rel_dir != '.' else '', unit) if x)
+                    label_of[fp] = _label_unit(unit, rel_dir)
                     dir_of[fp] = rel_dir if rel_dir != '.' else ''
         # 非压缩包的直接文件也加入分类
         loose_root = {}
@@ -500,6 +529,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             all_files.append((fp, os.path.basename(fp), unit))
             ctx_of[fp] = ' '.join(x for x in (ctx, unit) if x)
             dir_of[fp] = ctx or ''
+            label_of[fp] = _label_unit(unit, os.path.relpath(os.path.dirname(fp), root))
             loose_root[fp] = root
 
         # 内容匹配对"名单 + 智能识别 + 证号兜底"都有用,不再要求名单非空
@@ -680,7 +710,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 item.category = detect_category(item.src, item.fname, item.unit)
             if opts.short_names and item.targets:
                 item.new_name = _target_name(item.fname, item.unit,
-                                             item.targets[0], opts)[0]
+                                             item.targets[0], opts, label_of.get(item.src, item.unit))[0]
 
         # ---- 4. 预览确认(试运行) ----
         if opts.preview and confirm_cb is not None:
@@ -1018,11 +1048,14 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
             f'改动前的原件在各人「{CAT_FLOW}/流水原件」里。')
 
 
-def _target_name(fname, unit, folder, opts):
+def _target_name(fname, unit, folder, opts, label_unit=None):
     """计算存放时的文件名。返回 (文件名, 单位标签, 重名时可补的日期)。
 
     开启精简:「【精简单位】信息_姓名_证号.ext」;单位精简后为空就不加前缀。
-    未开启:原样「【单位】原文件名」(按 unit_mode)。"""
+    未开启:原样「【单位】原文件名」(按 unit_mode)。
+    label_unit:文件名前面实际加的单位(见 _label_unit);None 时用 unit。"""
+    if label_unit is not None:
+        unit = label_unit
     label, date = unit or '', ''
     name = fname
     if opts.short_names:
