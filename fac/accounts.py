@@ -1094,6 +1094,7 @@ class FlowMonitor:
         self.per_row = 0.0015         # 秒 / 笔,随实际速度校准
         self.workers = 1
         self.version = 0
+        self.defer_all = False        # 大流水先搁置:新来的大流水一律跳过(记进待整理清单)
 
     def estimate(self, nrec):
         return 4 + nrec * self.per_row
@@ -1105,6 +1106,8 @@ class FlowMonitor:
                                 'rows': nrec, 'size': size, 'status': '等待', 'start': None,
                                 'end': None, 'added': time.time()}
             self._order.append(path)
+            if self.defer_all:
+                self._skip.add(path)
             self.version += 1
 
     def set(self, path, status):
@@ -1131,6 +1134,20 @@ class FlowMonitor:
                     self._skip.add(p)
                     j['status'] = '跳过中' if j['status'] == '进行中' else j['status']
             self.version += 1
+
+    def defer_all_now(self):
+        """界面点「大流水先搁置」:正在等 / 正在整理的都跳过,之后再来的也跳过。返回这次跳过几份。"""
+        with self._lock:
+            self.defer_all = True
+            n = 0
+            for p, j in self._jobs.items():
+                if j['status'] in ('等待', '进行中'):
+                    self._skip.add(p)
+                    if j['status'] == '进行中':
+                        j['status'] = '跳过中'
+                    n += 1
+            self.version += 1
+            return n
 
     def take_skips(self):
         with self._lock:

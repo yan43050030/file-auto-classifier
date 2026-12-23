@@ -111,6 +111,8 @@ def build_parser():
                    help='一个 Excel 含多人数据时按行拆分,每人一份')
     p.add_argument('--dedup', action='store_true',
                    help='同一人员文件夹内按内容去重(跨单位重复反馈只留一份)')
+    p.add_argument('--defer-big', action='store_true',
+                   help='大流水(2 万笔以上)先搁置:这次不整理,记进待整理清单,以后用 --tidy-pending 整理')
     p.add_argument('--no-kick-dups', action='store_true',
                    help='不踢重复(默认:同一人名下内容相同的只留一份,其余放「重复副本」或不存放)')
     p.add_argument('--pw-file', action='append', default=[], metavar='txt',
@@ -413,7 +415,7 @@ def main(argv=None):
         auto_claim=not args.no_auto_claim,
         unit_mode=args.unit_mode,
         content_match=args.content_match, split_excel=args.split_excel,
-        dedup=args.dedup, kick_dups=not args.no_kick_dups,
+        dedup=args.dedup, kick_dups=not args.no_kick_dups, defer_big=args.defer_big,
         auto_pw_txt=args.auto_pw_txt and not args.no_auto_pw_txt, pw_files=args.pw_file,
         delete_ok=args.delete_ok,
         intelligent=not args.no_smart,

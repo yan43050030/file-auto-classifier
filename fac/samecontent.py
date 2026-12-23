@@ -15,7 +15,7 @@ import zipfile
 
 from .util import long_path
 
-_MAX = 60 * 1024 * 1024
+_MAX = 8 * 1024 * 1024        # 再大的(几万笔的流水)只按字节比:读内容太慢;流水的副本另按交易比(dupfiles)
 _EXCEL = ('.xlsx', '.xlsm')
 _XLS = ('.xls', '.et')
 _TEXT = ('.txt', '.csv', '.htm', '.html', '.xml', '.json', '.md')
@@ -114,10 +114,15 @@ def content_key(path):
     """内容摘要;读不了返回 None。读得出内容的以 'c:' 开头,其余按字节以 'b:' 开头。"""
     try:
         size = os.path.getsize(long_path(path))
-        if size > _MAX:
-            return None
         with open(long_path(path), 'rb') as fp:
-            raw = fp.read()
+            raw = fp.read() if size <= _MAX else None
+        if raw is None:
+            import hashlib as _hl
+            h = _hl.sha1()
+            with open(long_path(path), 'rb') as fp:
+                for chunk in iter(lambda: fp.read(1 << 20), b''):
+                    h.update(chunk)
+            return 'b:' + h.hexdigest()[:16]
     except OSError:
         return None
     ext = os.path.splitext(path)[1].lower()

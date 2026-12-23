@@ -30,7 +30,8 @@ DEFAULTS = {
     'content_match': False,
     'split_excel': False,
     'dedup': False,
-    'kick_dups': True,           # 重复的踢出去(同一人名下内容相同的只留一份,其余进「重复副本」)
+    'kick_dups': True,
+    'defer_big': False,          # 大流水先搁置(归档时不整理,记进待整理清单)           # 重复的踢出去(同一人名下内容相同的只留一份,其余进「重复副本」)
     'auto_pw_txt': False,        # txt 也当候选密码本(默认关:txt 常常就是反馈材料)
     'pw_file': '',
     'delete_ok': False,

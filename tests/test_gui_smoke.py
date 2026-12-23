@@ -719,9 +719,33 @@ def test_result_bar_after_person_job(win, tmp_path):
 
 
 def test_log_toggle(win):
-    assert not win.log.isVisibleTo(win)
+    """详细日志是单独的窗口:不挤占主界面;着色、只看提示和错误、新的在最下面。"""
+    assert not win._log_dlg.isVisible()
     win.btn_log.setChecked(True)
-    assert win.log.isVisibleTo(win) and win._gather_cfg()['log_open'] is True
+    assert win._log_dlg.isVisible() and win._gather_cfg()['log_open'] is True
+    win._append_log_lines(['开始', '  [提示] 某文件读不了', '  [错误] 解压失败 x.zip', '  [重复] a.txt 跳过'])
+    t = win.log.toPlainText()
+    assert t.index('开始') < t.index('解压失败')
+    win.ck_log_brief.setChecked(True)
+    t = win.log.toPlainText()
+    assert '开始' not in t and '读不了' in t and '解压失败' in t and 'a.txt' not in t
+    win.ck_log_brief.setChecked(False)
+    assert '开始' in win.log.toPlainText()
+    win.btn_log.setChecked(False)
+    assert not win._log_dlg.isVisible()
+
+
+def test_defer_big_button(win):
+    from fac.accounts import FlowMonitor
+    win._flow_mon = FlowMonitor()
+    win._flow_mon.add('/x/a.xlsx', '张三', 50000, 9 << 20)
+    win._flow_mon.add('/x/b.xlsx', '张三', 30000, 6 << 20)
+    win._flow_mon.set('/x/a.xlsx', '进行中')
+    win._defer_big()
+    assert win._flow_mon.take_skips() == {'/x/a.xlsx', '/x/b.xlsx'}
+    win._flow_mon.add('/x/c.xlsx', '李四', 40000, 8 << 20)            # 之后再来的也搁置
+    assert win._flow_mon.take_skips() == {'/x/c.xlsx'}
+    assert not win.btn_defer.isEnabled()
 
 
 def test_sync_button_on_library(win, app, tmp_path, monkeypatch):

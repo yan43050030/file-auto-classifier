@@ -302,6 +302,14 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.clicked.connect(self._cancel_job)
         btn_row.addWidget(self.btn_cancel)
+        self.btn_defer = QPushButton('⏸ 大流水先搁置')
+        self.btn_defer.setToolTip('等不及了:2 万笔以上(或 3 MB 以上)的大流水先不整理 ——\n'
+                                  '正在整理的停下、文件恢复原样,还没开始的和后面再遇到的都不做,其余照常做完。\n'
+                                  '搁置的记在归档库的待整理清单里:以后在「工作台」卡片「跳过的大流水」\n'
+                                  '或「🩺 体检 / 补做」里点一下就接着整理。账户汇总照常把它们算进去。')
+        self.btn_defer.clicked.connect(self._defer_big)
+        self.btn_defer.setVisible(False)
+        btn_row.addWidget(self.btn_defer)
         self.btn_big = QPushButton('⏳ 大流水')
         self.btn_big.setToolTip('打开「大流水清洗」小窗:看每份大流水的预计用时、进度,不想等可以选择跳过。')
         self.btn_big.clicked.connect(self._show_big_dialog)
@@ -315,11 +323,13 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         self.lbl_plan.setStyleSheet(f'color:{TEXT_SEC};font-size:12px;')
         pv.addWidget(self.lbl_plan)
         self.progress = QProgressBar()
-        self.progress.setFixedHeight(8)
+        self.progress.setFixedHeight(10)
+        self.progress.setTextVisible(False)        # 百分比写在下面那行字里,条上不挤字
         self.progress.setVisible(False)
         pv.addWidget(self.progress)
         self.lbl_prog = QLabel('')
-        self.lbl_prog.setStyleSheet(f'color:{TEXT_SEC};font-size:12px;')
+        self.lbl_prog.setWordWrap(True)
+        self.lbl_prog.setStyleSheet('color:#1F2937;font-size:13px;')
         self.lbl_prog.setVisible(False)
         pv.addWidget(self.lbl_prog)
         btn_row.addLayout(pv, 1)
@@ -360,23 +370,13 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         self.btn_res_report.clicked.connect(self._open_report)
         self.btn_res_report.setEnabled(False)
         rr.addWidget(self.btn_res_report)
-        self.btn_log = QPushButton('详细日志 ▾')
+        self.btn_log = QPushButton('详细日志 ↗')
+        self.btn_log.setToolTip('在单独的窗口里看每一步(可拉大、可只看提示和错误)')
         self.btn_log.setCheckable(True)
         self.btn_log.toggled.connect(self._toggle_log)
         rr.addWidget(self.btn_log)
         rl.addLayout(rr)
-        # QPlainTextEdit + 行数上限:文件特别多时日志也不会把界面拖慢
-        # (完整日志另存于输出目录的 分类日志_*.txt)
-        self.log = QPlainTextEdit()
-        self.log.setReadOnly(True)
-        self.log.setMaximumBlockCount(5000)
-        self.log.setStyleSheet(
-            f'QPlainTextEdit{{font-family:Consolas,"Microsoft YaHei UI";'
-            f'font-size:12px;background:{CARD_BG};border:1px solid {BORDER};'
-            f'border-radius:6px;padding:8px;}}')
-        self.log.setMinimumHeight(140)
-        self.log.setVisible(False)
-        rl.addWidget(self.log, 1)
+        self._build_log_window()
         main.addWidget(gb, 0)
         self._result_bar = gb
 
@@ -728,6 +728,13 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                       '· 同一份银行流水的副本 / 节选也挪进「重复副本」,只整理原件。\n'
                       '都不删除。')
         self._ck['kick_dups'] = cb
+        gl.addWidget(cb)
+        cb = QCheckBox('大流水先搁置(2 万笔以上只记下来,以后再整理)')
+        cb.setChecked(False)
+        cb.setToolTip('大流水整理(加整理页、透视表)几万笔要一两分钟一份。勾上后归档时先不整理它们,\n'
+                      '只记进待整理清单,账户汇总照常算进去;以后在「工作台」或「🩺 体检 / 补做」里接着整理。\n'
+                      '不勾也可以在处理过程中点「⏸ 大流水先搁置」。')
+        self._ck['defer_big'] = cb
         gl.addWidget(cb)
         gl.addWidget(self._hint('账户汇总表、流水整理、人员信息表、先预览清单这几项在主界面右边直接勾。'))
         r = QHBoxLayout(); r.setSpacing(6)
@@ -1343,9 +1350,114 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             m.addAction('不用密码本', lambda: self.txt_pwfile.setText(''))
         m.exec(self.btn_pw.mapToGlobal(self.btn_pw.rect().bottomLeft()))
 
+    # ---------- 详细日志:单独的窗口(不挤占主界面,可拉大、可筛选) ----------
+
+    def _build_log_window(self):
+        self._log_lines = []                 # 原始日志行(筛选时按它重画)
+        dlg = QDialog(self, Qt.Window)
+        dlg.setWindowTitle('详细日志')
+        dlg.resize(860, 520)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(10, 10, 10, 10)
+        bar = QHBoxLayout(); bar.setSpacing(8)
+        self.ck_log_brief = QCheckBox('只看提示和错误')
+        self.ck_log_brief.setToolTip('只显示红色的错误和橙色的提示,其余的先藏起来(不会丢)')
+        self.ck_log_brief.toggled.connect(lambda _v: self._redraw_log())
+        bar.addWidget(self.ck_log_brief)
+        self.ck_log_follow = QCheckBox('自动滚到最新')
+        self.ck_log_follow.setChecked(True)
+        self.ck_log_follow.setToolTip('取消后可以停在上面慢慢看,新日志照常记下')
+        bar.addWidget(self.ck_log_follow)
+        bar.addStretch()
+        b = QPushButton('复制全部')
+        b.setToolTip('把这次的全部日志复制到剪贴板(发给开发看时用)')
+        b.clicked.connect(lambda: QApplication.clipboard().setText('\n'.join(self._log_lines)))
+        bar.addWidget(b)
+        b = QPushButton('打开日志文件夹')
+        b.setToolTip('每次运行的完整日志另存为输出目录里的「分类日志_时间.txt」')
+        b.clicked.connect(self._open_out)
+        bar.addWidget(b)
+        lay.addLayout(bar)
+        hint = QLabel('最新的在最下面。红色是错误,橙色是提示,灰色是跳过 / 重复的文件。')
+        hint.setStyleSheet(f'color:{TEXT_SEC};font-size:12px;')
+        lay.addWidget(hint)
+        # QPlainTextEdit + 行数上限:文件特别多时日志也不会把界面拖慢
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(5000)
+        self.log.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        self.log.setStyleSheet(
+            f'QPlainTextEdit{{font-family:"Microsoft YaHei UI","PingFang SC",sans-serif;'
+            f'font-size:13px;background:{CARD_BG};border:1px solid {BORDER};'
+            f'border-radius:6px;padding:8px;}}')
+        lay.addWidget(self.log, 1)
+        dlg.finished.connect(lambda _r: self.btn_log.setChecked(False))
+        self._log_dlg = dlg
+
+    _LOG_STYLES = (
+        (re.compile(r'\[错误\]|失败|出错|Error|Traceback'), 'color:#B91C1C;font-weight:600;'),
+        (re.compile(r'\[提示\]|⚠|注意|跳过了整理|没整理成'), 'color:#B45309;'),
+        (re.compile(r'\[重复\]|\[已导入过\]|\[去重\]|跳过$'), 'color:#6B7280;'),
+        (re.compile(r'^(分类完成|完成|已生成|已整理|重复的踢出去)'), 'color:#15803D;font-weight:600;'),
+    )
+
+    def _log_html(self, line):
+        import html
+        esc = html.escape(line).replace('  ', '&nbsp;&nbsp;')
+        for rx, css in self._LOG_STYLES:
+            if rx.search(line):
+                return f'<span style="{css}">{esc}</span>'
+        return esc
+
+    def _log_brief(self, line):
+        return bool(self._LOG_STYLES[0][0].search(line) or self._LOG_STYLES[1][0].search(line))
+
+    def _append_log_lines(self, lines):
+        self._log_lines.extend(lines)
+        if len(self._log_lines) > 20000:
+            del self._log_lines[:len(self._log_lines) - 20000]
+        if self.ck_log_brief.isChecked():
+            lines = [x for x in lines if self._log_brief(x)]
+        if not lines:
+            return
+        sb = self.log.verticalScrollBar()
+        at_end = sb.value() >= sb.maximum() - 4
+        self.log.appendHtml('<br>'.join(self._log_html(x) for x in lines))
+        if self.ck_log_follow.isChecked() or at_end:
+            sb.setValue(sb.maximum())
+
+    def _redraw_log(self):
+        lines = self._log_lines
+        if self.ck_log_brief.isChecked():
+            lines = [x for x in lines if self._log_brief(x)]
+        self.log.clear()
+        if lines:
+            self.log.appendHtml('<br>'.join(self._log_html(x) for x in lines[-5000:]))
+        sb = self.log.verticalScrollBar()
+        sb.setValue(sb.maximum())
+
+    def _clear_log(self):
+        self._log_lines = []
+        self.log.clear()
+
     def _toggle_log(self, on):
-        self.log.setVisible(on)
-        self.btn_log.setText('详细日志 ▴' if on else '详细日志 ▾')
+        self.btn_log.setText('详细日志 ✕' if on else '详细日志 ↗')
+        if on:
+            self._log_dlg.show()
+            self._log_dlg.raise_()
+            self._log_dlg.activateWindow()
+        else:
+            self._log_dlg.hide()
+
+    def _defer_big(self):
+        mon = getattr(self, '_flow_mon', None)
+        if mon is None:
+            return
+        n = mon.defer_all_now()
+        self.btn_defer.setEnabled(False)
+        self.btn_defer.setText('⏸ 已搁置大流水')
+        self._log(f'[提示] 大流水先搁置:{n} 份正在等 / 正在整理的停下,后面再遇到的也不整理;'
+                  '其余照常做完。以后在「工作台」或「🩺 体检 / 补做」里接着整理。')
 
     # ---------- 输入操作 ----------
 
@@ -2190,7 +2302,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             self._manual['person'] = bool(cfg.get('out_fixed', False)) or bool(
                 cfg.get('out_dir') and os.path.isfile(os.path.join(cfg['out_dir'], LEDGER_NAME)))
             self._manual['organize'] = bool(cfg.get('org_out_fixed', False))
-            self.btn_log.setChecked(bool(cfg.get('log_open', False)))
+            pass                    # 详细日志改成单独窗口后,打开软件时不自动弹出
             if cfg.get('roster_text'):
                 self.txt_roster.setPlainText(cfg['roster_text'] + '\n')
             self._rb_multi.button(0).setChecked(cfg.get('multi_hit','first')=='first')
@@ -2270,6 +2382,8 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         self._big_dlg.raise_()
 
     def _check_big_flows(self):
+        if not self.btn_cancel.isEnabled():
+            self.btn_defer.setVisible(False)
         mon = getattr(self, '_flow_mon', None)
         if mon is None or not mon.has_jobs():
             self.btn_big.setVisible(False)
@@ -2377,9 +2491,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             if len(buf) > 5000:          # 一次涌入太多:只显示最后一段
                 buf = [f'…(省略 {len(buf) - 5000} 行,完整内容见输出目录的日志文件)'] \
                     + buf[-5000:]
-            self.log.appendPlainText('\n'.join(buf))
-            sb = self.log.verticalScrollBar()
-            sb.setValue(sb.maximum())
+            self._append_log_lines(buf)
         if prog:
             self._apply_progress(*prog)
 
@@ -2399,7 +2511,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         self.lbl_plan.setVisible(False)
         self.progress.setValue(pct)
         self.lbl_prog.setVisible(True)
-        self.lbl_prog.setText(f'{name} {cur}/{total}')
+        self.lbl_prog.setText(f'{pct}% · {name} {cur}/{total}')
 
     # ---------- 后台交互 ----------
 
@@ -2575,11 +2687,15 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         self.progress.setVisible(True)
         self.lbl_plan.setVisible(False)
         self.lbl_prog.setVisible(True)
-        self.log.clear()
+        self._clear_log()
         self._cancel.clear()
         # 大流水清洗进度:清洗时有大流水就弹出「大流水清洗」小窗,显示预计用时、可选跳过
         from .accounts import FlowMonitor
         self._flow_mon = FlowMonitor()
+        self._flow_mon.defer_all = self._ck['defer_big'].isChecked()
+        self.btn_defer.setVisible(True)
+        self.btn_defer.setEnabled(not self._flow_mon.defer_all)
+        self.btn_defer.setText('⏸ 已搁置大流水' if self._flow_mon.defer_all else '⏸ 大流水先搁置')
         self._big_seen = False
         if getattr(self, '_big_dlg', None) is not None:
             self._big_dlg.hide()

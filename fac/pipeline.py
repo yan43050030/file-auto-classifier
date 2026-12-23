@@ -50,7 +50,8 @@ class JobOptions:
                  auto_company=True, empty_detect=False,
                  empty_max_kb=DEFAULT_MAX_KB, short_names=False,
                  account_summary=False, tidy_flows=False, lib_roster=False,
-                 extract_info=False, auto_claim=False, kick_dups=False):
+                 extract_info=False, auto_claim=False, kick_dups=False,
+                 defer_big=False):
         self.inputs = list(inputs)
         self.out_dir = out_dir
         self.roster = roster
@@ -61,7 +62,8 @@ class JobOptions:
         self.content_match = content_match
         self.split_excel = split_excel
         self.dedup = dedup
-        self.kick_dups = kick_dups      # 重复的踢出去(见 _Kicker)
+        self.kick_dups = kick_dups      # 重复的踢出去(见 kickdup)
+        self.defer_big = defer_big      # 大流水先搁置:不整理,记进待整理清单
         self.auto_pw_txt = auto_pw_txt
         self.pw_files = list(pw_files or [])
         self.delete_ok = delete_ok
@@ -1062,10 +1064,16 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
     unc = os.path.join(opts.out_dir, accounts.UNCLS)
     if opts.tidy_flows and summary.get('unclassified') and accounts.flow_files(unc):
         items.append((unc, '', False))       # 未分类里的流水也整理(没认出是谁,不写账户汇总表)
+    mon = opts.flow_monitor
+    if getattr(opts, 'defer_big', False):
+        if mon is None:
+            mon = accounts.FlowMonitor()
+        mon.defer_all = True
+        tee('大流水先搁置:2 万笔以上的这次不整理,记进待整理清单(账户汇总照常算进去)。')
     try:
         got = accounts.clean_many(items, summary=opts.account_summary, tidy=opts.tidy_flows,
                                   log=tee, progress=progress, cancel=getattr(ck, 'event', None),
-                                  workers=opts.flow_workers, monitor=opts.flow_monitor,
+                                  workers=opts.flow_workers, monitor=mon,
                                   no_summary={unc})
     except accounts.Cancelled:
         raise Cancelled
