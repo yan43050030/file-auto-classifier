@@ -231,8 +231,14 @@ def test_user_scenario_batches_marks_and_full_reimport(tmp_path):
         ids[n] = b + check_digit(b)
     roster = '\n'.join(f'{n},{ids[n]}' for n in people)
     out = tmp_path / 'out'
-    flow = lambda n, amt: xlsx(tmp_path / f'{n}{amt}.xlsx',
-                               [FLOW_HEAD] + [['2024-01-02', amt + k, '贷', 9, '某', 'x'] for k in range(5)])
+    made = {}
+
+    def flow(n, amt):
+        # 同一份只生成一次:xlsx 里带保存时间,隔一秒再生成字节就不同了(测试偶发失败的原因)
+        if (n, amt) not in made:
+            made[(n, amt)] = xlsx(tmp_path / f'{n}{amt}.xlsx',
+                                  [FLOW_HEAD] + [['2024-01-02', amt + k, '贷', 9, '某', 'x'] for k in range(5)])
+        return made[(n, amt)]
     b1 = {'第1批_工商银行.zip': {f'{n}_流水.xlsx': flow(n, 100) for n in people},
           '第1批_公安户籍.zip': {f'{n}_人口和户籍信息.txt': f'{n} 户籍地址某街道' * 3 for n in people}}
     run(b1, out, roster)

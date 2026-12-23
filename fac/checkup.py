@@ -172,6 +172,7 @@ def inspect(path, pw_path='', log=None):
                 files['unc_tidy'].append(f)
         files['claim'] = tables
     files['stale'] = stale
+    files['dup_other'] = _ledger_dups(root, [_person_of(root, path)] if root != path else None, set(files['dup']))
     # 同一份流水放进了不同的人的文件夹(交易内容完全相同):只提示,不动 —— 放在谁名下要你定
     cross = [sorted(v) for v in by_digest.values() if len({_person_of(root, f) for f in v}) > 1]
     files['dup_cross'] = cross
@@ -227,12 +228,17 @@ def inspect(path, pw_path='', log=None):
         + ('(' + '、'.join(os.path.basename(p) for p in stale[:4]) + (' 等' if len(stale) > 4 else '') + ')'
            if stale else ''), '账户汇总表都和流水对得上')
     dp = files['dup']
-    add('dup', len(dp), '重复的流水文件',
-        f'{people_of(dp)} 个人的银行流水里有同一份流水的副本 / 节选(改了名、加了标记、另存了格式、筛选后另存):'
-        + '、'.join(os.path.basename(x) for x in dp[:3]) + (' 等' if len(dp) > 3 else '')
-        + '。金额本来就不会重复算,也不再单独整理;勾上后挪进各自「银行流水/重复副本」子文件夹(不删除,标记过的副本里有你的工作成果,'
-        '默认不勾)。哪份是原件、为什么,见账户汇总表「重复流水文件」页',
-        '没有重复的流水文件')
+    do = files['dup_other']
+    allp = dp + [x[0] for x in do]
+    add('dup', len(allp), '重复的资料',
+        f'{people_of(allp)} 个人员 / 企业名下有重复的:'
+        + '、'.join(os.path.basename(x) for x in allp[:3]) + (' 等' if len(allp) > 3 else '')
+        + '。'
+        + (f'其中 {len(dp)} 份是同一份银行流水的副本 / 节选(改了名、加了标记、另存、筛选后另存;哪份是原件见账户汇总表「重复流水文件」页);'
+           if dp else '')
+        + (f'{len(do)} 个和同一人名下别的文件内容相同;' if do else '')
+        + '勾上后挪进同一位置的「重复副本」子文件夹,不删除,列进《重复资料清单》(默认不勾:标记过的副本里可能有你的工作成果)',
+        '没有重复的资料')
     add('unc_tidy', len(files['unc_tidy']), '「未分类」里的表格还没清洗',
         '是流水的加整理页和透视表(不知道是谁,不写账户汇总表);不是流水的不动', '「未分类」里没有要清洗的流水')
     add('extract', files['extract'], '人员信息表要更新',
@@ -255,6 +261,34 @@ def inspect(path, pw_path='', log=None):
                         'info': True})
     return {'kind': 'library', 'root': root, 'only_person': root != path, 'people': len(persons),
             'items': out, 'files': files, 'todo': sum(1 for it in out if it['n'] and not it.get('info'))}
+
+
+def _ledger_dups(root, only, skip):
+    """归档记录里同一人名下内容相同的文件(字节相同,或记过的内容摘要相同):留最早的,其余列出。
+    返回 [(路径, 留下的那份相对路径, 判断)]。"""
+    from .kickdup import HOW_FMT, HOW_SAME, _in_copy_dir
+    if not os.path.isfile(os.path.join(root, LEDGER_NAME)):
+        return []
+    seen, out = {}, []
+    skip = {os.path.normcase(x) for x in skip}
+    for st in Library(root).current_files().values():
+        if st['gone'] or (only and st['folder'] not in only) or _in_copy_dir(st['path']):
+            continue
+        full = os.path.join(root, st['path'])
+        if not os.path.isfile(long_path(full)) or os.path.normcase(full) in skip:
+            continue
+        hit = None
+        for kind, k in (('s', st.get('sha1')), ('c', st.get('ckey'))):
+            if k and (st['folder'], kind, k) in seen:
+                hit = (seen[(st['folder'], kind, k)], HOW_SAME if kind == 's' else HOW_FMT)
+                break
+        if hit:
+            out.append((full, hit[0], hit[1]))
+            continue
+        for kind, k in (('s', st.get('sha1')), ('c', st.get('ckey'))):
+            if k:
+                seen[(st['folder'], kind, k)] = st['path']
+    return out
 
 
 def _maybe_flow(path, n_tables):
@@ -378,10 +412,19 @@ def _run(scan, keys, summary=True, log=print, progress=None, cancel=None, monito
         st = Library(root, log).sync(cancel)
         res['synced'] = st
         log(f'同步归档记录:挪动 / 改名 {st["moved"]} 个,已删除 {st["gone"]} 个,手动放进来的 {st["unregistered"]} 个。')
-    if 'dup' in keys and files.get('dup'):
+    if 'dup' in keys and (files.get('dup') or files.get('dup_other')):
         from . import dupfiles
-        moved = files['dup']
+        from .kickdup import record, write_report
+        lib = Library(root)
+        moved = list(files.get('dup') or []) + [x[0] for x in files.get('dup_other') or []]
+        for f in files.get('dup') or []:
+            record(lib, _person_of(root, f), os.path.basename(f), '', '银行流水的副本 / 节选', '',
+                   os.path.relpath(os.path.join(os.path.dirname(f), dupfiles.COPY_DIR, os.path.basename(f)), root))
+        for f, kept, how in files.get('dup_other') or []:
+            record(lib, _person_of(root, f), os.path.basename(f), '', how, kept,
+                   os.path.relpath(os.path.join(os.path.dirname(f), dupfiles.COPY_DIR, os.path.basename(f)), root))
         dupfiles.move_copies(root, moved, log)
+        res['dup_report'] = write_report(lib, root, log)
         files = dict(files)
         stale_now = set(files.get('stale') or [])
         for f in moved:

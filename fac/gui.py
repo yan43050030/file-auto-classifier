@@ -659,7 +659,8 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                            f'<span style="color:#B45309;"><b>{self.cmb_unit.currentText()}</b>'
                            '(不是默认的「按资料类型分」,银行流水不会清洗)</span>')
                  + (';精简文件名' if self.ck_short.isChecked() else '')
-                 + (';疑似空值单独放' if self._ck['empty_detect'].isChecked() else ''))]
+                 + (';疑似空值单独放' if self._ck['empty_detect'].isChecked() else '')
+                 + (';重复的踢出去' if self._ck['kick_dups'].isChecked() else ''))]
         del clean
         if hasattr(self, '_unit_warn'):
             self._unit_warn.setVisible(not cat)
@@ -718,6 +719,15 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         cb = QCheckBox('疑似空值单独放')
         cb.setChecked(True)
         self._ck['empty_detect'] = cb
+        gl.addWidget(cb)
+        cb = QCheckBox('重复的踢出去(同一人名下内容相同的只留一份)')
+        cb.setChecked(True)
+        cb.setToolTip('不看文件名,看内容:\n'
+                      '· 和已有文件完全相同的不再存放(列进《重复资料清单》);\n'
+                      '· 内容相同、只是格式或标记不同的(另存过、涂了颜色、加了批注),放进同一位置的「重复副本」子文件夹;\n'
+                      '· 同一份银行流水的副本 / 节选也挪进「重复副本」,只整理原件。\n'
+                      '都不删除。')
+        self._ck['kick_dups'] = cb
         gl.addWidget(cb)
         gl.addWidget(self._hint('账户汇总表、流水整理、人员信息表、先预览清单这几项在主界面右边直接勾。'))
         r = QHBoxLayout(); r.setSpacing(6)

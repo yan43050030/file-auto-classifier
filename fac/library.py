@@ -23,7 +23,7 @@ LEDGER_NAME = '归档记录.jsonl'
 SPECIAL_FOLDERS = {'未分类', '解压失败', '暂未解压', '原始反馈'}
 # 结果目录顶层的工具自身文件(不是归档的材料)
 _TOOL_FILES = ('反馈核对表', '文件名对照表', '分类日志_', '整理台账_', '整理报告', '整理历史',
-               '人员往来_', '待整理流水', '涉案信息摘录', '人员信息表.xlsx')
+               '人员往来_', '待整理流水', '涉案信息摘录', '人员信息表.xlsx', '重复资料清单')
 
 
 def _is_company(name, code):
@@ -234,7 +234,7 @@ class Library:
             pass
 
     def record(self, folder, unit, name, digest, category, empty, rel_path,
-               auto_folder=''):
+               auto_folder='', ckey=''):
         k = (unit_key(unit), name, digest)
         self._imported.add((self._who(folder),) + k)
         self._seq = getattr(self, '_seq', 0) + 1
@@ -242,6 +242,8 @@ class Library:
                'folder': folder, 'unit': unit,
                'name': name, 'sha1': digest, 'category': category,
                'empty': bool(empty), 'path': rel_path}
+        if ckey:
+            rec['ckey'] = ckey                 # 内容摘要(重复的踢出去用,见 samecontent)
         if auto_folder and auto_folder != folder:
             self._imported.add((self._who(auto_folder),) + k)
             rec['auto'] = auto_folder          # 自动分类本来要放的位置(手动改归过)
@@ -270,7 +272,7 @@ class Library:
                               'name': rec.get('name') or '', 'sha1': rec.get('sha1'),
                               'path': rec.get('path') or '', 'category': rec.get('category', ''),
                               'empty': bool(rec.get('empty')), 'auto': rec.get('auto', ''),
-                              'gone': False, 'time': rec.get('time', '')}
+                              'gone': False, 'time': rec.get('time', ''), 'ckey': rec.get('ckey', '')}
             elif t == 'rename':
                 old, new = rec.get('from'), rec.get('to')
                 for st in state.values():

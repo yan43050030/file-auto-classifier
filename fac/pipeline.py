@@ -50,7 +50,7 @@ class JobOptions:
                  auto_company=True, empty_detect=False,
                  empty_max_kb=DEFAULT_MAX_KB, short_names=False,
                  account_summary=False, tidy_flows=False, lib_roster=False,
-                 extract_info=False, auto_claim=False):
+                 extract_info=False, auto_claim=False, kick_dups=False):
         self.inputs = list(inputs)
         self.out_dir = out_dir
         self.roster = roster
@@ -61,6 +61,7 @@ class JobOptions:
         self.content_match = content_match
         self.split_excel = split_excel
         self.dedup = dedup
+        self.kick_dups = kick_dups      # 重复的踢出去(见 _Kicker)
         self.auto_pw_txt = auto_pw_txt
         self.pw_files = list(pw_files or [])
         self.delete_ok = delete_ok
@@ -357,6 +358,10 @@ def run_job(opts: JobOptions, log, progress, ask_password,
     # 归档库:输出目录里已有的人员/企业文件夹 + 历次归档记录(支持反复导入新反馈)
     lib = Library(opts.out_dir, log=tee)
 
+    kicker = None
+    if opts.kick_dups:
+        from .kickdup import Kicker
+        kicker = Kicker(lib, opts.out_dir, tee)
     label_of = {}        # 文件 → 文件名前面加的【单位】(压缩包名不像来源单位时看里面的文件夹,都不像就不加)
 
     def place(src, fname, unit, folder, move, sub='', category='', auto=''):
@@ -402,6 +407,23 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 seen_hashes[key] = fname
             except Exception:
                 pass
+        ckey, kick, kept = '', 'new', ''
+        if kicker is not None:
+            from .kickdup import HOW_FMT, HOW_SAME
+            from .accounts import COPY_DIR
+            try:
+                kick, kept, ckey = kicker.check(folder, src, digest)
+            except Exception as e:
+                tee(f'  [提示] {fname} 查重出错,按新文件存放:{e}')
+                kick = 'new'
+            if kick == 'skip':
+                summary['kicked'] = summary.get('kicked', 0) + 1
+                if summary['kicked'] <= 20:
+                    tee(f'  [重复] {fname} 和「{kept}」完全相同,不再存放')
+                kicker.note(folder, fname, unit or '', HOW_SAME, kept)
+                return False
+            if kick == 'copy':
+                base = os.path.join(base, COPY_DIR)
         os.makedirs(long_path(base), exist_ok=True)
         # 精简后重名(内容不同,如两批保险信息):先补上原文号块里的日期,再不行加 (1)
         if date and os.path.exists(long_path(os.path.join(base, name))):
@@ -411,8 +433,15 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             retry_io(shutil.move, long_path(src), long_path(dst))
         else:
             retry_io(shutil.copy2, long_path(src), long_path(dst))
+        rel = os.path.relpath(dst, opts.out_dir)
         lib.record(folder, unit or '', fname, digest, cat, sub == BUCKET_EMPTY,
-                   os.path.relpath(dst, opts.out_dir), auto_folder=auto)
+                   rel, auto_folder=auto, ckey=ckey)
+        if kicker is not None:
+            kicker.added(folder, digest, ckey, rel)
+            if kick == 'copy':
+                summary['kicked_copy'] = summary.get('kicked_copy', 0) + 1
+                tee(f'  [重复] {fname} 和「{kept}」内容相同(格式 / 标记不同),放进「{os.path.dirname(rel)}」')
+                kicker.note(folder, fname, unit or '', HOW_FMT, kept, rel)
         key = (folder, unit or '')
         matrix[key] = matrix.get(key, 0) + 1
         if sub == BUCKET_EMPTY:
@@ -857,6 +886,16 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 (opts.account_summary or opts.tidy_flows):
             _flow_reports(sorted(flow_touched), opts, tee, progress, ck, summary)
 
+        # ---- 6.55 重复资料清单 ----
+        if summary.get('kicked') or summary.get('kicked_copy') or summary.get('kicked_flow'):
+            from .kickdup import write_report
+            rp = write_report(lib, opts.out_dir, tee)
+            summary['dup_report'] = rp
+            tee(f'\n重复的踢出去:完全相同不再存放 {summary.get("kicked", 0)} 个,'
+                f'内容相同放进「重复副本」{summary.get("kicked_copy", 0)} 个,'
+                f'银行流水的副本 / 节选挪进「重复副本」{summary.get("kicked_flow", 0)} 份'
+                + (f';清单见《{os.path.basename(rp)}》' if rp else '') + '。')
+
         # ---- 6.6 人员信息表(按整个归档库重做,累计) ----
         if opts.extract_info and summary.get('files') and not summary.get('cancelled'):
             try:
@@ -1030,6 +1069,8 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
                                   no_summary={unc})
     except accounts.Cancelled:
         raise Cancelled
+    if getattr(opts, 'kick_dups', False):
+        got = _kick_flow_copies(items, got, opts, tee, progress, ck, summary, unc) or got
     made = [g['out'] for g in got.values() if g['out']]
     tidied = sum(g['tidied'] for g in got.values())
     skipped = [p for g in got.values() for p, *_ in g['skipped']]
@@ -1046,6 +1087,46 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
     if opts.tidy_flows and tidied:
         tee(f'已整理流水 {tidied} 份:流水文件里加了「整理后流水」「对手透视」和可拖动的「透视表」,'
             f'改动前的原件在各人「{CAT_FLOW}/流水原件」里。')
+
+
+def _kick_flow_copies(items, got, opts, tee, progress, ck, summary, unc):
+    """同一份银行流水的副本 / 节选挪进「银行流水/重复副本」,再按剩下的重做这几个人的账户汇总表。"""
+    from . import accounts, dupfiles
+    from .kickdup import record
+    from .library import Library
+    lib = Library(opts.out_dir)
+    redo = []
+    for pdir, g in got.items():
+        groups = (g.get('r') or {}).get('dup_groups') or []
+        paths = []
+        for grp in groups:
+            for m in grp['members']:
+                if os.path.isfile(long_path(m['path'])):
+                    paths.append(m['path'])
+                    record(lib, os.path.basename(pdir), m['name'], '', '银行流水的' + m['relation'],
+                           os.path.relpath(grp['original']['path'], opts.out_dir),
+                           os.path.relpath(os.path.join(os.path.dirname(m['path']), accounts.COPY_DIR, m['name']),
+                                           opts.out_dir))
+        if paths and dupfiles.move_copies(opts.out_dir, paths, tee):
+            summary['kicked_flow'] = summary.get('kicked_flow', 0) + len(paths)
+            if pdir != unc:
+                redo.append(next(it for it in items if it[0] == pdir))
+    if not redo or not opts.account_summary:
+        return None
+    try:
+        again = accounts.clean_many(redo, summary=True, tidy=False, log=lambda m: None, progress=progress,
+                                    cancel=getattr(ck, 'event', None), workers=opts.flow_workers,
+                                    monitor=opts.flow_monitor)
+    except accounts.Cancelled:
+        raise Cancelled
+    out = dict(got)
+    for pdir, g in again.items():
+        g = dict(g)
+        g['tidied'] = got[pdir]['tidied']
+        g['skipped'] = got[pdir]['skipped']
+        g['done'] = got[pdir].get('done', [])
+        out[pdir] = g
+    return out
 
 
 def _target_name(fname, unit, folder, opts, label_unit=None):

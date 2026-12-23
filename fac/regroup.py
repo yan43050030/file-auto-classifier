@@ -16,7 +16,7 @@ from .emptyfile import BUCKET_EMPTY
 from .library import LEDGER_NAME, SPECIAL_FOLDERS, Library
 from .util import long_path, unique_path
 
-KEEP = {CAT_FLOW, CAT_OTHER, BUCKET_EMPTY}
+KEEP = {CAT_FLOW, CAT_OTHER, BUCKET_EMPTY, '重复副本'}
 
 
 def _person_dirs(root):
