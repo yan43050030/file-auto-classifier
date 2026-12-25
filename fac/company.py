@@ -231,6 +231,14 @@ class CompanyMatcher:
             return self._folder(n, self.n2c.get(n)), '企业(名称)'
         return None
 
+    def others(self, fname: str):
+        """文件名里除了归档用的那家,还写着哪些别的企业(名称和代码对得上的算同一家)。"""
+        codes, names = find_usccs(fname), find_company_names(fname, self.exclude)
+        first = codes[0] if codes else self.n2c.get(names[0], '') if names else ''
+        used = self.c2n.get(first) or (names[0] if len(names) == 1 or not codes else '')
+        return [n for n in names if n != used and not (first and self.n2c.get(n) == first)] + \
+               [c for c in codes[1:] if self.c2n.get(c) not in names]
+
     def match_content(self, text: str):
         """文件名没线索时看正文:先找信用代码,再找出现最多的公司名称。"""
         if not text:

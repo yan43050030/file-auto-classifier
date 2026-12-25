@@ -22,6 +22,8 @@ OUT_NAME = '人员信息表.xlsx'
 # 旧版本的文件名:重新生成时删掉,免得归档库里留两份
 OLD_NAMES = ('涉案信息摘录.xlsx',)
 SHEET_EXTS = ('.xlsx', '.xls', '.xlsm', '.csv', '.txt', '.htm', '.html', '.et')
+DOC_EXTS = ('.docx', '.pdf')        # 登记表常是 Word / PDF:读里面的表格
+_PDF_PAGES = 5
 _MAX = 30 * 1024 * 1024
 
 
@@ -34,11 +36,24 @@ def _phones(s):
             continue
         if len(digits) == 13 and digits.startswith('86') and digits[2] == '1':
             digits = digits[2:]
+        if len(digits) == 13 and digits.startswith('860'):       # +86 010… 之类
+            digits = digits[2:]
+            d = digits
         if len(digits) == 11 and digits[0] == '1':
             d = digits                                  # 手机号去掉分隔符,不同写法算同一个
+        else:
+            d = _landline(digits, d)
         if d not in out:
             out.append(d)
     return out
+
+
+def _landline(digits, raw):
+    """座机统一写成「区号-号码」:01012345678、010 12345678、010-1234-5678 算同一个。"""
+    if digits.startswith('0') and 10 <= len(digits) <= 12:
+        n = 3 if digits[1] in '12' else 4
+        return f'{digits[:n]}-{digits[n:]}'
+    return raw if digits.startswith('0') or len(digits) > 8 else digits
 
 
 def _clean(s):
@@ -76,7 +91,7 @@ def _tables(folder):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith('.'))
         for f in sorted(files):
             p = os.path.join(r, f)
-            if f.startswith(('~$', '.', SUMMARY_PREFIX)) or not f.lower().endswith(SHEET_EXTS) or p in skip:
+            if f.startswith(('~$', '.', SUMMARY_PREFIX)) or not f.lower().endswith(SHEET_EXTS + DOC_EXTS) or p in skip:
                 continue
             try:
                 if os.path.getsize(p) > _MAX:
@@ -112,26 +127,91 @@ _HEAD = {re.sub(r'\s', '', a).lower(): k for k, lst in _ALIASES.items() for a in
 # 这些列说明是交易流水 / 明细类大表,不是人员信息
 _FLOWISH = ('交易金额', '借方', '贷方', '发生额', '余额', '交易日期', '交易时间', '通话时长', '起始时间')
 _MAX_ROWS = 300
+_HEAD_ROWS = 30
 
 
 def _norm_head(v):
     return re.sub(r'[\s:：*()()]', '', str(v or '')).lower()
 
 
-def _generic_rows(b, fname):
-    """[(sheet, row_no, {field: value})];找不到像人员 / 单位信息的表就返回 []。"""
+def _doc_tables(b, fname):
+    """Word / PDF 里的表格 → [(表名, [[单元格…]…])]。合并单元格在 Word 里会重复出现,相邻相同的只留一个。"""
+    import io
+    out = []
+    if fname.lower().endswith('.docx'):
+        import docx
+        for k, t in enumerate(docx.Document(io.BytesIO(b)).tables, 1):
+            rows = []
+            for r in t.rows:
+                cells, last = [], None
+                for c in r.cells:
+                    if c._tc is not last:
+                        cells.append(c.text.strip())
+                    last = c._tc
+                rows.append(cells)
+            out.append((f'表{k}', rows))
+        return out
+    import pdfplumber
+    with pdfplumber.open(io.BytesIO(b)) as pdf:
+        for n, page in enumerate(pdf.pages[:_PDF_PAGES], 1):
+            text = page.extract_text() or ''
+            if not re.search(r'姓\s*名|证\s*件|身份证|信用代码|名\s*称', text):
+                continue
+            for t in page.extract_tables() or []:
+                out.append((f'第{n}页', [[re.sub(r'\s*\n\s*', '', c or '').strip() for c in r] for r in t]))
+    return out
+
+
+def _is_value(c):
+    """单元格里是具体的值(证号、电话、日期、男女),不是表头文字。"""
+    s = re.sub(r'[\s-]', '', str(c or ''))
+    return s in ('男', '女') or len(re.findall(r'\d', s)) >= 6
+
+
+def _form_rows(sname, rows):
+    """一格写栏目、旁边一格写内容的登记表(「姓名 | 张三 | 性别 | 男」)→ 每人一条。"""
+    out, rec, at = [], {}, 0
+
+    def flush():
+        if (rec.get('name') or rec.get('id')) and len(rec) >= 2:
+            out.append((sname, at, dict(rec)))
+        rec.clear()
+    for i, row in enumerate(rows, 1):
+        cells = [str(c).strip() for c in row if str(c or '').strip()]
+        j = 0
+        while j < len(cells):
+            k = _HEAD.get(_norm_head(cells[j]))
+            if k and j + 1 < len(cells) and _norm_head(cells[j + 1]) not in _HEAD:
+                if k == 'name' and rec.get('name'):       # 又来一个姓名:下一个人
+                    flush()
+                if not rec:
+                    at = i
+                rec.setdefault(k, cells[j + 1])
+                j += 2
+            else:
+                j += 1
+    flush()
+    return out
+
+
+def _generic_rows(b, fname, notes=None):
+    """[(sheet, row_no, {field: value})];找不到像人员 / 单位信息的表就返回 []。
+    notes: 传列表进来,行数过多没读的表会记一句进去。"""
     from .flowcore import statement_parser as SP
     try:
-        sheets, _meta = SP.read_sheets(b, fname)
+        if fname.lower().endswith(DOC_EXTS):
+            from . import parse_cache
+            tables = parse_cache.cached('doc', b, lambda: _doc_tables(b, fname))
+        else:
+            sheets, _meta = SP.read_sheets(b, fname)
+            tables = [(sname, df.fillna('').astype(str).values.tolist())
+                      for sname, df in sheets if df is not None and not df.empty]
     except Exception:
         return []
     out = []
-    for sname, df in sheets:
-        if df is None or df.empty:
-            continue
-        rows = df.fillna('').astype(str).values.tolist()
+    for sname, rows in tables:
         hdr, cols = None, {}
-        for i, row in enumerate(rows[:15]):
+        for i, row in enumerate(rows[:_HEAD_ROWS]):
             heads = [_norm_head(c) for c in row]
             if any(h and any(f in h for f in _FLOWISH) for h in heads):
                 hdr = 'flow'
@@ -142,13 +222,24 @@ def _generic_rows(b, fname):
                 if k and k not in m:
                     m[k] = j
             if ('name' in m or 'id' in m) and len(m) >= 2:
+                nxt = next((r for r in rows[i + 1:] if any(str(c).strip() for c in r)), None)
+                if any(_is_value(c) for c in row) or \
+                        (nxt and any(j < len(nxt) and _norm_head(nxt[j]) in _HEAD for j in m.values())):
+                    continue              # 「姓名 | 张三 | 性别 | 男」这种一行一对的,不是表头
                 hdr, cols = i, m
                 break
-        if hdr in (None, 'flow'):
+        if hdr == 'flow':
+            continue
+        if hdr is None:
+            if len(rows) <= _MAX_ROWS:
+                out.extend(_form_rows(sname, rows))
             continue
         body = [r for r in rows[hdr + 1:] if any(str(c).strip() for c in r)]
         if len(body) > _MAX_ROWS:
-            continue                      # 几百行以上:明细表,不是人员信息
+            # 几百行以上:多半是明细表,不当人员信息;但要说一声,不能悄悄少了
+            if notes is not None:
+                notes.append(f'{fname}「{sname}」有 {len(body)} 行,超过 {_MAX_ROWS} 行,没有摘录')
+            continue
         for k, r in enumerate(rows[hdr + 1:], start=hdr + 2):
             if not any(str(c).strip() for c in r):
                 continue
@@ -179,7 +270,7 @@ def _person_folders(root):
     return _person_dirs(root)
 
 
-def collect(root, log=print, progress=None, cancel=None):
+def collect(root, log=print, progress=None, cancel=None, notes=None):
     """返回逐条记录 list[dict]:person(文件夹名)、name、id、bank、account、card、phones、address、work、job、
     legal、contact、email、gender、birth、open_date、status、source(银行开户 / 文件名)、file、row。"""
     from .flowcore import statement_parser as SP
@@ -195,6 +286,7 @@ def collect(root, log=print, progress=None, cancel=None):
     jobs = [(d, f) for d in folders for f in _tables(d)]
     recs = []
     n_bank = n_other = 0
+    notes = [] if notes is None else notes
     for k, (d, path) in enumerate(jobs):
         if cancel is not None and cancel.is_set():
             break
@@ -205,7 +297,7 @@ def collect(root, log=print, progress=None, cancel=None):
             continue
         person = '' if d == unc or kind != 'library' else os.path.basename(d)
         from . import parse_cache
-        rows = parse_cache.parse_opening(os.path.basename(path), b)
+        rows = [] if path.lower().endswith(DOC_EXTS) else parse_cache.parse_opening(os.path.basename(path), b)
         # 没有账号 / 卡号 / 银行的不算银行开户信息(户籍表、通讯录也有姓名证号),交给通用摘录
         if not any(r.get('account_no') or r.get('card_no') or r.get('bank_name') for r in rows):
             rows = []
@@ -223,7 +315,7 @@ def collect(root, log=print, progress=None, cancel=None):
         if got:
             n_bank += 1
         else:
-            for sheet, row, r in _generic_rows(b, os.path.basename(path)):
+            for sheet, row, r in _generic_rows(b, os.path.basename(path), notes):
                 rec = _new_rec(person, path, root, row, sheet)
                 rec.update({'name': _clean(r.get('name')), 'id': _clean(r.get('id')).upper(),
                             'phones': _phones(r.get('phone')), 'address': _clean_addr(r.get('address')),
@@ -241,6 +333,8 @@ def collect(root, log=print, progress=None, cancel=None):
         progress('人员信息完成', len(jobs), len(jobs))
     log(f'人员信息表:看了 {len(jobs)} 份表格(银行开户信息 {n_bank} 份,其他登记表 {n_other} 份),'
         f'摘出 {len(recs)} 条。')
+    for n in notes:
+        log(f'  [提示] {n}')
     return recs
 
 
@@ -351,7 +445,7 @@ HEAD_SUM = ['人员 / 企业', '类型', '姓名 / 名称', '证件号 / 信用�
             '银行数', '银行', '账号卡号数', '信息条数', '出现在谁的材料里']
 
 
-def write(root, recs, out_path=None):
+def write(root, recs, out_path=None, notes=()):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from .flowcore import quick_tools as QT
@@ -377,6 +471,9 @@ def write(root, recs, out_path=None):
     ws.append(['说明:本人 / 本企业在前;灰底的「关联人 / 关联单位」是在他们材料里出现的别的人(家属、法定代表人、联系人等),'
                '「出现在谁的材料里」写明出处。括号里是信息来源(登记的银行或反馈单位)。'])
     ws.cell(ws.max_row, 1).font = Font(color='666666')
+    for n in notes:
+        ws.append([f'没有摘录的大表:{n}。需要的话请直接打开原文件看'])
+        ws.cell(ws.max_row, 1).font = Font(color='B45309')
 
     wd = wb.create_sheet('逐条明细')
     wd.append(['人员 / 企业', '姓名 / 名称', '证件号 / 信用代码', '来源', '银行', '开户网点', '账号', '卡号',
@@ -428,7 +525,7 @@ def is_stale(root):
         for r, dirs, files in os.walk(long_path(d)):
             dirs[:] = [x for x in dirs if x not in _SKIP_DIRS and not x.startswith('.')]
             for f in files:
-                if f.lower().endswith(SHEET_EXTS) and not f.startswith(('~$', SUMMARY_PREFIX)):
+                if f.lower().endswith(SHEET_EXTS + DOC_EXTS) and not f.startswith(('~$', SUMMARY_PREFIX)):
                     try:
                         newest = max(newest, os.path.getmtime(os.path.join(r, f)))
                     except OSError:
@@ -440,13 +537,14 @@ def is_stale(root):
 
 def run(root, log=print, progress=None, cancel=None):
     """摘录并写表。返回 {'out', 'people', 'records', 'reverse', 'kind': 'extract'}。"""
-    recs = collect(root, log, progress, cancel)
+    notes = []
+    recs = collect(root, log, progress, cancel, notes)
     if cancel is not None and cancel.is_set():
         return {'kind': 'extract', 'out': '', 'people': 0, 'records': 0, 'reverse': 0, 'cancelled': True}
     if not recs:
         log('没有读到人员信息(姓名、证件号、手机号、地址……),没有生成人员信息表。')
         return {'kind': 'extract', 'out': '', 'people': 0, 'records': 0, 'reverse': 0}
-    out, n, nrev = write(root, recs)
+    out, n, nrev = write(root, recs, notes=notes)
     log(f'已生成人员信息表:{out}({n} 个人员 / 单位,{len(recs)} 条信息,号码反查 {nrev} 条)')
     return {'kind': 'extract', 'out': out, 'people': n, 'records': len(recs), 'reverse': nrev}
 
@@ -479,7 +577,7 @@ def household(person_dir, holder_name=''):
         if not b:
             continue
         fname = os.path.basename(path)
-        rows = parse_cache.parse_opening(fname, b)
+        rows = [] if fname.lower().endswith(DOC_EXTS) else parse_cache.parse_opening(fname, b)
         if any(r.get('account_no') or r.get('card_no') or r.get('bank_name') for r in rows):
             for r in rows:
                 pid = _clean(r.get('open_id')).upper()

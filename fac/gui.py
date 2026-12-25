@@ -1002,6 +1002,35 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         ol.addWidget(b, 0, Qt.AlignLeft)
         al.addWidget(gb)
 
+        gb, ol = self._section('解压上限', '防止异常压缩包(很小的包解出几百 GB)写满磁盘。超过上限的包不解压,'
+                                         '放进「解压超限」并写明原因,其余照常。正常的大包被拦下时在这里调高,再导入一次。')
+        from .extract_limits import DEFAULTS as _LD
+        self.spin_lim, self._limits_cfg = {}, {}
+        grid = QGridLayout(); grid.setHorizontalSpacing(6); grid.setVerticalSpacing(4)
+        for i, (key, label, suffix, lo, hi, step) in enumerate([
+                ('total_gb', '一个压缩包(含里面套的包)解压后最多', ' GB', 1, 10000, 10),
+                ('file_gb', '单个文件最大', ' GB', 1, 10000, 1),
+                ('files', '文件总数最多', ' 个', 1000, 10000000, 10000),
+                ('ratio', '压缩比最高(正常材料很少超过 100)', ' 倍', 50, 100000, 100)]):
+            sp = QSpinBox()
+            sp.setRange(lo, hi); sp.setSingleStep(step); sp.setValue(_LD[key])
+            sp.setSuffix(suffix); sp.setGroupSeparatorShown(True)
+            sp.setMinimumWidth(150)
+            sp.setToolTip(f'默认 {_LD[key]:,}{suffix}')
+            sp.valueChanged.connect(lambda _v: self._save_cfg_quiet())
+            self.spin_lim[key] = sp
+            lb = QLabel(label); lb.setWordWrap(True)
+            grid.addWidget(lb, i, 0)
+            grid.addWidget(sp, i, 1)
+        grid.setColumnStretch(0, 1)
+        ol.addLayout(grid)
+        ol.addWidget(self._hint('另外,磁盘剩余空间不到 1 GB 时会自动停止解压。'))
+        b = QPushButton('恢复默认上限')
+        b.setToolTip('总量 20 GB / 单个文件 2 GB / 10 万个文件 / 压缩比 500 倍')
+        b.clicked.connect(lambda: [sp.setValue(_LD[k]) for k, sp in self.spin_lim.items()])
+        ol.addWidget(b, 0, Qt.AlignLeft)
+        al.addWidget(gb)
+
         gb, ol = self._section('密码本', '加密压缩包先用其中的密码自动尝试,不行再问你。'
                                          '主界面「🔑 密码本…」按钮也能选。')
         pwf = QHBoxLayout(); pwf.setSpacing(6)
@@ -2265,6 +2294,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             'intelligent_exclude': self.txt_iexclude.text().strip(),
             'empty_max_kb': self.spin_emptykb.value(),
             'sus_rules': {k: sp.value() for k, sp in self.spin_sus.items()},
+            'extract_limits': dict(self._limits_cfg, **{k: sp.value() for k, sp in self.spin_lim.items()}),
             'work_mode': self._mode(),
             'page': self._pages.currentIndex() if hasattr(self, '_pages') else 0,
             'person_task': self._task(),
@@ -2319,6 +2349,14 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                     sp.setValue(int(_SD[k] if v in (None, '') else v))
                 except (TypeError, ValueError):
                     sp.setValue(_SD[k])
+            from .extract_limits import DEFAULTS as _LD
+            got = cfg.get('extract_limits') or {}
+            self._limits_cfg = {k: v for k, v in got.items() if k not in self.spin_lim}
+            for k, sp in self.spin_lim.items():
+                try:
+                    sp.setValue(int(got.get(k) or _LD[k]))
+                except (TypeError, ValueError):
+                    sp.setValue(_LD[k])
             self.txt_iexclude.setText(str(cfg.get('intelligent_exclude', '')))
             self.cmb_mode.setCurrentIndex(1 if mode == 'organize' else 0)
             lay_txt = cfg.get('org_layout', '')
@@ -2811,7 +2849,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         files = summary.get('files', 0)
         skipped = summary.get('reimport_skipped', 0)
         people = [k for k in (summary.get('stats') or {}) if k not in
-                  ('未分类', '解压失败', '暂未解压', '原始反馈')]
+                  ('未分类', '解压失败', '暂未解压', '解压超限', '原始反馈')]
         unc = (summary.get('stats') or {}).get('未分类', 0)
         chips = [self._chip(files, '个文件')]
         if skipped:
@@ -2829,7 +2867,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             chips.append(self._chip(summary['tidied'], '份流水已清洗'))
         if summary.get('flow_skipped'):
             chips.append(self._chip(len(summary['flow_skipped']), '份大流水跳过', TEXT_SEC))
-        bad = summary.get('failed', 0) + summary.get('skipped_pw', 0)
+        bad = summary.get('failed', 0) + summary.get('skipped_pw', 0) + len(summary.get('over_limit') or [])
         if bad:
             chips.append(self._chip(bad, '个包未解开', '#DC2626'))
         if summary.get('backups'):

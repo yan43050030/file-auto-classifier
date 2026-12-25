@@ -16,6 +16,7 @@ import re
 from .util import safe_folder_name
 from .idcard import valid_id15, valid_id18, id15_to_18
 from .company import valid_uscc
+from .intelligent import is_probable_person_name
 
 _SEP_RE = re.compile(r'[,，;；\t]|\s+')
 
@@ -90,12 +91,18 @@ class Roster:
                     break
                 hits.append((i, i + len(kw), p))
                 start = i + 1
+        # 只看起点在附近的更长命中能不能盖住它(正文里一个姓名可能出现几千次,两两比太慢)
+        by_start, longest = {}, 0
+        for h in hits:
+            by_start.setdefault(h[0], []).append(h)
+            longest = max(longest, h[1] - h[0])
         kept = []
         for h in hits:
+            size = h[1] - h[0]
             covered = any(
-                o[2] is not h[2] and o[0] <= h[0] and h[1] <= o[1]
-                and (o[1] - o[0]) > (h[1] - h[0])
-                for o in hits)
+                o[2] is not h[2] and h[1] <= o[1] and (o[1] - o[0]) > size
+                for st in range(max(0, h[1] - longest), h[0] + 1)
+                for o in by_start.get(st, ()))
             if not covered:
                 kept.append(h)
         persons = []
@@ -135,7 +142,7 @@ class Roster:
     @classmethod
     def from_excel(cls, path: str):
         """从 Excel 导入名单。识别表头(姓名/身份证/曾用名),无表头时按
-        第1列=姓名、第2列=证号、其余=别名处理。"""
+        第1列=姓名,其余列里的证号、像人名的词(曾用名)照用,别的忽略。"""
         import openpyxl
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
         ws = wb.active
@@ -186,7 +193,7 @@ class Roster:
                     elif has_header and c == id_col and \
                             re.fullmatch(r'[0-9A-Za-z]{15,20}', tok):
                         ids.append(tok)        # 老式 15/20 位纳税人识别号等
-                    elif not has_header or c in alias_cols:
-                        aliases.append(tok)
+                    elif c in alias_cols or (not has_header and is_probable_person_name(tok)):
+                        aliases.append(tok)    # 没表头时只认像人名的,免得备注、单位变成匹配关键字
             persons.append(Person(name, ids, aliases))
         return cls(persons)

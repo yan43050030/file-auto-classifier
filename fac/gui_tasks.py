@@ -516,7 +516,7 @@ class TasksMixin:
         """归档完成后的结果清单:每样得到了什么、多少个,后面跟「打开」。"""
         lib = self.txt_lib.text().strip()
         stats = summary.get('stats') or {}
-        people = [k for k in stats if k not in ('未分类', '解压失败', '暂未解压', '原始反馈')]
+        people = [k for k in stats if k not in ('未分类', '解压失败', '暂未解压', '解压超限', '原始反馈')]
         files = summary.get('files', 0)
         skipped = summary.get('reimport_skipped', 0)
         unc = stats.get('未分类', 0)
@@ -551,6 +551,15 @@ class TasksMixin:
         if bad:
             rows.append(('没解开的包', f'<span style="color:#DC2626;">{bad} 个</span>'
                          '(在「解压失败」「暂未解压」里;加密包可以选好密码本后再导入一次)', None))
+        over = summary.get('over_limit') or []
+        if over:
+            more = f'等 {len(over)} 个' if len(over) > 1 else ''
+            rows.append(('超过解压上限', f'<span style="color:#DC2626;">{over[0]["name"]}{more}</span>没有解压:'
+                         f'{over[0]["reason"]}。确认是正常材料的,到「设置 → 高级设置 → 解压上限」调高后再导入一次',
+                         os.path.join(lib, '解压超限') if os.path.isdir(os.path.join(lib, '解压超限')) else None))
+        if summary.get('orphans'):
+            rows.append(('分卷不全', f'<span style="color:#DC2626;">{len(summary["orphans"])} 个</span>分卷找不到首卷,'
+                         '没有解压;请把同一套分卷放在一起再导入', None))
         if summary.get('backups'):
             rows.append(('原文件备份', '散放的原文件按原结构备份在「原文件备份_时间」,确认无误后可手动删除',
                          summary['backups'][0]))

@@ -13,9 +13,9 @@ DEFAULTS = {
     'roster_text': '',
     'multi_hit': 'first',        # first | each
     'auto_id': True,
-    'auto_company': True,
+    'auto_company': True,        # 按公司名称/统一社会信用代码自动归档
     'empty_detect': True,        # 小且无实质内容的反馈 → 此人目录/疑似空值
-    'empty_max_kb': 10,        # 按公司名称/统一社会信用代码自动归档
+    'empty_max_kb': 10,
     'unit_mode': 'category',     # category | subfolder | prefix | none
     'out_fixed': False,          # 输出目录固定为归档库
     'short_names': True,         # 精简文件名(【单位】信息_姓名_证号)
@@ -30,8 +30,8 @@ DEFAULTS = {
     'content_match': False,
     'split_excel': False,
     'dedup': False,
-    'kick_dups': True,
-    'defer_big': False,          # 大流水先搁置(归档时不整理,记进待整理清单)           # 重复的踢出去(同一人名下内容相同的只留一份,其余进「重复副本」)
+    'kick_dups': True,           # 重复的踢出去(同一人名下内容相同的只留一份,其余进「重复副本」)
+    'defer_big': False,          # 大流水先搁置(归档时不整理,记进待整理清单)
     'auto_pw_txt': False,        # txt 也当候选密码本(默认关:txt 常常就是反馈材料)
     'pw_file': '',
     'delete_ok': False,
@@ -56,6 +56,7 @@ DEFAULTS = {
     'org_keep_proj': True,
     'org_hidden': False,
     'org_min_dup_kb': 10,
+    'extract_limits': {},      # 解压上限(空 = 默认值,见 extract_limits.DEFAULTS)
     'sus_rules': {},           # 可疑交易粗筛门槛(空 = 默认值,见 suspicious.DEFAULTS)
 }
 
