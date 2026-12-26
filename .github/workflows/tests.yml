@@ -32,3 +32,24 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest tests/ -q
+
+  # 用户用的是 Windows:合并前在 Windows 上也跑一遍(只在 PR 上跑,直接推送不跑,省额度)
+  pytest-windows:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装测试依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-lock.txt
+
+      - name: 运行单元测试(含界面无头冒烟)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest tests/ -q

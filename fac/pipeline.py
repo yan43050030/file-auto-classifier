@@ -20,7 +20,7 @@ from .intelligent import detect_names, build_name_id_map, IntelligentMatcher
 from .company import build_company_map, CompanyMatcher, known_names_from_files
 from .emptyfile import empty_reason, BUCKET_EMPTY, DEFAULT_MAX_KB
 from .doctype import detect_category, is_bank_related, is_bank_flow, is_pboc, CAT_FLOW
-from .library import Library, SPECIAL_FOLDERS, LEDGER_NAME, parse_folder
+from .library import Library, SPECIAL_FOLDERS, LEDGER_NAME, OVER_DIR, parse_folder
 from .naming import shorten_name, shorten_unit, with_date
 from . import extract as ex
 from .report import write_matrix_report, write_name_map
@@ -203,6 +203,7 @@ class Inputs:
         self.txt_paths = []
         self.pre_extracted = []      # (压缩包, 所选文件夹):旁边已有同名的解压文件夹
         self.junk = []               # (系统/临时文件, 所选文件夹)
+        self.orphans = []            # 分卷的后续卷,旁边没有首卷
 
 
 def _collect_inputs(inputs, auto_pw_txt, log, out_dir=None):
@@ -235,9 +236,11 @@ def _collect_inputs(inputs, auto_pw_txt, log, out_dir=None):
                         res.junk.append((os.path.join(root, f), root_abs))
                         continue
                     kind = ex.archive_kind(f)
-                    if kind == 'volume-later':
-                        continue
                     fp = os.path.join(root, f)
+                    if kind == 'volume-later':
+                        if not ex.has_volume_head(fp):
+                            res.orphans.append(fp)
+                        continue
                     if kind:
                         if ex.unit_name(f) in names and os.listdir(os.path.join(root, ex.unit_name(f))):
                             res.pre_extracted.append((fp, root_abs))     # 已经解压过
@@ -251,8 +254,14 @@ def _collect_inputs(inputs, auto_pw_txt, log, out_dir=None):
                         res.loose.append((fp, unit, ctx, root_abs))
         elif os.path.isfile(p) and ex.is_archive(os.path.basename(p)):
             if ex.archive_kind(os.path.basename(p)) == 'volume-later':
-                log(f'  [提示] {os.path.basename(p)} 是分卷的后续卷,'
-                    f'将由首卷自动带出,已跳过。')
+                if ex.has_volume_head(p):
+                    log(f'  [提示] {os.path.basename(p)} 是分卷的后续卷,'
+                        f'将由首卷自动带出,已跳过。')
+                    head = ex.volume_head(p)      # 只选了后面几卷:首卷也在旁边,一起带上
+                    if os.path.isfile(head):
+                        res.archives.append(head)
+                else:
+                    res.orphans.append(p)
                 continue
             res.archives.append(p)
             if auto_pw_txt:
@@ -327,7 +336,8 @@ def run_job(opts: JobOptions, log, progress, ask_password,
     summary = {'stats': {}, 'matrix': {}, 'files': 0, 'failed': 0,
                'dedup_skipped': 0, 'cancelled': False, 'reports': [],
                'empty_matrix': {}, 'empty': 0, 'reimport_skipped': 0,
-               'merged_into': 0, 'doubts': [], 'manual': 0, 'unclassified': 0}
+               'merged_into': 0, 'doubts': [], 'manual': 0, 'unclassified': 0,
+               'over_limit': []}
     stats, matrix = summary['stats'], summary['matrix']
     empty_matrix = summary['empty_matrix']
 
@@ -484,6 +494,9 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             [t for t in txt_paths if t not in opts.pw_files]
         if not archives and not loose_files:
             tee('未找到任何压缩包或文件。请检查所选路径。')
+            if got.orphans:
+                summary['orphans'] = list(got.orphans)
+                tee('只有分卷的后续卷,找不到首卷:' + '、'.join(os.path.basename(p) for p in got.orphans[:10]))
             return
         if loose_files:
             tee(f'发现 {len(loose_files)} 个非压缩包文件(含之前已解压、散放的材料),将直接分类'
@@ -501,14 +514,40 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         tmp = tempfile.mkdtemp(prefix='.分类tmp_', dir=opts.out_dir)
         failed_dir = os.path.join(opts.out_dir, '解压失败')
         skipped_pw_dir = os.path.join(opts.out_dir, '暂未解压')
+        over_dir = os.path.join(opts.out_dir, OVER_DIR)
 
         def stash(arc_path, folder):
+            """没解开的包(分卷连同其余各卷)复制到 folder。"""
             os.makedirs(folder, exist_ok=True)
-            dst = unique_path(folder, os.path.basename(arc_path))
-            try:
-                shutil.copy2(long_path(arc_path), long_path(dst))
-            except Exception as e:
-                tee(f'  [提示] 复制失败包出错 {os.path.basename(arc_path)}: {e}')
+            for p in ex.volume_files(arc_path):
+                try:
+                    had = os.path.join(folder, os.path.basename(p))
+                    if os.path.isfile(long_path(had)) and \
+                            os.path.getsize(long_path(had)) == os.path.getsize(long_path(p)) and \
+                            sha1_of(had) == sha1_of(p):
+                        continue             # 上次导入时已经放过同一个包
+                    dst = unique_path(folder, os.path.basename(p))
+                    shutil.copy2(long_path(p), long_path(dst))
+                except Exception as e:
+                    tee(f'  [提示] 复制失败包出错 {os.path.basename(p)}: {e}')
+
+        def stash_over(arc_path, budget):
+            """超限的包:磁盘还宽裕就复制一份到「解压超限」,不宽裕就只记下原位置。"""
+            free, need = budget.free(), ex.packed_size(arc_path)
+            if free is None or free > need + 2 * budget.lim['reserve_gb'] * (1 << 30):
+                stash(arc_path, over_dir)
+                where = f'已复制到「{OVER_DIR}」'
+            else:
+                where = f'磁盘空间紧张,没有复制,原包在 {arc_path}'
+            tee(f'  [超限] {os.path.basename(arc_path)} 没有解压({budget.over});{where}')
+            summary['over_limit'].append({'name': os.path.basename(arc_path), 'path': arc_path,
+                                          'reason': str(budget.over)})
+
+        if got.orphans:
+            tee(f'有 {len(got.orphans)} 个分卷找不到首卷,没有解压:'
+                + '、'.join(os.path.basename(p) for p in got.orphans[:10])
+                + '。请把同一套分卷放在一起再导入。')
+            summary['orphans'] = list(got.orphans)
 
         tee(f'共发现 {len(archives)} 个压缩包,开始解压(支持多级嵌套)...')
         success_archives = []
@@ -521,9 +560,15 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             os.makedirs(sub, exist_ok=True)
             failures = []
             skip_pws = []
+            budget = ex.Budget(sub, tee, cancel_event)
             result = ex.extract_all_recursive(
-                arc, sub, tee, pm, failures, skip_pws, cancel=cancel_event)
+                arc, sub, tee, pm, failures, skip_pws, cancel=cancel_event, budget=budget)
             ck()
+            if result == 'over_limit':
+                # 解了一半的不留:缺哪些文件说不清,不能拿去分类
+                ex.discard(sub, tmp)
+                stash_over(arc, budget)
+                continue
             if result == 'ok' and not failures and not skip_pws:
                 success_archives.append(arc)
             for fa in failures:
@@ -543,17 +588,26 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         # 只写「工商银行.xlsx」的文件,常常放在「张三/」文件夹或「张三.zip」里
         ctx_of = {}
         dir_of = {}     # 只有文件夹路径(不含压缩包名:银行、公安局这类单位名不能当人 / 企业来认)
+        n_junk = 0      # 包里夹带的系统文件(苹果电脑打包的 __MACOSX、Thumbs.db 等)
         for sub, unit in extracted:
             for root, _, files in os.walk(sub):
                 rel_dir = os.path.relpath(root, sub)
+                if '__MACOSX' in rel_dir.split(os.sep):
+                    n_junk += len(files)
+                    continue
                 for f in files:
                     if ex.is_archive(f):
                         continue   # 只分类最终解压出的文件
+                    if _is_junk(f):
+                        n_junk += 1
+                        continue
                     fp = os.path.join(root, f)
                     all_files.append((fp, f, unit))
                     ctx_of[fp] = ' '.join(x for x in (rel_dir if rel_dir != '.' else '', unit) if x)
                     label_of[fp] = _label_unit(unit, rel_dir)
                     dir_of[fp] = rel_dir if rel_dir != '.' else ''
+        if n_junk:
+            tee(f'压缩包里有 {n_junk} 个系统 / 临时文件(__MACOSX、Thumbs.db 等),已跳过。')
         # 非压缩包的直接文件也加入分类
         loose_root = {}
         for fp, unit, ctx, root in loose_files:
@@ -668,15 +722,18 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             if opts.auto_id:
                 ids = find_ids(fname)
                 if ids:
-                    plan.append(PlanItem(fp, fname, unit, 'place',
-                                         [safe_folder_name(ids[0])],
-                                         via='身份证号'))
+                    pi = PlanItem(fp, fname, unit, 'place', [safe_folder_name(ids[0])], via='身份证号')
+                    pi.doubt = _id_doubt(ids)
+                    plan.append(pi)
                     continue
             if cmatch is not None:
                 m = cmatch.match(fname)
                 if m:
-                    plan.append(PlanItem(fp, fname, unit, 'place',
-                                         [m[0]], via=m[1]))
+                    pi = PlanItem(fp, fname, unit, 'place', [m[0]], via=m[1])
+                    more = cmatch.others(fname)
+                    if more:
+                        pi.doubt = f'文件名里有几家企业,只放到了第一家,另有:{"、".join(more[:3])}'
+                    plan.append(pi)
                     continue
             if opts.auto_id and use_content:
                 # 文件名没有证号 → 内容里找(如"回执001.pdf"正文含证号)
@@ -848,6 +905,11 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         if summary['failed']:
             tee(f'有 {summary["failed"]} 个压缩包解压失败,'
                 f'已放入「解压失败」文件夹。')
+        if summary['over_limit']:
+            tee(f'有 {len(summary["over_limit"])} 个压缩包超过解压上限,没有解压:')
+            for o in summary['over_limit']:
+                tee(f'  {o["name"]}:{o["reason"]}')
+            tee('  确认是正常材料的:到「设置 → 高级设置 → 解压上限」调高(磁盘不够的先腾空间),再把这个包导入一次。')
         if summary['dedup_skipped']:
             tee(f'按内容去重跳过 {summary["dedup_skipped"]} 个重复文件。')
         if summary['reimport_skipped']:
@@ -914,7 +976,9 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             tee(f'\n开始删除 {len(success_archives)} 个已成功解压的压缩包...')
             for arc in success_archives:
                 try:
-                    way = delete_to_trash(arc)
+                    way = ''
+                    for part in ex.volume_files(arc):        # 分卷连同后面几卷
+                        way = delete_to_trash(part)
                     tee(f'  已删除({way}): {os.path.basename(arc)}')
                 except Exception as e:
                     tee(f'  [提示] 删除失败 {os.path.basename(arc)}: {e}')
@@ -948,6 +1012,17 @@ _DOUBT_VIA = {
     '企业(内容信用代码)': '文件名里没有企业信息,是在文件内容里找到的信用代码',
     '企业(内容名称)': '文件名里没有企业信息,是在文件内容里找到的企业名称',
 }
+
+
+def _id_doubt(ids):
+    """只凭文件名里的证号归的:几个证号、或只有 15 位老号码(没有校验位,容易和账号、单据号撞上)要核对。"""
+    from .idcard import id15_to_18
+    people = {id15_to_18(i) if len(i) == 15 else i for i in ids}
+    if len(people) > 1:
+        return f'文件名里有 {len(people)} 个证号,只放到了第一个({ids[0]})'
+    if all(len(i) == 15 for i in ids):
+        return '文件名里是 15 位号码,按老身份证号归的;也可能是账号、单据号'
+    return ''
 
 
 def _roster_doubt(persons, via, fname, copy_to_each):
@@ -1204,7 +1279,7 @@ def _do_split(item: PlanItem, opts: JobOptions, place, tee, tmp):
     split_dir = os.path.join(tmp, '_split')
     os.makedirs(split_dir, exist_ok=True)
     try:
-        results, unmatched = split_workbook(item.src, opts.roster, split_dir)
+        results, unmatched, shared = split_workbook(item.src, opts.roster, split_dir)
     except Exception as e:
         tee(f'  [提示] 拆分失败,按整表归档 {item.fname}: {e}')
         targets = item.targets if opts.copy_to_each else item.targets[:1]
@@ -1220,6 +1295,8 @@ def _do_split(item: PlanItem, opts: JobOptions, place, tee, tmp):
     if unmatched:
         tee(f'  [提示] {item.fname} 有 {unmatched} 行未匹配到人员,'
             f'请在「原始反馈」中的原表复核')
+    if shared:
+        tee(f'  [提示] {item.fname} 有 {shared} 行同时写着几个人,每人都放了一份,请核对')
     # 原表保留一份备查
     place(item.src, item.fname, item.unit, '原始反馈', move=True)
     tee(f'  [拆分] {item.fname} → {len(results)} 人')

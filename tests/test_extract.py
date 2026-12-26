@@ -36,7 +36,8 @@ def test_volume_detection():
     assert ex.archive_kind('a.7z.002') == 'volume-later'
     assert ex.archive_kind('a.z01') == 'volume-later'
     assert ex.archive_kind('a.r00') == 'volume-later'
-    assert ex.archive_kind('a.zip.001') == 'volume-unsupported'
+    assert ex.archive_kind('a.zip.001') == 'zip-vol'
+    assert ex.archive_kind('a.zip.002') == 'volume-later'
 
 
 def test_unit_name():

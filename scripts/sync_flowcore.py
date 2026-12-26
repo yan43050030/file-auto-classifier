@@ -9,10 +9,14 @@
     python scripts/sync_flowcore.py /path/to/case-intel
 
 会重新生成 fac/flowcore/ 下的文件,并把来源提交号写进 SOURCE.txt。
+只想看看 Case Intel 那边的识别规则变没变(不改文件):
+
+    python scripts/sync_flowcore.py --check /path/to/case-intel
 """
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -117,7 +121,26 @@ def main(ci: Path) -> None:
     print(f"已同步到 {DST}(case-intel {rev[:7]})")
 
 
+def check(ci: Path) -> int:
+    """生成到临时目录和现有的比;有不一样的返回 1。"""
+    global DST
+    cur = DST
+    with tempfile.TemporaryDirectory() as d:
+        DST = Path(d)
+        try:
+            main(ci)
+            diff = [p.name for p in sorted(DST.glob("*.py"))
+                    if not (cur / p.name).is_file() or p.read_bytes() != (cur / p.name).read_bytes()]
+        finally:
+            DST = cur
+    print("需要重新同步:" + "、".join(diff) if diff else "识别代码一致,不用同步")
+    return 1 if diff else 0
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("用法: python scripts/sync_flowcore.py /path/to/case-intel")
-    main(Path(sys.argv[1]))
+    args = sys.argv[1:]
+    if len(args) == 2 and args[0] == "--check":
+        sys.exit(check(Path(args[1])))
+    if len(args) != 1:
+        sys.exit("用法: python scripts/sync_flowcore.py [--check] /path/to/case-intel")
+    main(Path(args[0]))

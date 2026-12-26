@@ -44,7 +44,8 @@ def engine_tag():
         from . import VERSION
         h = hashlib.sha1(VERSION.encode('utf-8'))
         here = os.path.dirname(os.path.abspath(__file__))
-        for rel in ('flowcore/statement_parser.py', 'flowcore/quick_tools.py', 'parse_cache.py', 'pdf_flow.py'):
+        for rel in ('flowcore/statement_parser.py', 'flowcore/quick_tools.py', 'parse_cache.py', 'pdf_flow.py',
+                    'info_extract.py'):
             try:
                 with open(os.path.join(here, rel), 'rb') as fp:
                     h.update(fp.read())
@@ -175,6 +176,17 @@ def parse_flow(name, raw, digest=None):
     p = QT.parse_all([(name, b)])[0]
     _save('flow', digest, p)
     return p
+
+
+def cached(kind, raw, fn):
+    """按文件内容缓存 fn() 的结果。"""
+    digest = hashlib.sha1(raw).hexdigest()
+    obj, hit = _load(kind, digest)
+    if not hit:
+        stats['miss'] += 1
+        obj = fn()
+        _save(kind, digest, obj)
+    return obj
 
 
 def parse_opening(name, raw, digest=None):

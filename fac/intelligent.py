@@ -125,7 +125,35 @@ def _tokenize_name(fname: str):
         p = p.strip()
         if _CHINESE_RE.match(p) and p not in _STOP_WORDS:
             tokens.append(p)
+        head = _name_before_doc_word(p)
+        if head:
+            tokens.append(head)
     return tokens
+
+
+# 紧跟在人名后面的资料字样:「张三银行流水2023」「李四建设银行开户信息」没有分隔符,从这里切开
+_DOC_WORD_RE = re.compile(
+    r'(?:中国|国家)?(?:工商|农业|建设|交通|招商|中信|光大|民生|平安|浦发|兴业|华夏|广发|邮政|邮储|工行|农行|中行|建行|交行|招行|'
+    r'支付宝|微信|财付通|银行|账户|账号|流水|交易|明细|开户|户籍|户口|身份|证件|话单|通话|社保|公积金|不动产|房产|车辆|'
+    r'出入境|婚姻|税务|纳税|工商|保险|证券|股票|基金|个人|相关|基本|资料|材料|信息|反馈|查询|的)')
+
+
+# 首字碰巧是姓氏的常用词:「全部流水」「关于账户…」不是人名
+_NOT_NAME_HEAD = set('关于 关联 全部 全年 全套 全国 常用 常见 支付 金融 房产 房屋 车辆 成员 成交 余额 应收 应付 '
+                     '单位 公司 公安 公共 国家 国有 国内 国外 安全 高级 高新 方案 向上 部分 水电 水务 农业 农村 '
+                     '时间 年度 月度 季度 上年 本人 本年 万元 金额 牛市 能源 相应 居民 居住 包含 包括 别人 查询 '
+                     '历史 原始 平台 平时 平均 汇总 路线 通行 通用 宏观 管理 主要 其他 其它 所有 有关 双方 多人'.split())
+
+
+def _name_before_doc_word(tok):
+    """「张三银行流水」→「张三」;前面那段不像人名返回 ''。"""
+    m = _DOC_WORD_RE.search(tok, 2)
+    if not m or not 2 <= m.start() <= 4:
+        return ''
+    head = tok[:m.start()]
+    if head[:2] in _NOT_NAME_HEAD or (len(head) == 4 and head[:2] not in _COMPOUND_SURNAMES):
+        return ''
+    return head if is_probable_person_name(head) else ''
 
 
 # ---------- 功能 1:高频候选姓名发现 ----------

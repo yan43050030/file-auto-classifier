@@ -711,8 +711,13 @@ def _extract_archives(files, opts: OrganizeOptions, tee, ask_password, cancel):
         os.makedirs(sub, exist_ok=True)
         failures, skipped = [], []
         try:
-            ex.extract_all_recursive(arc, sub, tee, pm, failures, skipped,
-                                     cancel=cancel)
+            budget = ex.Budget(sub, tee, cancel)
+            if ex.extract_all_recursive(arc, sub, tee, pm, failures, skipped, cancel=cancel,
+                                        budget=budget, keep_times=True) == 'over_limit':
+                ex.discard(sub, tmp)          # 解了一半的不留;压缩包本身照常归档
+                tee(f'  [超限] {os.path.basename(arc)} 没有解开({budget.over});压缩包本身照常归档。'
+                    '确认正常的可到「设置 → 高级设置 → 解压上限」调高')
+                continue
         except Exception as e:
             tee(f'  [提示] 解压失败 {os.path.basename(arc)}: {e}')
             continue

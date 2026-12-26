@@ -5,6 +5,7 @@
 15 位:老式号码,校验省份码与出生日期的合理性。
 """
 
+import calendar
 import re
 
 _WEIGHTS = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
@@ -31,7 +32,7 @@ def check_digit(digits17: str) -> str:
 
 def _plausible_date(yyyymmdd: str) -> bool:
     y, m, d = int(yyyymmdd[:4]), int(yyyymmdd[4:6]), int(yyyymmdd[6:8])
-    return 1900 <= y <= 2099 and 1 <= m <= 12 and 1 <= d <= 31
+    return 1900 <= y <= 2099 and 1 <= m <= 12 and 1 <= d <= calendar.monthrange(y, m)[1]
 
 
 def valid_id18(s: str) -> bool:
