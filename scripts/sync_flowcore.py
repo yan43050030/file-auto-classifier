@@ -97,10 +97,14 @@ def main(ci: Path) -> None:
     t = "def tidy_one(fname: str, b: bytes, drop_mode: str = \"delete\", sort_time: bool = False) -> "
     assert t in qt, "quick_tools.tidy_one 的签名变了,请更新 sync_flowcore.py"
     qt = qt.replace(t, "def tidy_one(fname: str, b: bytes, drop_mode: str = \"delete\", sort_time: bool = False, "
-                       "on_book: Optional[Callable] = None) -> ")
+                       "on_book: Optional[Callable] = None, on_tables: Optional[Callable] = None) -> ")
     i = qt.index("def tidy_one(")
     j = qt.index("    return _save(wb), report\n", i)
     qt = qt[:j] + "    if on_book is not None:\n        on_book(wb)\n" + qt[j:]
+    # on_tables:整理之前改各张流水表的列(补本方账号、卡号)
+    a = "    if not tables:\n        return None, [{"
+    k = qt.index(a, i)
+    qt = qt[:k] + "    if on_tables is not None:\n        tables = on_tables(tables)\n" + qt[k:]
     # 拆出 stats_from_parsed:本工具自己读文件、跨文件去重后再统计
     a = ("def account_stats(files: list[tuple[str, bytes]]) -> dict:\n"
          "    parsed = parse_all(files)\n")

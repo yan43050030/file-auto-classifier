@@ -615,11 +615,13 @@ def _free_title(wb, want: str) -> str:
     return t
 
 
-def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = False, on_book: Optional[Callable] = None) -> tuple[Optional[bytes], list[dict]]:
+def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = False, on_book: Optional[Callable] = None, on_tables: Optional[Callable] = None) -> tuple[Optional[bytes], list[dict]]:
     """一份流水 → 原文件（原工作表原样保留）+「整理后流水」+「对手透视」。
     xlsx 在原文件上加工作表；xls / csv / 网页表格转成 xlsx，原内容放「原始流水」。"""
     from openpyxl import Workbook, load_workbook
     tables = _tables(b, fname)
+    if on_tables is not None:
+        tables = on_tables(tables)
     if not tables:
         return None, [{"file": fname, "ok": False, "error": "没有认出流水表头"}]
     wb = None

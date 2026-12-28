@@ -418,6 +418,18 @@ def pivot_is_current(book_bytes):
         return False
 
 
+def _only_ours(book_bytes):
+    """工作簿里的透视表是不是只有本工具加的那一个(用户自己另外做的要保留)。"""
+    import io
+    import zipfile
+    try:
+        with zipfile.ZipFile(io.BytesIO(book_bytes)) as z:
+            pts = [n for n in z.namelist() if n.startswith('xl/pivotTables/') and n.endswith('.xml')]
+            return len(pts) == 1 and f'name="{PT_NAME}"'.encode() in z.read(pts[0])
+    except Exception:
+        return False
+
+
 def _drop_old(wb):
     for n in list(wb.sheetnames):
         if n.startswith((PIVOT_SHEET, DATA_SHEET)):
@@ -443,26 +455,32 @@ def hook(flow_bytes, fname, bank='', parsed=None):
     return on_book, state
 
 
-def add_pivot_to_bytes(book_bytes, flow_bytes, fname, bank=''):
+def add_pivot_to_bytes(book_bytes, flow_bytes, fname, bank='', res=None, before=None):
     """book_bytes:要加透视表的工作簿(整理后的流水文件);flow_bytes:用来认流水的内容
     (不含本工具加的工作表)。旧版透视表(只有收付求和)换成新版。
+    before(wb):同时要对工作簿做的其他升级;给了就连透视表一起重做(本方账户可能也补上了)。
     返回新的工作簿字节;认不出流水或已是新版透视表返回 None。"""
     import io
     from openpyxl import load_workbook
     from .flowcore import statement_parser as SP
     try:
-        res = SP.parse_statement(flow_bytes, fname)
+        res = res if res is not None else SP.parse_statement(flow_bytes, fname)
     except Exception:
         return None
     fields, rows = table(res, bank)
     if not rows:
         return None
+    if before is not None and _only_ours(book_bytes):         # 反正要重做:旧透视表的缓存不用读(大流水省一半时间)
+        from .accounts import without_pivots
+        book_bytes = without_pivots(book_bytes)
     wb = load_workbook(io.BytesIO(book_bytes))
     active = wb.active.title
     if has_pivot(wb):
-        if _is_current(wb):
+        if _is_current(wb) and before is None:
             return None
         _drop_old(wb)
+    if before is not None:
+        before(wb)
     add_pivot(wb, rows, cp_rows=cp_sheet_rows(res), fields=fields, skipped=skipped_note(res))
     wb.active = wb.sheetnames.index(active) if active in wb.sheetnames else 0
     buf = io.BytesIO()

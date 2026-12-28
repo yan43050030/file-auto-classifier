@@ -95,6 +95,31 @@ def _tidied_sheets(b):
         return []
 
 
+def without_pivots(b):
+    """去掉工作簿里的透视表定义再读:透视表带着一份全部数据的缓存,openpyxl 读它比读正文还慢。
+    只用在反正要去掉透视表的地方(只读流水内容,或透视表要重做)。"""
+    import io
+    import zipfile
+    out = io.BytesIO()
+    try:
+        with zipfile.ZipFile(io.BytesIO(b)) as src, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as dst:
+            for info in src.infolist():
+                n = info.filename
+                if n.startswith(('xl/pivotTables/', 'xl/pivotCache/')):
+                    continue
+                x = src.read(n)
+                if n == 'xl/workbook.xml':
+                    x = re.sub(rb'<pivotCaches\b.*?</pivotCaches>', b'', x, flags=re.S)
+                elif n.endswith('.rels'):
+                    x = re.sub(rb'<Relationship\b[^>]*/pivot(?:Table|CacheDefinition)"[^>]*/>', b'', x)
+                elif n == '[Content_Types].xml':
+                    x = re.sub(rb'<Override\b[^>]*/xl/pivot[^>]*/>', b'', x)
+                dst.writestr(n, x)
+        return out.getvalue()
+    except Exception:
+        return b
+
+
 def _strip_generated(b):
     """读流水前去掉本工具加的工作表,免得「整理后流水」被当成同一份流水再算一遍。"""
     gen = _tidied_sheets(b)
@@ -102,7 +127,7 @@ def _strip_generated(b):
         return b
     import io
     import openpyxl
-    wb = openpyxl.load_workbook(io.BytesIO(b))
+    wb = openpyxl.load_workbook(io.BytesIO(without_pivots(b)))
     for n in gen:
         del wb[n]
     buf = io.BytesIO()
@@ -111,26 +136,11 @@ def _strip_generated(b):
 
 
 def own_from_header(p):
-    """对公账户明细常把账号、户名写在表头上面几行(「账号:1202…」),表里没有本方账号列:
-    用表头上面写的补上,汇总表才有账号,人员往来也才认得出这个账户。"""
-    from .flowcore import statement_parser as SP
-    if not p.res or any(r.get('own_account') or r.get('own_card') for r in p.res.records):
-        return
-    kv = {k: (v.get('value') if isinstance(v, dict) else v)
-          for k, v in (p.res.meta.get('opening_header') or {}).items()}
-    acct = (kv.get('account_no') or '').strip()
-    card = (kv.get('card_no') or '').strip()
-    num = acct or card
-    if len(SP._norm_acct(num).strip('*')) < 6:
-        return
-    for r in p.res.records:
-        r['own_account'] = num
-        if card and card != num:
-            r['own_card'] = card
-    p.res.meta['own_accounts'] = [{'account': num, 'card': card if card != num else '',
-                                   'name': (kv.get('open_name') or '').strip(),
-                                   'bank': _bank_of(kv.get('bank_name')) or (kv.get('bank_name') or ''),
-                                   'rows': len(p.res.records), 'id': ''}]
+    """对公账户明细常把账号、户名写在表头上面几行(「账号:1202…」)、另一张表或文件名里,表里没有本方账号列:
+    补进识别结果,汇总表才有账号,人员往来也才认得出这个账户。"""
+    from .own_account import fill_own
+    if p.res:
+        fill_own(p.res, p.filename)
 
 
 class _ParsedView:
@@ -750,6 +760,8 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
     if tidy and r:
         renamed = {}
         todo = r['tidy_paths']
+        from .own_account import pairs_from_accounts
+        pairs = pairs_from_accounts(r['accounts'])
         for k, fp in enumerate(todo):
             if cancel is not None and cancel.is_set():
                 raise Cancelled
@@ -761,7 +773,7 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
             if big and log:
                 log(f'  {short}:{os.path.basename(fp)} 有 {nrec:,} 笔,整理加透视表约需 '
                     f'{max(1, nrec // 40000)} 分钟,请稍候……')
-            st, dst = tidy_file(fp, flow_dir, log=log, parsed=pv)
+            st, dst = tidy_file(fp, flow_dir, log=log, parsed=pv, pairs=pairs)
             if st == 'pivot':
                 n += 1
             if st == 'new':
@@ -807,14 +819,16 @@ def _ledger_moved(person_dir, old, new):
         pass
 
 
-def tidy_file(path, flow_dir, log=None, parsed=None):
+def tidy_file(path, flow_dir, log=None, parsed=None, pairs=None):
     """流水整理,结果写回这份流水文件:原工作表原样保留,加「整理后流水」「对手透视」;
     xls / csv / 网页表格转成同名 .xlsx(原内容放「原始流水」)。
     动手之前,原件按原路径移到 流水原件/ 留底(改名移动,不额外占空间)。
     另加 Excel 原生数据透视表(「透视数据」+「透视表」,字段可拖动)。
     返回 (状态, 结果路径):'new' 新整理 / 'pivot' 之前整理过、这次补上透视表 /
     'kept' 早就整理过 / None 认不出流水表或失败。
-    ('pivot' 也包括旧版透视表换成新版:按对手列收支笔数、金额、差额。)"""
+    ('pivot' 也包括旧版透视表换成新版:按对手列收支笔数、金额、差额;以及给以前的整理页补上本方账号、卡号。)
+    pairs:这个人已知的账户 [(银行, 账号, 卡号, 户名)],不给就从账户汇总表里读。"""
+    from . import own_account as OA
     from . import pivot as PV
     from . import flow_templates as FT
     FT.install()                      # 整理页、对手透视也按本机认列模板认
@@ -826,12 +840,26 @@ def tidy_file(path, flow_dir, log=None, parsed=None):
     name = os.path.basename(path)
     gen = _tidied_sheets(b)
     if gen:
-        if any(n.startswith(PV.PIVOT_SHEET) for n in gen) and PV.pivot_is_current(b):
+        if any(n.startswith(PV.PIVOT_SHEET) for n in gen) and PV.pivot_is_current(b) and OA.is_current(b):
             return 'kept', path
-        return _add_pivot_in_place(path, b, name, log)      # 5.3 整理过的补上透视表;5.4 / 5.5 的换成新版
-    on_book, pv = PV.hook(b, name, _bank_of(name), parsed=parsed)
+    if pairs is None:
+        pairs = OA.pairs_from_summary(flow_dir)
+    flow = _strip_generated(b) if gen else b
+    if parsed is None:
+        from . import parse_cache
+        p = parse_cache.parse_flow(name, flow)
+        own_from_header(p)
+        parsed = p.res
+    if gen:      # 5.3 整理过的补上透视表;5.4 / 5.5 的换成新版;5.13 及以前的整理页补本方账号、卡号
+        return _upgrade_in_place(path, b, flow, name, parsed, pairs, log)
+    pivot_book, pv = PV.hook(b, name, _bank_of(name), parsed=parsed)
+
+    def on_book(wb):
+        pivot_book(wb)
+        OA.mark(wb)
     try:
-        body, _rep = QT.tidy_one(name, b, on_book=on_book)
+        body, _rep = QT.tidy_one(name, b, on_book=on_book,
+                                 on_tables=OA.tables_hook(b, name, _bank_of(name), parsed, pairs))
     except Exception as e:
         if log:
             log(f'  [提示] {name} 整理失败: {e}')
@@ -873,15 +901,21 @@ def tidy_file(path, flow_dir, log=None, parsed=None):
     return 'new', dst
 
 
-def _add_pivot_in_place(path, b, name, log=None):
-    """已经整理过(有「整理后流水」)、还没有透视表的流水:只补透视表,其余不动。
+def _upgrade_in_place(path, b, flow, name, parsed, pairs, log=None):
+    """已经整理过(有「整理后流水」)的流水:整理页补本方账号、卡号,透视表补上或换成新版,其余不动。
     原件早在第一次整理时留底在 流水原件/ 里。"""
+    from . import own_account as OA
     from . import pivot as PV
+
+    def add_own(wb):
+        OA.add_to_book(wb, flow, name, _bank_of(name), parsed, pairs)
+        OA.mark(wb)
     try:
-        body = PV.add_pivot_to_bytes(b, _strip_generated(b), name, _bank_of(name))
+        body = PV.add_pivot_to_bytes(b, flow, name, _bank_of(name), res=parsed,
+                                     before=None if OA.is_current(b) else add_own)
     except Exception as e:
         if log:
-            log(f'  [提示] {name} 透视表没做出来: {e}')
+            log(f'  [提示] {name} 升级整理页 / 透视表没做成: {e}')
         return None, path
     if not body:
         return 'kept', path
@@ -896,7 +930,7 @@ def _add_pivot_in_place(path, b, name, log=None):
         except OSError:
             pass
         if log:
-            log(f'  [提示] {name} 透视表没写进去(文件是否正在 Excel 里打开?): {e}')
+            log(f'  [提示] {name} 升级后的内容没写进去(文件是否正在 Excel 里打开?): {e}')
         return None, path
     return 'pivot', path
 

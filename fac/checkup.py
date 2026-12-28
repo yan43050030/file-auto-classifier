@@ -133,6 +133,7 @@ def inspect(path, pw_path='', log=None):
     pend = {os.path.normcase(e['path']): e for e in load_pending(root)}
     from . import pivot as PV
     from .accounts import DUP_KIND
+    from .own_account import is_current as own_current
     by_digest = {}
     for pdir in persons:
         fd = os.path.join(pdir, FLOW_SUB)
@@ -154,7 +155,7 @@ def inspect(path, pw_path='', log=None):
             if nc in pend:
                 files['pending'].append(f)
             elif _is_tidied_path(f):
-                if not PV.pivot_is_current(long_path(f)):
+                if not PV.pivot_is_current(long_path(f)) or not own_current(long_path(f)):
                     files['pivot'].append(f)
             else:
                 # 汇总表里记着是流水的,或汇总表里还没有的(新放进来的,可能是流水);开户信息、认不出的不算
@@ -221,8 +222,9 @@ def inspect(path, pw_path='', log=None):
     add('untidied', len(files['untidied']), '流水还没清洗',
         f'{people_of(files["untidied"])} 个人的银行流水里有;手工放进来的、以前版本没清洗的。'
         '加整理页、对手透视、透视表,原件留底在「流水原件」', '银行流水都清洗过了')
-    add('pivot', len(files['pivot']), '透视表升级到新版',
-        '以前版本做的透视表:换成带收入 / 支出笔数、差额、原表全部列的新版;流水和整理页不动', '透视表都是新版')
+    add('pivot', len(files['pivot']), '整理页、透视表升级到新版',
+        '以前版本整理的流水:「整理后流水」里补上本方户名、账号、卡号,透视表换成新版;原始流水和你在整理页上的标记不动',
+        '整理页和透视表都是新版')
     add('stale', len(stale), '账户汇总表过期',
         '银行流水文件夹里的文件和汇总表对不上(有新增、改名或删除):重新生成'
         + ('(' + '、'.join(os.path.basename(p) for p in stale[:4]) + (' 等' if len(stale) > 4 else '') + ')'
