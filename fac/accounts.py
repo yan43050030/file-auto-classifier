@@ -95,6 +95,31 @@ def _tidied_sheets(b):
         return []
 
 
+def without_pivots(b):
+    """去掉工作簿里的透视表定义再读:透视表带着一份全部数据的缓存,openpyxl 读它比读正文还慢。
+    只用在反正要去掉透视表的地方(只读流水内容,或透视表要重做)。"""
+    import io
+    import zipfile
+    out = io.BytesIO()
+    try:
+        with zipfile.ZipFile(io.BytesIO(b)) as src, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as dst:
+            for info in src.infolist():
+                n = info.filename
+                if n.startswith(('xl/pivotTables/', 'xl/pivotCache/')):
+                    continue
+                x = src.read(n)
+                if n == 'xl/workbook.xml':
+                    x = re.sub(rb'<pivotCaches\b.*?</pivotCaches>', b'', x, flags=re.S)
+                elif n.endswith('.rels'):
+                    x = re.sub(rb'<Relationship\b[^>]*/pivot(?:Table|CacheDefinition)"[^>]*/>', b'', x)
+                elif n == '[Content_Types].xml':
+                    x = re.sub(rb'<Override\b[^>]*/xl/pivot[^>]*/>', b'', x)
+                dst.writestr(n, x)
+        return out.getvalue()
+    except Exception:
+        return b
+
+
 def _strip_generated(b):
     """读流水前去掉本工具加的工作表,免得「整理后流水」被当成同一份流水再算一遍。"""
     gen = _tidied_sheets(b)
@@ -102,7 +127,7 @@ def _strip_generated(b):
         return b
     import io
     import openpyxl
-    wb = openpyxl.load_workbook(io.BytesIO(b))
+    wb = openpyxl.load_workbook(io.BytesIO(without_pivots(b)))
     for n in gen:
         del wb[n]
     buf = io.BytesIO()
@@ -802,7 +827,7 @@ def tidy_file(path, flow_dir, log=None, parsed=None, pairs=None):
     返回 (状态, 结果路径):'new' 新整理 / 'pivot' 之前整理过、这次补上透视表 /
     'kept' 早就整理过 / None 认不出流水表或失败。
     ('pivot' 也包括旧版透视表换成新版:按对手列收支笔数、金额、差额;以及给以前的整理页补上本方账号、卡号。)
-    pairs:这个人已知的账户 [(银行, 账号, 卡号)],不给就从账户汇总表里读。"""
+    pairs:这个人已知的账户 [(银行, 账号, 卡号, 户名)],不给就从账户汇总表里读。"""
     from . import own_account as OA
     from . import pivot as PV
     from . import flow_templates as FT

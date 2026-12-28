@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""「整理后流水」里的「本方账号」「本方卡号」两列。
+"""「整理后流水」里的「本方户名」「本方账号」「本方卡号」三列。
 
 整理页原来只搬原表的列:「查询卡号」「查询账号」算查询信息被去掉,写在表头上面、另一张「账户信息」表、
 文件名里的账号卡号也带不过来,整理后就看不出是哪张卡的流水。这里按下面的顺序找,找到就补在前面:
@@ -8,12 +8,12 @@
   3. 同一个文件里的账户信息表、这个人的开户信息:账号和卡号互相补齐;
   4. 文件名里写的卡号 / 账号;
   5. 都没有,而这个人在这家银行只有一个账户:填那个账户,并在「账号来源」列写明是推断的。
-原表已经有、整理页也留着的不重复加。
+原表已经有、整理页也留着的不重复加。户名按账号从上面这些地方对。
 """
 import os
 import re
 
-ACCT, CARD, FROM = '本方账号', '本方卡号', '账号来源'
+NAME, ACCT, CARD, FROM = '本方户名', '本方账号', '本方卡号', '账号来源'
 _CARD = re.compile(r'^(?:6[02]\d{14,17}|9558\d{15}|[45]\d{15})$')
 _OWN_HEAD = re.compile(r'账号|账户|卡号|帐号|帐户|介质')
 _NOT_OWN = re.compile(r'对方|对手|收款|付款|交易对|商户|余额|名|类|状态|性质|行|机构|网点|流水|序|日期|时间|币|种|子账|证')
@@ -54,13 +54,13 @@ def number_in_name(name, avoid=()):
 
 
 def pairs_from_accounts(accounts):
-    """账户汇总的账户列表 → [(银行, 账号, 卡号)]。"""
-    return [(a.get('bank') or '', a.get('account') or '', a.get('card') or '') for a in accounts or []
+    """账户汇总的账户列表 → [(银行, 账号, 卡号, 户名)]。"""
+    return [(a.get('bank') or '', a.get('account') or '', a.get('card') or '', a.get('name') or '') for a in accounts or []
             if a.get('account') or a.get('card')]
 
 
 def pairs_from_summary(flow_dir):
-    """从已经写好的《账户汇总_….xlsx》读:[(银行, 账号, 卡号)]。没有就是空的。"""
+    """从已经写好的《账户汇总_….xlsx》读:[(银行, 账号, 卡号, 户名)]。没有就是空的。"""
     from openpyxl import load_workbook
     from .accounts import SUMMARY_PREFIX
     from .util import long_path
@@ -74,7 +74,7 @@ def pairs_from_summary(flow_dir):
             wb = load_workbook(long_path(os.path.join(flow_dir, f)), read_only=True)
             rows = wb['账户汇总'].iter_rows(values_only=True)
             head = [str(h or '') for h in next(rows)]
-            jb, ja, jc = head.index('银行'), head.index('账号'), head.index('卡号')
+            jb, ja, jc, jn = (head.index(x) for x in ('银行', '账号', '卡号', '户名'))
             for r in rows:
                 if not r or not isinstance(r[0], (int, float)):      # 序号列是数字的才是账户行
                     if out:
@@ -82,7 +82,7 @@ def pairs_from_summary(flow_dir):
                     continue
                 a, c = str(r[ja] or ''), str(r[jc] or '')
                 if a or c:
-                    out.append((str(r[jb] or ''), a, c))
+                    out.append((str(r[jb] or ''), a, c, str(r[jn] or '')))
             wb.close()
         except Exception:
             continue
@@ -94,17 +94,25 @@ class Finder:
 
     def __init__(self, name, bank='', pairs=()):
         self.name, self.bank = name, bank
-        self.pairs = [(b, a, c) for b, a, c in pairs]
-        self.link = {}
-        for _b, a, c in self.pairs:
-            self._pair(a, c)
+        self.pairs = [(b, a, c) for b, a, c, _n in pairs]
+        self.link, self.names = {}, {}
+        for _b, a, c, n in pairs:
+            self._pair(a, c, n)
 
-    def _pair(self, a, c):
+    def _pair(self, a, c, name=''):
         na, nc = _norm(a), _norm(c)
+        for k in (na, nc):
+            if k and name:
+                self.names.setdefault(k, set()).add(str(name).strip())
         if na and nc and na != nc:
             # 一个账号下几张卡的,只凭账号说不准是哪张
             self.link.setdefault(na, set()).add((a, c))
             self.link.setdefault(nc, set()).add((a, c))
+
+    def holder(self, acct, card):
+        """这个号码登记的户名;对不上或有几个不同的返回 ''。"""
+        got = self.names.get(_norm(acct)) or self.names.get(_norm(card)) or ()
+        return next(iter(got)) if len(got) == 1 else ''
 
     def fill(self, acct, card):
         """(账号, 卡号) 缺一个的按已知的账户补;只有一个号码时分清是账号还是卡号。"""
@@ -126,10 +134,10 @@ class Finder:
         meta = (res.meta if res is not None else {}) or {}
         for m in (meta, (book_res.meta if book_res is not None else {}) or {}):
             for r in m.get('opening_records') or []:
-                self._pair(r.get('account_no') or '', r.get('card_no') or '')
+                self._pair(r.get('account_no') or '', r.get('card_no') or '', r.get('open_name') or '')
             for o in m.get('own_accounts') or []:
                 if not o.get('sub_of'):
-                    self._pair(o.get('account') or '', o.get('card') or '')
+                    self._pair(o.get('account') or '', o.get('card') or '', o.get('name') or '')
         ja, jc = self._own_cols(headers, data, meta.get('mapping') or {})
         if ja or jc:
             seen, accts, cards = {}, [], []
@@ -184,11 +192,16 @@ def _plain(v):
     return split_suffix(v)[0] if v else ''
 
 
-def add_columns(headers, data, accts, cards, why):
+def add_columns(headers, data, accts, cards, why, holder=None):
     """把两列(需要时加「账号来源」)接到表上;整理页里留着的列已经有同样号码的不再加。返回 (表头, 数据)。"""
     from .flowcore import quick_tools as QT
-    kept = [c['index'] for c in QT.tidy_plan(headers, data)['keep'] if c['group'] == '账号']
+    keep = QT.tidy_plan(headers, data)['keep']
+    kept = [c['index'] for c in keep if c['group'] == '账号']
     new = []
+    if holder and not any(c['group'] == '户名' for c in keep):
+        known = {k: holder(*k) for k in set(zip(accts, cards))}
+        if any(known.values()):
+            new.append((NAME, [known[k] for k in zip(accts, cards)]))
     for title, vals in ((ACCT, accts), (CARD, cards)):
         if title in headers or not any(vals):
             continue
@@ -216,7 +229,7 @@ def tables_hook(flow_bytes, name, bank='', parsed=None, pairs=()):
                 if res.records:               # 账户信息这类不是流水的表不加
                     fill_own(res, name, parsed)
                     f = Finder(name, bank, pairs)
-                    headers, data = add_columns(headers, data, *f.columns(headers, data, res, parsed))
+                    headers, data = add_columns(headers, data, *f.columns(headers, data, res, parsed), holder=f.holder)
             except Exception:                 # 补不出来不影响整理
                 pass
             out.append((sname, above, headers, data))
@@ -270,7 +283,7 @@ def add_to_book(wb, flow_bytes, name, bank='', parsed=None, pairs=()):
             continue
         ws = wb[title]
         head = [str(c.value or '') for c in ws[1]]
-        if any(h in head for h in (ACCT, CARD, FROM)):
+        if any(h in head for h in (NAME, ACCT, CARD, FROM)):
             continue
         tmp = Workbook().active
         QT._write_tidy(tmp, h1, d1, 'delete', False)

@@ -58,6 +58,7 @@ def col(wb, title, sheet=None):
 def test_columns_added(tmp_path, rows, want):
     wb = tidy(person(tmp_path), '工商银行流水.xlsx', book(Sheet1=rows))
     assert col(wb, want[0]) == want[1]
+    assert col(wb, '本方户名') == ['张三'] * len(want[1])
 
 
 def test_both_from_account_sheet(tmp_path):
@@ -70,6 +71,7 @@ def test_both_from_account_sheet(tmp_path):
     s = next(n for n in wb.sheetnames if n.startswith('整理后流水') and '账户信息' not in n)
     assert col(wb, '本方卡号', s) == [C1, C2]
     assert col(wb, '本方账号', s) == [AC, AC[:-1] + '6']
+    assert col(wb, '本方户名', s) == ['张三', '张三']
 
 
 def test_single_account_sheet_without_column(tmp_path):
@@ -139,9 +141,9 @@ def test_old_tidied_file_upgraded_keeps_marks(tmp_path, monkeypatch):
     wb = openpyxl.load_workbook(f)
     assert col(wb, '本方卡号') == [C2, C1, C2, C1, C2, None]
     ws = wb['整理后流水']
-    assert [ws.cell(2, j).fill.fgColor.rgb[-6:] for j in (2,)] == ['FFFF00']
-    assert ws.cell(7, 2).value == '我的备注' and ws.column_dimensions['G'].width == width
-    assert ws.auto_filter.ref.startswith('A1:I')
+    assert [ws.cell(2, j).fill.fgColor.rgb[-6:] for j in (3,)] == ['FFFF00']
+    assert ws.cell(7, 3).value == '我的备注' and ws.column_dimensions['H'].width == width
+    assert ws.auto_filter.ref.startswith('A1:J')
     assert '透视表' in wb.sheetnames and wb.sheetnames.count('整理后流水') == 1
     assert OA.is_current(f) and A._job_tidy(f, str(d))[0] == 'kept'
     assert A._strip_generated((d / '工商银行流水.xlsx').read_bytes())

@@ -418,6 +418,18 @@ def pivot_is_current(book_bytes):
         return False
 
 
+def _only_ours(book_bytes):
+    """工作簿里的透视表是不是只有本工具加的那一个(用户自己另外做的要保留)。"""
+    import io
+    import zipfile
+    try:
+        with zipfile.ZipFile(io.BytesIO(book_bytes)) as z:
+            pts = [n for n in z.namelist() if n.startswith('xl/pivotTables/') and n.endswith('.xml')]
+            return len(pts) == 1 and f'name="{PT_NAME}"'.encode() in z.read(pts[0])
+    except Exception:
+        return False
+
+
 def _drop_old(wb):
     for n in list(wb.sheetnames):
         if n.startswith((PIVOT_SHEET, DATA_SHEET)):
@@ -458,6 +470,9 @@ def add_pivot_to_bytes(book_bytes, flow_bytes, fname, bank='', res=None, before=
     fields, rows = table(res, bank)
     if not rows:
         return None
+    if before is not None and _only_ours(book_bytes):         # 反正要重做:旧透视表的缓存不用读(大流水省一半时间)
+        from .accounts import without_pivots
+        book_bytes = without_pivots(book_bytes)
     wb = load_workbook(io.BytesIO(book_bytes))
     active = wb.active.title
     if has_pivot(wb):
