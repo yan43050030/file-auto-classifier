@@ -1448,8 +1448,14 @@ def _flip_accounts(res: "ParseResult") -> None:
         ok, n = _continuity(g)
         back, _ = _continuity(g, -1)
         if n >= 20 and ok <= n * 0.2 and back >= n * 0.7:
+            one_way = len({r["amount"] > 0 for r in g}) == 1
             for r in g:
                 r["amount"] = -r["amount"]
+            if one_way:             # 标志全写成同一个方向，等于没写：余额说明是另一个方向的单独改
+                bal = _DayBalances(g)
+                for r in g:
+                    if bal.sign(r) == (-1 if r["amount"] > 0 else 1):
+                        r["amount"] = -r["amount"]
             done.append(f"{acct}（取反后余额对得上 {back}/{n}，原来只有 {ok}/{n}）")
     if done and len(done) < len(groups):
         res.warnings.append("这些账户的收支标志和余额变化正好相反，已按余额改过来，请核对：" + "；".join(done))
@@ -1458,8 +1464,29 @@ def _flip_accounts(res: "ParseResult") -> None:
 _REFUND = re.compile(r"退货|退款|冲正|撤销|冲销|返还")
 
 
+class _DayBalances:
+    """一个账户每天出现过的余额。同一天里流水的先后常常靠不住，所以不看紧挨着的那一行，
+    看当天和前一个有流水的日子里，有没有哪个余额加上（减去）这一笔正好等于这一笔之后的余额。"""
+
+    def __init__(self, recs: list[dict]):
+        self.by: dict[str, set] = {}
+        for r in recs:
+            if r["balance_after"] is not None:
+                self.by.setdefault(r["tx_date"][:10], set()).add(r["balance_after"])
+        days = sorted(self.by)
+        self.prev = dict(zip(days[1:], days))
+
+    def sign(self, r: dict) -> int:
+        """1 收入，-1 支出，0 看不出（两个方向都说得通或都说不通）。"""
+        b, a, day = r["balance_after"], abs(r["amount"]), r["tx_date"][:10]
+        if b is None or not a:
+            return 0
+        s = self.by.get(day, set()) | self.by.get(self.prev.get(day, ""), set())
+        return (b - a in s) - (b + a in s)
+
+
 def _refund_sign(res: "ParseResult") -> None:
-    """退货、冲正仍标着原来的收支方向，而前后余额正好说明是反方向：按余额改过来。"""
+    """退货、冲正仍标着原来的收支方向，而余额正好说明是反方向：按余额改过来。"""
     groups: dict[str, list] = {}
     for r in res.records:
         groups.setdefault(r.get("own_account") or "", []).append(r)
@@ -1469,12 +1496,34 @@ def _refund_sign(res: "ParseResult") -> None:
             return [q for p, q in zip(seq, seq[1:]) if _REFUND.search(q["remark"]) and None not in (p["balance_after"], q["balance_after"])
                     and q["balance_after"] - p["balance_after"] == -q["amount"]]
         best = max((hits(g), hits(g[::-1])), key=len)
+        done, bal = {id(r) for r in best}, _DayBalances(g)
+        best = best + [r for r in g if id(r) not in done and _REFUND.search(r["remark"]) and bal.sign(r) == (-1 if r["amount"] > 0 else 1)]
         for r in best:
             r["amount"] = -r["amount"]
             rows.append(r["row_no"])
     if rows:
         res.warnings.append(f"有 {len(rows)} 笔退货 / 冲正的收支标志和余额变化相反，已按余额改过来（行号 {'、'.join(map(str, rows[:10]))}"
                             + (" 等）" if len(rows) > 10 else "）"))
+
+
+def _sign_rest(res: "ParseResult", a: str, b: str, ga: list[dict], gb: list[dict], rest: list[dict]) -> None:
+    """b 的收支标志和 a 相反、不可信：b 比 a 多出来的每一笔单独定方向。先看余额，再看摘要，都看不出的留着请人核对。"""
+    bal = _DayBalances(ga + gb)
+    # 一收一支都写反了才是"标志反着写"；全写成同一个方向的，标志等于没写，反过来也不对
+    swapped = len({r["amount"] > 0 for r in gb}) == 2
+    turned, unsure = 0, []
+    for r in rest:
+        sign = bal.sign(r)
+        if not sign:
+            i, o = bool(_IN_WORDS.search(r["remark"])), bool(_OUT_WORDS.search(r["remark"]))
+            sign = i - o
+        if not sign:
+            unsure.append(r["row_no"])
+            sign = (1 if r["amount"] > 0 else -1) * (-1 if swapped else 1)
+        turned += (r["amount"] > 0) != (sign > 0)
+        r["amount"] = abs(r["amount"]) * sign
+    res.warnings.append(f"账户 {b} 的收支标志和 {a} 相反，{a} 的余额接得上；{b} 多出来的 {len(rest)} 笔已逐笔按余额和摘要定方向，改了 {turned} 笔"
+                        + (f"，其中 {len(unsure)} 笔看不出方向，请核对（行号 {'、'.join(map(str, unsure[:10]))}{' 等' if len(unsure) > 10 else ''}）" if unsure else ""))
 
 
 def _same_account_twice(res: "ParseResult") -> None:
@@ -1510,12 +1559,8 @@ def _same_account_twice(res: "ParseResult") -> None:
                     rest.append(r)
             if len(same) >= min(len(groups[a]), len(groups[b])) * 0.8 and len(same) >= len(groups[b]) * 0.6:
                 opposite = sum(sign_of[key(r)] != (r["amount"] > 0) for r in same)
-                if opposite > len(same) * 0.9 and good[a] > good[b]:
-                    for r in rest:
-                        r["amount"] = -r["amount"]
-                    if rest:
-                        res.warnings.append(f"账户 {b} 的收支标志和 {a} 相反，{a} 的余额接得上，"
-                                            f"{b} 多出来的 {len(rest)} 笔已按 {a} 的写法改过来，请核对")
+                if opposite > len(same) * 0.9 and good[a] > good[b] and rest:
+                    _sign_rest(res, a, b, groups[a], groups[b], rest)
                 merged[b] = a
                 gone |= {id(r) for r in same}
                 res.skipped.setdefault("same_account", []).extend(r["row_no"] for r in same)
