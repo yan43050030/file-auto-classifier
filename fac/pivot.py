@@ -443,15 +443,16 @@ def hook(flow_bytes, fname, bank='', parsed=None):
     return on_book, state
 
 
-def add_pivot_to_bytes(book_bytes, flow_bytes, fname, bank=''):
+def add_pivot_to_bytes(book_bytes, flow_bytes, fname, bank='', res=None, before=None):
     """book_bytes:要加透视表的工作簿(整理后的流水文件);flow_bytes:用来认流水的内容
     (不含本工具加的工作表)。旧版透视表(只有收付求和)换成新版。
+    before(wb):同时要对工作簿做的其他升级;给了就连透视表一起重做(本方账户可能也补上了)。
     返回新的工作簿字节;认不出流水或已是新版透视表返回 None。"""
     import io
     from openpyxl import load_workbook
     from .flowcore import statement_parser as SP
     try:
-        res = SP.parse_statement(flow_bytes, fname)
+        res = res if res is not None else SP.parse_statement(flow_bytes, fname)
     except Exception:
         return None
     fields, rows = table(res, bank)
@@ -460,9 +461,11 @@ def add_pivot_to_bytes(book_bytes, flow_bytes, fname, bank=''):
     wb = load_workbook(io.BytesIO(book_bytes))
     active = wb.active.title
     if has_pivot(wb):
-        if _is_current(wb):
+        if _is_current(wb) and before is None:
             return None
         _drop_old(wb)
+    if before is not None:
+        before(wb)
     add_pivot(wb, rows, cp_rows=cp_sheet_rows(res), fields=fields, skipped=skipped_note(res))
     wb.active = wb.sheetnames.index(active) if active in wb.sheetnames else 0
     buf = io.BytesIO()

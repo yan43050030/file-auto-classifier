@@ -132,6 +132,7 @@ pyinstaller --onefile --windowed --name 文件自动分类工具V5.13.0 ^
 | `fac/suspicious.py` | 账户汇总的「可疑交易」粗筛页 |
 | `fac/pdf_flow.py` | 带文字层的 PDF 流水进识别(按页分文字页 / 扫描页) |
 | `fac/pivot.py` | 整理后流水里的 Excel 原生数据透视表 |
+| `fac/own_account.py` | 整理后流水里的本方账号、本方卡号(含给以前整理过的补上) |
 | `fac/flowcore/` | 流水识别核心(Case Intel 同步副本,勿手改;`python scripts/sync_flowcore.py <case-intel 目录>` 更新) |
 | `fac/emptyfile.py` | 疑似空值反馈识别(小文件 + 表格无数据行 / 正文"查无记录") |
 | `fac/company.py` | 企业识别(统一社会信用代码校验 / 公司名称提取 / 名称↔代码关联) |
