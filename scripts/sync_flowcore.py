@@ -44,6 +44,11 @@ def main(ci: Path) -> None:
     assert "backend." not in sp, "statement_parser 里还有未替换的 backend 依赖"
     (DST / "statement_parser.py").write_text(HEADER + sp, "utf-8")
 
+    mt = (svc / "materials.py").read_text("utf-8")
+    mt = mt.replace("from backend.services import statement_parser as SP", "from . import statement_parser as SP")
+    assert "backend." not in mt, "materials 里还有未替换的 backend 依赖"
+    (DST / "materials.py").write_text(HEADER + mt, "utf-8")
+
     an = (svc / "acct_norm.py").read_text("utf-8")
     assert "backend." not in an
     (DST / "acct_norm.py").write_text(HEADER + an, "utf-8")

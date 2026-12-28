@@ -50,7 +50,7 @@ def _loose_items(root):
         return out
     for n in names:
         p = os.path.join(root, n)
-        if n.startswith(('.', '~$', '原文件备份', '案件数据包_')) or n in ('Thumbs.db', 'desktop.ini'):
+        if n.startswith(('.', '~$', '原文件备份', '案件数据包')) or n in ('Thumbs.db', 'desktop.ini'):
             continue
         if os.path.isdir(long_path(p)):
             if n in SPECIAL_FOLDERS or os.path.normcase(n) in tops:
@@ -483,6 +483,9 @@ def _run(scan, keys, summary=True, log=print, progress=None, cancel=None, monito
     log(f'完成:整理流水 {res["tidied"]} 份,账户汇总表 {len(res["summaries"])} 份'
         + (f';{res["pending"]} 份大流水留在待整理清单' if res.get('pending') else '') + '。')
     _extract(root, keys, files, res, log, progress, cancel)
+    if not res.get('cancelled'):
+        from . import export_pkg
+        export_pkg.refresh(root, log=log, progress=progress, cancel=cancel)
     return res
 
 

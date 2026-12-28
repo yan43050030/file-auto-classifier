@@ -41,7 +41,7 @@ def load_person(person_dir, cancel=None, step=None):
     paths = A.flow_files(flow_dir) if os.path.isdir(flow_dir) else []
     if not paths:
         return {'name': who, 'records': [], 'accounts': [], 'suspicious': [], 'sus_counts': {},
-                'files': [], 'total': {}}
+                'files': [], 'total': {}, 'facts': {}}
     r = A.summarize(paths, who_name=who, step=step, cancel=cancel, person_dir=person_dir)
     views = []
     for path in r['flow_paths']:
@@ -50,14 +50,17 @@ def load_person(person_dir, cancel=None, step=None):
             continue
         res = A._ParsedView(v.meta, list(v.records), v.skipped)
         views.append(_P(os.path.basename(path), res, path))
+    A._unify_own(views, r.get('opened') or [])
     A._dedupe(views)
     names = {}
     for a in r['accounts']:
         for n in (a.get('account'), a.get('card')):
             if n:
                 names[n] = a.get('bank') or ''
+    from .fillin import view
     recs = []
     for p in views:
+        p.res = view(p.res, r['facts'])[0]
         try:
             bank = QT._bank(p) or ''
         except Exception:
@@ -87,7 +90,7 @@ def load_person(person_dir, cancel=None, step=None):
         d['why'] = s['why'] if s else ''
     return {'name': who, 'records': recs, 'accounts': r['accounts'], 'suspicious': r.get('suspicious') or [],
             'sus_counts': r.get('suspicious_counts') or {}, 'files': r['files'], 'total': r['total'],
-            'fuzzy_dups': r.get('fuzzy_dups') or []}
+            'fuzzy_dups': r.get('fuzzy_dups') or [], 'facts': r['facts']}
 
 
 def filter_records(recs, own='', date_from='', date_to='', direction='', text='', flag=''):

@@ -615,6 +615,77 @@ def _free_title(wb, want: str) -> str:
     return t
 
 
+OWN_NAME, OWN_ACCT, OWN_CARD, OWN_FROM = "本方户名", "本方账号", "本方卡号", "账号来源"
+_CARD_NO = re.compile(r"(?:6[02]\d{14,17}|9558\d{15})")
+_ID_LIKE = re.compile(r"\d{6}(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{4}")      # 身份证号的样子，不当卡号
+
+
+def _card_in_name(fname: str) -> str:
+    """文件名里写的卡号（校验位要对、只有一个）；没有返回空。"""
+    def luhn(n: str) -> bool:
+        ds = [int(c) for c in reversed(n)]
+        return sum(ds[0::2] + [sum(divmod(2 * d, 10)) for d in ds[1::2]]) % 10 == 0
+    stem = re.sub(r"(?:对方|对手)\D{0,4}\d+", " ", fname.replace("\\", "/").split("/")[-1])
+    got = {x for x in re.findall(r"(?<!\d)\d{16,19}(?!\d)", stem)
+           if _CARD_NO.fullmatch(x) and luhn(x) and not _ID_LIKE.fullmatch(x)}
+    return got.pop() if len(got) == 1 else ""
+
+
+def _with_own(tables: list, b: bytes, fname: str) -> list:
+    """整理页补上本方户名、账号、卡号，否则看不出是哪张卡的流水。
+
+    「查询卡号」「查询账号」当查询信息去掉了，写在表头上面、另一张账户信息表、文件名里的号码也带不过来。
+    依次从这些地方找；几个账户说不准是哪个的不填。原表已有本方号码列的不加。"""
+    out, whole = [], None
+    for sname, above, headers, data in tables:
+        try:
+            if any(h in headers for h in (OWN_NAME, OWN_ACCT, OWN_CARD, OWN_FROM)) or \
+                    any(c["group"] == "账号" for c in tidy_plan(headers, data)["keep"]):
+                raise LookupError                       # 已经有了
+            res = SP.parse_statement(b, fname, {"sheet": sname})
+            if not res.records:
+                raise LookupError                       # 不是流水表
+            n, new = len(data), []
+            for h, f in (res.meta.get("mapping") or {}).items():
+                if f in ("own_account", "own_card") and h in headers:
+                    j = headers.index(h)
+                    title = OWN_CARD if f == "own_card" or ("卡" in h and "账" not in h) else OWN_ACCT
+                    vals = [str(r[j]).strip() if j < len(r) else "" for r in data]
+                    if any(vals) and title not in [t for t, _ in new]:
+                        new.append((title, vals))
+            if not new:
+                head = {k: (v.get("value") if isinstance(v, dict) else v) or ""
+                        for k, v in (res.meta.get("opening_header") or {}).items()}
+                why = "表头上方"
+                if not (head.get("account_no") or head.get("card_no")):
+                    whole = whole or SP.parse_statement(b, fname)
+                    recs = {(r.get("account_no") or "", r.get("card_no") or "", r.get("open_name") or "")
+                            for r in whole.meta.get("opening_records") or [] if r.get("account_no") or r.get("card_no")}
+                    if len(recs) == 1:
+                        a, c, nm = recs.pop()
+                        head, why = {"account_no": a, "card_no": c, "open_name": nm}, "同一文件的账户信息表"
+                    elif recs:
+                        raise LookupError               # 几个账户，说不准
+                    else:
+                        head, why = {"card_no": _card_in_name(fname)}, "文件名"
+                new = [(t, [str(head[k]).strip()] * n) for t, k in
+                       ((OWN_NAME, "open_name"), (OWN_ACCT, "account_no"), (OWN_CARD, "card_no")) if head.get(k)]
+                if any(t in (OWN_ACCT, OWN_CARD) for t, _ in new):
+                    new.append((OWN_FROM, [why] * n))
+                else:
+                    new = []
+                if any(c["group"] == "户名" for c in tidy_plan(headers, data)["keep"]):
+                    new = [x for x in new if x[0] != OWN_NAME]
+            if new:
+                w = len(headers)
+                data = [list(r) + [""] * (w - len(r)) + [v[i] for _, v in new] for i, r in enumerate(data)]
+                headers = headers + [t for t, _ in new]
+        except Exception:  # noqa: BLE001 —— 补不出来不影响整理
+            pass
+        out.append((sname, above, headers, data))
+    return out
+
+
 def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = False, on_book: Optional[Callable] = None, on_tables: Optional[Callable] = None) -> tuple[Optional[bytes], list[dict]]:
     """一份流水 → 原文件（原工作表原样保留）+「整理后流水」+「对手透视」。
     xlsx 在原文件上加工作表；xls / csv / 网页表格转成 xlsx，原内容放「原始流水」。"""
@@ -624,6 +695,7 @@ def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = 
         tables = on_tables(tables)
     if not tables:
         return None, [{"file": fname, "ok": False, "error": "没有认出流水表头"}]
+    tables = _with_own(tables, b, fname)
     wb = None
     if b[:4] == b"PK\x03\x04":
         try:

@@ -44,7 +44,7 @@ def engine_tag():
         from . import VERSION
         h = hashlib.sha1(VERSION.encode('utf-8'))
         here = os.path.dirname(os.path.abspath(__file__))
-        for rel in ('flowcore/statement_parser.py', 'flowcore/quick_tools.py', 'parse_cache.py', 'pdf_flow.py',
+        for rel in ('flowcore/statement_parser.py', 'flowcore/quick_tools.py', 'flowcore/materials.py', 'parse_cache.py', 'pdf_flow.py',
                     'info_extract.py'):
             try:
                 with open(os.path.join(here, rel), 'rb') as fp:
@@ -174,6 +174,12 @@ def parse_flow(name, raw, digest=None):
     except Exception:
         pass
     p = QT.parse_all([(name, b)])[0]
+    if p.res:
+        from .flowcore import materials as M
+        _clear_blanks(p.res.meta.get('opening_records'))
+        t = M.match_type(p.res.meta.get('headers') or [])
+        if t is not None and t.key == 'upay_tx':
+            p.res, p.error = None, '银联交易流水:和银行流水记的是同一笔消费,不重复计入账户汇总'
     _save('flow', digest, p)
     return p
 
@@ -187,6 +193,37 @@ def cached(kind, raw, fn):
         obj = fn()
         _save(kind, digest, obj)
     return obj
+
+
+def _clear_blanks(recs):
+    """账号写「空」「-」的是没有账号,不然几张卡会被当成同一个账号。"""
+    from .fillin import blank
+    for r in recs or []:
+        for k, v in r.items():
+            if not k.startswith('_') and isinstance(v, str) and v and blank(v):
+                r[k] = ''
+
+
+def _real_openings(recs, raw):
+    """协查反馈里查封措施、共有权、企业登记这些表也有「账号」「证件号码」几个字,表头会被当成开户登记读进来:去掉。"""
+    import re
+    from .flowcore import materials as M
+    if not recs:
+        return recs
+    _clear_blanks(recs)
+    book = M.read_book(raw, '')
+    other = {r.sheet for r in book.records} | set(book.empty)
+    out = []
+    for r in recs:
+        has_no = any(len(re.sub(r'\D', '', str(r.get(k) or ''))) >= 6 for k in ('account_no', 'card_no'))
+        if r.get('_sheet') in other and not has_no:
+            continue
+        if r.get('open_id') and not re.search(r'\d', str(r['open_id'])):
+            r['open_id'] = ''
+        if r.get('bank_name') in ('审批表', '反馈单位', '名称'):
+            r['bank_name'] = ''
+        out.append(r)
+    return out
 
 
 def parse_opening(name, raw, digest=None):
@@ -206,7 +243,7 @@ def parse_opening(name, raw, digest=None):
     except Exception:
         pass
     try:
-        recs = SP.parse_opening_file(b, name)
+        recs = _real_openings(SP.parse_opening_file(b, name), b)
     except Exception:
         recs = []
     _save('open', digest, recs)

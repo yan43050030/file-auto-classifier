@@ -11,6 +11,7 @@
   文件情况.csv       每份文件的识别情况:笔数、余额对得上几笔、收支方向从哪来、认列来源、重复情况
   登记明细.csv       每条登记一行(和《人员信息表.xlsx》「逐条明细」同一套,前面加了人员文件夹)
   归档文件.csv       归档库里每份材料一行:归档编号、sha1、来源单位、资料类型、有没有计入流水
+  协查资料.csv       房产、车辆、保险、理财、企业登记、出行、话单、征信……的原表,一行一条,原样
   疑似重复.csv       模糊去重判为同一笔、只算了一次的交易,两边的文件和行号
 只读归档库,不改动任何文件。数据包里有流水和身份信息,请和归档库一样保管。
 """
@@ -18,11 +19,14 @@
 import csv
 import json
 import os
+import shutil
 import time
 
 from . import VERSION
+from .util import long_path
 
 FORMAT = 'fac-case-package/1'
+PKG_DIR = '案件数据包'            # 归档库里固定叫这个名字,每次整体重写,Case Intel 选归档库就能找到
 
 
 def _w(path, head, rows):
@@ -47,7 +51,7 @@ def _file_rows(lib, recs, used):
     from .doctype import CAT_OTHER
     from .emptyfile import BUCKET_EMPTY
     from .library import Library, SPECIAL_FOLDERS, UNCLS_DIR
-    from .util import long_path, sha1_of
+    from .util import sha1_of
     opened = {_norm(r['file']) for r in recs if r.get('source') == '银行开户信息'}
     L = Library(lib)
     items, seen = [], set()
@@ -95,15 +99,62 @@ def _file_rows(lib, recs, used):
 
 def export(lib, out_dir=None, log=print, progress=None, cancel=None):
     """→ {'kind': 'package', 'out': 目录, 'people': n, 'accounts': n, 'transactions': n, ...}"""
+    lib = os.path.normpath(lib)
+    final = out_dir or os.path.join(lib, PKG_DIR)
+    # 先写到旁边,全部写好再换上去:中途取消、出错时旧的还在
+    out = os.path.normpath(final) + '.未完成'
+    shutil.rmtree(long_path(out), ignore_errors=True)
+    os.makedirs(long_path(out))
+    try:
+        res = _export(lib, out, log, progress, cancel)
+        if res.get('cancelled'):
+            return res
+        _swap(out, final)
+    finally:
+        shutil.rmtree(long_path(out), ignore_errors=True)
+    res['out'] = final
+    log(f'已导出案件数据包:{final}(人员 {res["people"]} 行,账户 {res["accounts"]} 个,'
+        f'交易 {res["transactions"]} 笔,协查资料 {res["materials"]} 行,可疑交易 {res["suspicious"]} 笔)')
+    return res
+
+
+def _swap(new, final):
+    """用写好的换掉旧的。旧的里有文件正被 Excel 打开时换不了:旧的原样留着,说一声。"""
+    if not os.path.isdir(long_path(final)):
+        os.rename(long_path(new), long_path(final))
+        return
+    names = set(os.listdir(long_path(final)))
+    if names - set(os.listdir(long_path(new))) - {'manifest.json'}:      # 有不是本工具写的文件:不动它们,只换同名的
+        for f in sorted(os.listdir(long_path(new)), key=lambda x: x == 'manifest.json'):
+            os.replace(long_path(os.path.join(new, f)), long_path(os.path.join(final, f)))
+        return
+    old = os.path.normpath(final) + '.旧'
+    shutil.rmtree(long_path(old), ignore_errors=True)
+    try:
+        os.rename(long_path(final), long_path(old))
+    except OSError:
+        raise PermissionError(f'「{os.path.basename(final)}」里有文件正在别的程序里打开,这次没有更新;关掉后重做一次即可') from None
+    os.rename(long_path(new), long_path(final))
+    shutil.rmtree(long_path(old), ignore_errors=True)
+
+
+def refresh(lib, log=print, progress=None, cancel=None):
+    """归档库变了:以前导出过数据包的,跟着更新。"""
+    if os.path.isdir(long_path(os.path.join(lib, PKG_DIR))):
+        try:
+            return export(lib, log=log, progress=progress, cancel=cancel)
+        except Exception as e:  # noqa: BLE001
+            log(f'[提示] 案件数据包没更新:{e}')
+    return None
+
+
+def _export(lib, out, log, progress, cancel):
+    from . import assets
+    from . import fillin as FI
     from . import flow_view as FV
     from . import info_extract as IE
     from . import accounts as A
     from .library import Library, SPECIAL_FOLDERS
-
-    lib = os.path.normpath(lib)
-    stamp = time.strftime('%Y%m%d_%H%M%S')
-    out = out_dir or os.path.join(lib, f'案件数据包_{stamp}')
-    os.makedirs(out, exist_ok=True)
 
     def step(msg, i, n):
         if progress:
@@ -111,7 +162,8 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
 
     # 1. 人员
     log('案件数据包:摘录人员信息……')
-    recs = IE.collect(lib, log=lambda *_a: None)
+    items = assets.collect(lib, progress=progress, cancel=cancel)
+    recs = IE.collect(lib, log=lambda *_a: None, materials=items)
     people_rows, _rev = IE.summarize(recs) if recs else ([], [])
     n_people = _w(os.path.join(out, '人员.csv'), IE.HEAD_SUM, people_rows)
 
@@ -126,7 +178,9 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
                '摘要/类型', '粗筛提示', '来源文件', '原表行号',
                # 以下是识别结果的原样字段,给 Case Intel 直接入库用(不用再解析原始流水)
                '交易类型(原)', '渠道(原)', '摘要(原)', '对方手机号', '对方证件号', '外币代码', '原表日期', '原表时间',
-               '原表各列(JSON)']
+               '原表各列(JSON)',
+               # 原来空着、按同一账号的其他资料补出来的;前面的列保持原值
+               '补全内容', '补全依据']
     sus_head = ['人员文件夹', '类型', '日期', '时间', '本方账户', '收付', '金额', '对方户名', '对方账号', '摘要',
                 '为什么列出', '来源文件', '原表行号']
     fq_head = ['人员文件夹', '文件', '类型', '结果', '笔数', '余额对得上', '余额核对笔数', '收支方向来自',
@@ -135,6 +189,7 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
                '对方户名', '对方账号', '余额(两边)']
     used = {}                 # 归档库里的相对位置 → 这份流水文件的识别情况
     acc_rows, tx_rows, sus_rows, fq_rows, fz_rows = [], [], [], [], []
+    known = FI.Facts()
     try:
         folders = sorted(f for f in Library(lib).existing if f not in SPECIAL_FOLDERS)
     except Exception:
@@ -151,6 +206,7 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
         except Exception as e:  # noqa: BLE001 —— 一个人读不了不影响别人
             log(f'  [提示] {f} 读取失败,跳过:{e}')
             continue
+        known.merge(d['facts'])
         for a in d['accounts']:
             acc_rows.append([f, a.get('bank', ''), a.get('name', ''), a.get('account', ''), a.get('card', ''),
                              a.get('currency', ''), a.get('status', ''), a.get('first', ''), a.get('last', ''),
@@ -163,11 +219,12 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
             except Exception:
                 raw = '{}'
             tx_rows.append([f, x['date'], x['time'], x['bank'], x['own'], x['dir'], f"{x['amount']:.2f}",
-                            '' if x['balance'] in (None, '') else x['balance'], x['counterpart'], x['cp_account'],
+                            '' if x['balance'] in (None, '') else x['balance'],
+                            '' if 'counterpart' in (src.get('_filled') or {}) else x['counterpart'], x['cp_account'],
                             x['remark'], x['flag'], x['file'], x['row'],
                             src.get('tx_type') or '', src.get('channel') or '', src.get('remark') or '',
                             src.get('counterpart_phone') or '', src.get('counterpart_id_card') or '',
-                            src.get('_fx') or '', src.get('legacy_date') or '', src.get('legacy_time') or '', raw])
+                            src.get('_fx') or '', src.get('legacy_date') or '', src.get('legacy_time') or '', raw, '', ''])
         for s in d['suspicious']:
             sus_rows.append([f, s['kind'], s['date'], s['time'], s['own'], s['dir'], f"{s['amount']:.2f}",
                              s['counterpart'], s['cp_account'], s['remark'], s['why'], s['file'], s['row']])
@@ -185,6 +242,17 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
             fz_rows.append([f, z['kept_file'], z['kept_row'], z['file'], z['row'], z['account'], z['date'],
                             z['time'], z['amount'], z['counterpart'], z['cp_account'], z['balance']])
 
+    # 全部读完才知道每个账号是谁:空着的对方户名、开户行补上(写在最后两列,不改原值)
+    jn, ja = tx_head.index('对方户名'), tx_head.index('对方账号')
+    for r in tx_rows:
+        more, why = {}, []
+        for field, title, empty in (('name', '对方户名', FI.blank(r[jn])), ('bank', '对方开户行', '"cp_bank"' not in r[-3])):
+            v, w = known.find(field, r[ja]) if empty and r[ja] else ('', '')
+            if v:
+                more[title] = v
+                why.append(f'{title}({w})')
+        if more:
+            r[-2], r[-1] = json.dumps(more, ensure_ascii=False), '、'.join(why)
     file_rows = _file_rows(lib, recs, used)
     counts = {
         '人员.csv': n_people,
@@ -195,6 +263,7 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
         '可疑交易.csv': _w(os.path.join(out, '可疑交易.csv'), sus_head, sus_rows),
         '文件情况.csv': _w(os.path.join(out, '文件情况.csv'), fq_head, fq_rows),
         '疑似重复.csv': _w(os.path.join(out, '疑似重复.csv'), fz_head, fz_rows),
+        assets.CSV_NAME: _w(os.path.join(out, assets.CSV_NAME), assets.CSV_HEAD, list(assets.csv_rows(items))),
     }
     from . import suspicious as SU
     manifest = {
@@ -207,13 +276,13 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
                   '理财 / 基金 / 证券 / 定期的买进赎回照常在交易.csv 里列出;账户.csv 的收入、支出不含这部分。',
                   '可疑交易只是粗筛,不下结论。',
                   '交易.csv 后几列(交易类型(原)……原表各列(JSON))是识别结果的原样字段,'
-                  'Case Intel「从归档库导入 → 导入案件数据包」直接用它们入库,不用再解析原始流水。'],
+                  'Case Intel「从归档库导入 → 导入案件数据包」直接用它们入库,不用再解析原始流水。',
+                  '交易.csv 的「补全内容」是原表空着、按同一账号的其他资料补出来的(JSON),「补全依据」写明来自哪里;前面各列保持原值。',
+                  '话单、银联流水在 协查资料.csv 里,不进 交易.csv:银联和银行流水记的是同一笔消费。'],
         'columns': {'人员.csv': IE.HEAD_SUM, '登记明细.csv': det_head, '归档文件.csv': FILE_HEAD, '账户.csv': acc_head, '交易.csv': tx_head, '可疑交易.csv': sus_head,
-                    '文件情况.csv': fq_head, '疑似重复.csv': fz_head},
+                    '文件情况.csv': fq_head, '疑似重复.csv': fz_head, assets.CSV_NAME: assets.CSV_HEAD},
     }
     with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8') as fp:
         json.dump(manifest, fp, ensure_ascii=False, indent=1)
-    log(f'已导出案件数据包:{out}(人员 {counts["人员.csv"]} 行,账户 {counts["账户.csv"]} 个,'
-        f'交易 {counts["交易.csv"]} 笔,可疑交易 {counts["可疑交易.csv"]} 笔)')
     return {'kind': 'package', 'out': out, 'people': counts['人员.csv'], 'accounts': counts['账户.csv'],
-            'transactions': counts['交易.csv'], 'suspicious': counts['可疑交易.csv'], 'files': counts}
+            'transactions': counts['交易.csv'], 'suspicious': counts['可疑交易.csv'], 'materials': counts[assets.CSV_NAME], 'files': counts}

@@ -27,7 +27,7 @@ def _person_dirs(root):
         return out
     for n in names:
         p = os.path.join(root, n)
-        if n in SPECIAL_FOLDERS or n.startswith(('.', '原文件备份')) or not os.path.isdir(long_path(p)):
+        if n in SPECIAL_FOLDERS or n.startswith(('.', '原文件备份', '案件数据包')) or not os.path.isdir(long_path(p)):
             continue
         out.append(p)
     return out

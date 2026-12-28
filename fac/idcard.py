@@ -74,6 +74,18 @@ def find_ids(text: str):
     return found
 
 
+def find_content_ids(text: str):
+    """正文里的证号。15 位的要前面不远写着「证」字才算:账号、商户号、IMSI、流水号常常也是 15 位。"""
+    out = []
+    for i in find_ids(text):
+        if len(i) == 15:
+            at = [m.start() for m in re.finditer(rf'(?<!\d){i}(?!\d)', text)]
+            if not any('证' in text[max(0, a - 20):a] for a in at):
+                continue
+        out.append(i)
+    return out
+
+
 # ---------- 文件名里写得不规整的证号 ----------
 
 _WIDE = str.maketrans('０１２３４５６７８９＊', '0123456789*')

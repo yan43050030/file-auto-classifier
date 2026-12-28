@@ -17,9 +17,11 @@
 生成的文件不写进归档记录,也不会被当成反馈材料再次导入。
 """
 
+import copy
 import hashlib
 import os
 import re
+import tempfile
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 
@@ -159,6 +161,67 @@ def _rec_key(r):
             r.get('counterpart') or '')
 
 
+def _card_accounts(parsed, opened):
+    """{卡号: 账号}:开户登记、流水里同时写着账号和卡号的。一张卡对着几个账号(活期、定期、外币)的说不准,不要。"""
+    pairs = {}
+    rows = [(r.get('account_no'), r.get('card_no')) for recs in opened for r in recs or []]
+    for p in parsed:
+        if p.res:
+            rows += [(o.get('account'), o.get('card')) for o in p.res.meta.get('own_accounts') or [] if not o.get('sub_of')]
+            rows += {(r.get('own_account'), r.get('own_card')) for r in p.res.records if r.get('own_card')}
+    accts = set()
+    for a, c in rows:
+        a, c = _norm_acct(a), _norm_acct(c)
+        if a and c and a != c and '*' not in a + c:
+            pairs.setdefault(c, set()).add(a)
+            accts.add(a)
+    return {c: next(iter(v)) for c, v in pairs.items() if len(v) == 1 and c not in accts}
+
+
+def _unify_own(parsed, opened):
+    """协查平台导出的写着账号 + 卡号,银行自己给的账单往往只写卡号:同一个账户,换成同一个账号再去重、汇总。
+    只换 parsed 里的(新的记录),各文件自己的识别结果不动。"""
+    to = _card_accounts(parsed, opened)
+    if not to:
+        return
+    for p in parsed:
+        if not p.res:
+            continue
+        own = p.res.meta.get('own_accounts') or []
+        if not any(_norm_acct(o.get('account')) in to for o in own):
+            continue
+        new = []
+        for o in own:
+            a = to.get(_norm_acct(o.get('account')))
+            new.append(dict(o, account=a, card=o.get('card') or o['account']) if a else o)
+        recs = []
+        for r in p.res.records:
+            a = to.get(_norm_acct(r.get('own_account')))
+            recs.append(dict(r, own_account=a, own_card=r.get('own_card') or r['own_account']) if a else r)
+        p.res = copy.copy(p.res)
+        p.res.meta, p.res.records = dict(p.res.meta, own_accounts=new), recs
+
+
+def _cp_agree(a, b):
+    """对方的写法不矛盾:都写了账号的要一样;都写了名字的要一样(「张*」和「张三」算一样)。"""
+    x, y = _norm_acct(a.get('counterpart_account')), _norm_acct(b.get('counterpart_account'))
+    if x and y and '*' not in x + y:
+        return x == y
+    from .fillin import _merge
+    m, n = (re.sub(r'\s+', '', r.get('counterpart') or '') for r in (a, b))
+    return not (m and n) or m == n or bool(_merge([m, n]))
+
+
+def _bal_key(r):
+    k, b = _fz_key(r), r.get('balance_after')
+    if k is None or b is None or b == '':
+        return None
+    try:
+        return k[:4] + (Decimal(str(b)).normalize(),)
+    except InvalidOperation:
+        return None
+
+
 def _dedupe(parsed, fuzzy_out=None):
     """同一账户的流水分几次调取、时间段有重叠时,重叠部分只算一次。
     同一文件里完全相同的几笔照常保留(可能真有),后面的文件只去掉前面已经有过的。
@@ -168,6 +231,7 @@ def _dedupe(parsed, fuzzy_out=None):
       2. 模糊:账号、日期、金额、对方相同,时间 / 余额一边空着或写法不同但不矛盾(比如一份时间到秒、
          一份只有日期;一份有余额列、一份没有)→ 也是同一笔,后面文件里的去掉,并记进 fuzzy_out
          (账户汇总「疑似重复」页逐笔列出两边的文件和行号,方便核对)。
+         账号、日期、金额、交易后余额都一样,只是一份写了对方账号、一份只写了对方名字或没写的,也算。
     返回 {文件名: (去掉的笔数, 原笔数)}。"""
     seen = Counter()
     orig = {id(p): len(p.res.records) for p in parsed if p.res}
@@ -190,6 +254,7 @@ def _dedupe(parsed, fuzzy_out=None):
 
     # 第二道:模糊比对(只在不同文件之间;前面文件里每一笔最多抵掉后面文件里的一笔)
     pool = {}                               # 模糊键 → [(文件名, 记录, 已抵掉?)]
+    by_bal = {}                             # (账号、日期、金额、余额) → 同上
     for p in parsed:
         if not p.res:
             continue
@@ -205,6 +270,9 @@ def _dedupe(parsed, fuzzy_out=None):
                     hit = cand
                     break
             if hit is None:
+                hit = next((x for x in by_bal.get(_bal_key(r), ()) if not x[2] and x[0] != p.filename
+                            and _fz_compatible(x[1], r) and _cp_agree(x[1], r)), None)
+            if hit is None:
                 keep.append(r)
                 mine.append((k, r))
                 continue
@@ -218,7 +286,10 @@ def _dedupe(parsed, fuzzy_out=None):
                                   'cp_account': r.get('counterpart_account') or '',
                                   'balance': f"{_bal_s(hit[1])} / {_bal_s(r)}"})
         for k, r in mine:
-            pool.setdefault(k, []).append([p.filename, r, False])
+            entry = [p.filename, r, False]
+            pool.setdefault(k, []).append(entry)
+            if _bal_key(r):
+                by_bal.setdefault(_bal_key(r), []).append(entry)
         p.res.records = keep
     dropped = {}
     for p in parsed:
@@ -355,10 +426,14 @@ def _open_info(parsed_open, SP):
 
 # ---------- 汇总 ----------
 
+# 「线下银行模板」「商业银行账户信息」:说的是渠道、统称,不是哪家银行
+_NO_BANK = re.compile(r'(?:^|(?<=[【】_\s(（]))(?:线上|线下|网上|手机|商业)银行|银行业|银行数据')
+
+
 def _bank_of(text):
     from .flowcore.bankname import canonical_bank
     try:
-        return canonical_bank(text or '') or ''
+        return canonical_bank(_NO_BANK.sub(' ', text or '')) or ''
     except Exception:
         return ''
 
@@ -419,9 +494,16 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
                 why = '不是流水表格(回函、说明、扫描件,或表头认不出)'
             file_rows.append({'file': name, 'ok': False, 'error': why})
 
+    from .fillin import Facts, clean_acct
+    facts = Facts()                # 各账号的户名、开户行:补空着的格子用
+    for _n, recs in opened:
+        facts.add_opening(recs)
+    for p in parsed:
+        facts.add_flow(p.res.meta, p.res.records)
     quality = {p.filename: _quality(p.res.meta, p.res.records) for p in parsed if p.res}
     dup_groups, copy_of, digests = _dup_groups(flow_paths + dup_paths, by_path, same_bytes, log)
     fuzzy = []
+    _unify_own(parsed, [recs for _n, recs in opened])
     dropped = _dedupe(parsed, fuzzy)
     fz_n = Counter(x['file'] for x in fuzzy)
     r = QT.stats_from_parsed(parsed)
@@ -481,7 +563,7 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
             if o['_file'] not in a['files']:
                 a['files'].append(o['_file'])
             continue
-        acc, card = o.get('account_no') or '', o.get('card_no') or ''
+        acc, card = (clean_acct(o.get(k))[0] if o.get(k) else '' for k in ('account_no', 'card_no'))
         if acc and card and SP._norm_acct(acc) == SP._norm_acct(card):
             card = ''
         cur = o.get('currency') or ''
@@ -530,7 +612,7 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
             log(f'  [提示] 可疑交易粗筛出错,已跳过:{e}')
     return {'accounts': accts, 'total': t, 'files': files, 'flow_paths': flow_paths, 'fuzzy_dups': fuzzy,
             'suspicious': sus, 'suspicious_counts': sus_counts,
-            'parsed_by_path': by_path,
+            'parsed_by_path': by_path, 'facts': facts, 'opened': [recs for _n, recs in opened],
             'dup_paths': dup_paths, 'dup_groups': dup_groups,
             'tidy_paths': [p_ for p_ in flow_paths + dup_paths if os.path.basename(p_) not in copy_of],
             'between': r.get('between') or []}
@@ -762,6 +844,7 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
         todo = r['tidy_paths']
         from .own_account import pairs_from_accounts
         pairs = pairs_from_accounts(r['accounts'])
+        facts = r['facts']
         for k, fp in enumerate(todo):
             if cancel is not None and cancel.is_set():
                 raise Cancelled
@@ -773,7 +856,7 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
             if big and log:
                 log(f'  {short}:{os.path.basename(fp)} 有 {nrec:,} 笔,整理加透视表约需 '
                     f'{max(1, nrec // 40000)} 分钟,请稍候……')
-            st, dst = tidy_file(fp, flow_dir, log=log, parsed=pv, pairs=pairs)
+            st, dst = tidy_file(fp, flow_dir, log=log, parsed=pv, pairs=pairs, facts=facts)
             if st == 'pivot':
                 n += 1
             if st == 'new':
@@ -819,7 +902,7 @@ def _ledger_moved(person_dir, old, new):
         pass
 
 
-def tidy_file(path, flow_dir, log=None, parsed=None, pairs=None):
+def tidy_file(path, flow_dir, log=None, parsed=None, pairs=None, facts=None):
     """流水整理,结果写回这份流水文件:原工作表原样保留,加「整理后流水」「对手透视」;
     xls / csv / 网页表格转成同名 .xlsx(原内容放「原始流水」)。
     动手之前,原件按原路径移到 流水原件/ 留底(改名移动,不额外占空间)。
@@ -827,7 +910,9 @@ def tidy_file(path, flow_dir, log=None, parsed=None, pairs=None):
     返回 (状态, 结果路径):'new' 新整理 / 'pivot' 之前整理过、这次补上透视表 /
     'kept' 早就整理过 / None 认不出流水表或失败。
     ('pivot' 也包括旧版透视表换成新版:按对手列收支笔数、金额、差额;以及给以前的整理页补上本方账号、卡号。)
-    pairs:这个人已知的账户 [(银行, 账号, 卡号, 户名)],不给就从账户汇总表里读。"""
+    pairs:这个人已知的账户 [(银行, 账号, 卡号, 户名)],不给就从账户汇总表里读。
+    facts:各账号已知的户名、开户行(fillin.Facts),用来补空着的格子。"""
+    from . import fillin as FI
     from . import own_account as OA
     from . import pivot as PV
     from . import flow_templates as FT
@@ -841,7 +926,10 @@ def tidy_file(path, flow_dir, log=None, parsed=None, pairs=None):
     gen = _tidied_sheets(b)
     if gen:
         if any(n.startswith(PV.PIVOT_SHEET) for n in gen) and PV.pivot_is_current(b) and OA.is_current(b):
-            return 'kept', path
+            from . import parse_cache
+            if not facts or not OA._mark_of(b).endswith('?') or \
+                    not OA.can_fill_more(b, parsed or parse_cache.parse_flow(name, b).res, facts):
+                return 'kept', path
     if pairs is None:
         pairs = OA.pairs_from_summary(flow_dir)
     flow = _strip_generated(b) if gen else b
@@ -851,15 +939,19 @@ def tidy_file(path, flow_dir, log=None, parsed=None, pairs=None):
         own_from_header(p)
         parsed = p.res
     if gen:      # 5.3 整理过的补上透视表;5.4 / 5.5 的换成新版;5.13 及以前的整理页补本方账号、卡号
-        return _upgrade_in_place(path, b, flow, name, parsed, pairs, log)
-    pivot_book, pv = PV.hook(b, name, _bank_of(name), parsed=parsed)
+        return _upgrade_in_place(path, b, flow, name, parsed, pairs, log, facts)
+    facts = facts or FI.Facts()
+    seen = FI.view(parsed, facts)[0] if parsed is not None else None
+    pivot_book, pv = PV.hook(b, name, _bank_of(name), parsed=seen)
+    st = {}
 
     def on_book(wb):
+        OA.finish_book(wb, st.get('tables'), facts)
         pivot_book(wb)
-        OA.mark(wb)
+        OA.mark(wb, OA.has_unknown(seen))
     try:
         body, _rep = QT.tidy_one(name, b, on_book=on_book,
-                                 on_tables=OA.tables_hook(b, name, _bank_of(name), parsed, pairs))
+                                 on_tables=OA.tables_hook(b, name, _bank_of(name), parsed, pairs, facts, st))
     except Exception as e:
         if log:
             log(f'  [提示] {name} 整理失败: {e}')
@@ -901,18 +993,21 @@ def tidy_file(path, flow_dir, log=None, parsed=None, pairs=None):
     return 'new', dst
 
 
-def _upgrade_in_place(path, b, flow, name, parsed, pairs, log=None):
+def _upgrade_in_place(path, b, flow, name, parsed, pairs, log=None, facts=None):
     """已经整理过(有「整理后流水」)的流水:整理页补本方账号、卡号,透视表补上或换成新版,其余不动。
     原件早在第一次整理时留底在 流水原件/ 里。"""
+    from . import fillin as FI
     from . import own_account as OA
     from . import pivot as PV
+    facts = facts or FI.Facts()
+    seen = FI.view(parsed, facts)[0] if parsed is not None else None
 
     def add_own(wb):
-        OA.add_to_book(wb, flow, name, _bank_of(name), parsed, pairs)
-        OA.mark(wb)
+        OA.add_to_book(wb, flow, name, _bank_of(name), parsed, pairs, facts)
+        OA.mark(wb, OA.has_unknown(seen))
     try:
-        body = PV.add_pivot_to_bytes(b, flow, name, _bank_of(name), res=parsed,
-                                     before=None if OA.is_current(b) else add_own)
+        redo = not OA.is_current(b) or OA.can_fill_more(b, parsed, facts)
+        body = PV.add_pivot_to_bytes(b, flow, name, _bank_of(name), res=seen, before=add_own if redo else None)
     except Exception as e:
         if log:
             log(f'  [提示] {name} 升级整理页 / 透视表没做成: {e}')
@@ -1093,13 +1188,15 @@ def _job_summary(person_dir, flow_sub, fill_name, summary):
             for fp in r['tidy_paths']]
     light = {k: r[k] for k in ('accounts', 'total', 'files', 'between', 'flow_paths', 'fuzzy_dups', 'dup_groups')
              if k in r}
+    light['facts'] = r['facts'].data
     return out, light, jobs, logs
 
 
-def _job_tidy(path, flow_dir):
+def _job_tidy(path, flow_dir, facts=''):
     """(在工作进程里)整理一份流水。返回 (状态, 结果路径, 日志)。"""
     logs = []
-    st, dst = tidy_file(path, flow_dir, log=logs.append)
+    from .fillin import Facts
+    st, dst = tidy_file(path, flow_dir, log=logs.append, facts=Facts.load(facts))
     return st, dst, logs
 
 
@@ -1237,11 +1334,11 @@ def _probe():
     return os.getpid()
 
 
-def _proc_tidy(conn, path, flow_dir):
+def _proc_tidy(conn, path, flow_dir, facts=''):
     """(单独进程里)整理一份大流水,结果从管道送回。"""
     try:
         conn.send(('start', os.getpid()))
-        conn.send(('ok', _job_tidy(path, flow_dir)))
+        conn.send(('ok', _job_tidy(path, flow_dir, facts)))
     except Exception as e:  # noqa: BLE001
         conn.send(('err', str(e)[:200]))
     finally:
@@ -1285,6 +1382,18 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
     running = {}                             # 句柄 → (种类, 键, 说明, 估算内存);句柄是 future 或 (进程, 管道)
     started = {}                             # 句柄 → 开始时间(看有没有卡住、给界面显示已用多久)
 
+    from .fillin import Facts
+    facts, facts_file = Facts(), ['']        # 全部账户汇总做完,才有完整的「账号 → 户名」,这时才开始整理
+
+    def facts_path():
+        if not facts_file[0]:
+            for pairs in _other_accounts(items):
+                facts.add_accounts(pairs)
+            fd, facts_file[0] = tempfile.mkstemp(prefix='fac_facts_', suffix='.json')
+            os.close(fd)
+            facts.save(facts_file[0])
+        return facts_file[0]
+
     def short(pdir):
         return os.path.basename(os.path.normpath(pdir))
 
@@ -1307,6 +1416,8 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
     def on_summary(pdir, out, light, jobs, logs):
         for m in logs:
             log(m)
+        if light:
+            facts.merge(light.pop('facts', None))
         results[pdir]['out'], results[pdir]['r'] = out, light
         if light and pdir in no_summary:
             log(f'  {short(pdir)}:认出 {len(light.get("flow_paths") or [])} 份流水(没认出是谁,只整理,不写账户汇总表)')
@@ -1394,7 +1505,7 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                 monitor.set(fp, '进行中')
                 report()
                 try:
-                    finish_tidy(pdir, fp, *_job_tidy(fp, flow_dir_of[pdir]))
+                    finish_tidy(pdir, fp, *_job_tidy(fp, flow_dir_of[pdir], facts_path()))
                 except Exception as e:
                     monitor.set(fp, '失败')
                     close_person(pdir)
@@ -1405,7 +1516,10 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
         report()
 
     if workers <= 1:
-        run_inline()
+        try:
+            run_inline()
+        finally:
+            _forget(facts_file[0])
         return results
 
     import concurrent.futures as cf
@@ -1457,7 +1571,7 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
 
     def start_big(pdir, fp, nrec, cost):
         a, b = ctx.Pipe(duplex=False)
-        pr = ctx.Process(target=_proc_tidy, args=(b, fp, flow_dir_of[pdir]), daemon=True)
+        pr = ctx.Process(target=_proc_tidy, args=(b, fp, flow_dir_of[pdir], facts_path()), daemon=True)
         pr.start()
         b.close()
         h = (pr, a)
@@ -1578,6 +1692,8 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                     sum_queue.pop(0)
                     running[f] = ('s', pdir, f'{short(pdir)} 账户汇总', cost)
                     started[f] = time.time()
+                elif any(x[0] == 's' for x in running.values()):
+                    break                                    # 还有账户汇总没做完:等它,户名才补得全
                 else:
                     size, _n, pdir, fp, nrec = tidy_heap[0]
                     cost = _tidy_cost(size)
@@ -1587,7 +1703,7 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                         heapq.heappop(tidy_heap)
                         start_big(pdir, fp, nrec, cost)          # 大流水单独进程:可以单独停下
                     else:
-                        f = get_pool().submit(_job_tidy, fp, flow_dir_of[pdir])
+                        f = get_pool().submit(_job_tidy, fp, flow_dir_of[pdir], facts_path())
                         heapq.heappop(tidy_heap)
                         running[f] = ('t', (pdir, fp), f'{short(pdir)} · {os.path.basename(fp)}({nrec:,} 笔)', cost)
                         started[f] = time.time()
@@ -1680,9 +1796,44 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
         run_inline()
     finally:
         kill_pool()
+        _forget(facts_file[0])
     if stopping:
         raise Cancelled
     return results
+
+
+def _forget(path):
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _other_accounts(items):
+    """同一个归档库里,这次没动到的人的账户:从他们的《账户汇总》里读(按文件时间缓存)。"""
+    from . import parse_cache
+    from .library import LEDGER_NAME
+    from .own_account import pairs_from_summary
+    mine = {os.path.normcase(os.path.normpath(p)) for p, _s, _f in items}
+    for root in {os.path.dirname(os.path.normpath(p)) for p, sub, _f in items if sub}:
+        if not os.path.isfile(os.path.join(root, LEDGER_NAME)):
+            continue
+        for n in sorted(os.listdir(long_path(root))):
+            d = os.path.join(root, n)
+            flow = os.path.join(d, FLOW_SUB)
+            if os.path.normcase(d) in mine or not os.path.isdir(long_path(flow)):
+                continue
+            sig = [(f, _fsize(os.path.join(flow, f)), os.path.getmtime(long_path(os.path.join(flow, f))))
+                   for f in sorted(os.listdir(long_path(flow))) if f.startswith(SUMMARY_PREFIX) and f.endswith('.xlsx')]
+            if not sig:
+                continue
+            key = hashlib.sha1(repr((d, sig)).encode('utf-8')).hexdigest()
+            got, ok = parse_cache._load('pairs', key)
+            if not ok:
+                got = pairs_from_summary(flow)
+                parse_cache._save('pairs', key, got)
+            yield got
 
 
 def _fmt_secs(s):

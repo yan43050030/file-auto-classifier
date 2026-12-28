@@ -14,7 +14,7 @@ import traceback
 
 from .util import unique_path, safe_folder_name, long_path, delete_to_trash, sha1_of, retry_io
 from .password import PasswordManager, load_password_candidates
-from .idcard import find_ids, tidy_name_ids
+from .idcard import find_content_ids, find_ids, tidy_name_ids
 from .rules import Rule, match_rules
 from .intelligent import detect_names, build_name_id_map, IntelligentMatcher
 from .company import build_company_map, CompanyMatcher, known_names_from_files
@@ -50,7 +50,7 @@ class JobOptions:
                  auto_company=True, empty_detect=False,
                  empty_max_kb=DEFAULT_MAX_KB, short_names=False,
                  account_summary=False, tidy_flows=False, lib_roster=False,
-                 extract_info=False, auto_claim=False, kick_dups=False,
+                 extract_info=False, case_package=False, auto_claim=False, kick_dups=False,
                  defer_big=False):
         self.inputs = list(inputs)
         self.out_dir = out_dir
@@ -90,6 +90,8 @@ class JobOptions:
         # 归档库根目录的《人员信息表》(姓名、证号、电话、住址、单位信息……)
         # (界面/命令行/配置默认开启;库接口默认关闭以保持旧行为)
         self.extract_info = extract_info
+        # 归档库根目录的「案件数据包」文件夹:Case Intel 选中归档库就能直接导入
+        self.case_package = case_package
         # 「未分类」里的开户信息 / 流水:按开户信息的户名证号、账号卡号自动放到人
         # (同一人的开户信息和各家银行流水放进同一个文件夹;界面/命令行默认开启)
         self.auto_claim = auto_claim
@@ -101,7 +103,7 @@ class JobOptions:
 
 class PlanItem:
     __slots__ = ('src', 'fname', 'unit', 'action', 'targets', 'persons', 'via',
-                 'empty', 'category', 'new_name', 'auto_targets', 'doubt')
+                 'empty', 'category', 'new_name', 'auto_targets', 'doubt', 'by_subject')
 
     def __init__(self, src, fname, unit, action, targets, persons=None, via=''):
         self.src = src            # 临时目录里的文件路径
@@ -115,6 +117,7 @@ class PlanItem:
         self.category = ''        # 资料类型(银行流水/其他数据),unit_mode=category 时用
         self.new_name = ''        # 精简后的文件名(预览显示用;实际以存放时为准)
         self.auto_targets = []    # 预览手改之前的自动分类结果(防重复导入用)
+        self.by_subject = False   # 拆分时按表里写的姓名 / 证号拆(不是按名单)
         self.doubt = ''           # 非空 = 需要核对的原因(不是靠名单 / 证号直接认出来的)
 
     def display_target(self):
@@ -186,7 +189,7 @@ def _unit_from_path(parts, root_name):
 
 def _skip_dir(path, name, out_abs):
     """遍历输入文件夹时跳过:输出目录 / 归档库、原文件备份、临时目录、流水整理版 / 流水原件。"""
-    if name.startswith(('.', BACKUP_PREFIX, '案件数据包_')) or name in ('流水整理版', '流水原件'):
+    if name.startswith(('.', BACKUP_PREFIX, '案件数据包')) or name in ('流水整理版', '流水原件'):
         return True
     ap = os.path.normcase(os.path.abspath(path))
     if out_abs and (ap == out_abs or ap.startswith(out_abs + os.sep)):
@@ -677,6 +680,12 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 known_names=known_names_from_files(match_files,
                                                    opts.intelligent_exclude))
 
+        # ---- 3.7 查询对象:协查平台的规范文件名、表格里写明的姓名 / 证件号码 ----
+        subjects = None
+        if opts.auto_id:
+            from .subject import Subjects
+            subjects = Subjects([(fp, tidy_of[fp][0] if fp in tidy_of else f) for fp, f, _u in all_files])
+
         plan = []
         id_off = 0
         for i, (fp, fname, unit) in enumerate(all_files, 1):
@@ -723,10 +732,36 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 pi.doubt = doubt
                 plan.append(pi)
                 continue
+            # 规范的协查文件名(姓名_证号_文号_类型):写明了查的是谁
+            fixed = False                    # 固定格式的反馈表,但没写是谁:不在正文里碰运气
+            if subjects is not None and fp in subjects.by_file:
+                got_s = subjects.match(fp, read_table=False)
+                if got_s:
+                    pi = PlanItem(fp, fname, unit, 'place', [got_s[0]], via=got_s[1])
+                    pi.doubt = got_s[2] or id_note
+                    plan.append(pi)
+                    continue
             # 智能识别:name↔ID 映射(先按文件名,再按内容兜底)
+            in_name = cmatch.match(mname) if cmatch is not None else None
+            if in_name and _BANK_AS_COMPANY.search(in_name[0]) and in_name[1] == '企业(名称)':
+                in_name = None               # 「省农村信用联合社模板.xlsx」:是来源,不是查询对象
+            named = bool(find_ids(mname) or odd_id or in_name)
             if imatch is not None:
                 m = imatch.match(mname)
-                if m is None and use_content:
+                if m is None and not named and subjects is not None and use_content:
+                    got_s = subjects.match(fp)
+                    if got_s and got_s[0] == 'split':
+                        pi = PlanItem(fp, fname, unit, 'split', got_s[1], via='内容(表内有几个人)')
+                        pi.by_subject = True
+                        plan.append(pi)
+                        continue
+                    if got_s and got_s[0]:
+                        pi = PlanItem(fp, fname, unit, 'place', [got_s[0]], via=got_s[1])
+                        pi.doubt = got_s[2]
+                        plan.append(pi)
+                        continue
+                    fixed = bool(got_s)
+                if m is None and use_content and not fixed:
                     m = imatch.match_content(get_text())
                 if m:
                     folder, sm_via = m
@@ -750,7 +785,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                     plan.append(pi)
                     continue
             if cmatch is not None:
-                m = cmatch.match(mname)
+                m = in_name
                 if m:
                     pi = PlanItem(fp, fname, unit, 'place', [m[0]], via=m[1])
                     more = cmatch.others(mname)
@@ -758,16 +793,16 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                         pi.doubt = f'文件名里有几家企业,只放到了第一家,另有:{"、".join(more[:3])}'
                     plan.append(pi)
                     continue
-            if opts.auto_id and use_content:
+            if opts.auto_id and use_content and not fixed:
                 # 文件名没有证号 → 内容里找(如"回执001.pdf"正文含证号)
-                ids = find_ids(get_text())
+                ids = find_content_ids(get_text())
                 if ids:
                     pi = PlanItem(fp, fname, unit, 'place',
                                   [safe_folder_name(ids[0])], via='内容证号')
                     pi.doubt = _DOUBT_VIA['内容证号']
                     plan.append(pi)
                     continue
-            if cmatch is not None and use_content:
+            if cmatch is not None and use_content and not fixed:
                 m = cmatch.match_content(get_text())
                 if m:
                     pi = PlanItem(fp, fname, unit, 'place', [m[0]], via=m[1])
@@ -796,6 +831,17 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 id_off += 1
             plan.append(PlanItem(fp, fname, unit, 'place', ['未分类'],
                                  via='未分类'))
+        # 表格里只写了姓名、没写证号的:这批里同名的只有一个人有证号,就并过去
+        coded = {}
+        for pi in plan:
+            for t in pi.targets:
+                n, c = parse_folder(t)
+                if n and c:
+                    coded.setdefault(n, set()).add(t)
+        for pi in plan:
+            if pi.via == '内容(表内户名)' and not parse_folder(pi.targets[0])[1] and len(coded.get(pi.targets[0], ())) == 1:
+                pi.targets = list(coded[pi.targets[0]])
+                pi.doubt = '文件里只有姓名没有证号,按同名的人归的'
         if id_off:
             summary['id_off'] = id_off
             tee(f'[提醒] 未分类里有 {id_off} 个文件名写着身份证号,但「自动识别身份证号」关着,所以没归。'
@@ -1000,6 +1046,17 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 raise
             except Exception as e:
                 tee(f'[提示] 人员信息表没生成:{e}')
+
+        # ---- 6.7 案件数据包(给 Case Intel,整体重写) ----
+        if opts.case_package and summary.get('files') and not summary.get('cancelled'):
+            try:
+                from . import export_pkg
+                tee('\n更新案件数据包...')
+                summary['package'] = export_pkg.export(opts.out_dir, log=tee, progress=progress, cancel=cancel_event)
+            except Cancelled:
+                raise
+            except Exception as e:
+                tee(f'[提示] 案件数据包没更新:{e}')
 
         # ---- 7. 可选:删除已成功解压的原始压缩包 ----
         if opts.delete_ok and success_archives:
@@ -1314,11 +1371,36 @@ def _mark_empty(plan, opts: JobOptions, tee):
             f'将放入此人目录下的「{BUCKET_EMPTY}」子文件夹。')
 
 
+_BANK_AS_COMPANY = re.compile(r'(?:银行|信用联?合?社|联社)(?:股份)?(?:有限)?(?:责任)?(?:公司)?(?:_|$)|银行.*(?:分行|支行)')
+
+
+def _split_subjects(item, place, tee, split_dir):
+    """银行汇总表里有几个人的:按表里写的姓名 / 证件号码拆开,原表放「原始反馈」。"""
+    from .subject import split
+    try:
+        parts, lost = split(item.src, split_dir)
+    except Exception as e:
+        tee(f'  [提示] {item.fname} 里有几个人,拆分失败,先放「未分类」:{e}')
+        place(item.src, item.fname, item.unit, '未分类', move=True)
+        return
+    # 原表先放:已经导入过(同名同内容)的不再拆,免得每人多出一份
+    if not place(item.src, item.fname, item.unit, '原始反馈', move=False):
+        return
+    for folder, path in parts.items():
+        place(path, os.path.basename(path), item.unit, folder, move=True)
+    if lost:
+        tee(f'  [提示] {item.fname} 有 {lost} 行没写姓名和证号,没有拆给任何人,请看「原始反馈」里的原表')
+    tee(f'  [拆分] {item.fname} 里有 {len(parts)} 个人,已按人拆开,原表在「原始反馈」')
+
+
 def _do_split(item: PlanItem, opts: JobOptions, place, tee, tmp):
     """执行 Excel 按人拆分;失败时退回按普通文件归档。"""
     from .excel_split import split_workbook
     split_dir = os.path.join(tmp, '_split')
     os.makedirs(split_dir, exist_ok=True)
+    if item.by_subject:
+        _split_subjects(item, place, tee, tempfile.mkdtemp(dir=split_dir))
+        return
     try:
         results, unmatched, shared = split_workbook(item.src, opts.roster, split_dir)
     except Exception as e:

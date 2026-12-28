@@ -118,12 +118,14 @@ def test_inferred_from_only_account_of_bank(tmp_path):
 def test_old_tidied_file_upgraded_keeps_marks(tmp_path, monkeypatch):
     """5.13 整理过的:补上列,用户标的颜色、排序、手工加的行都还在;第二次不再动。"""
     from openpyxl.styles import PatternFill
-    from fac import checkup
+    from fac import checkup  # noqa: F401
+    from fac.flowcore import quick_tools as QT
     d = person(tmp_path)
     raw = book(S=[['查询卡号'] + T] + [[C1 if i % 2 else C2] + r for i, r in enumerate(D)])
     with monkeypatch.context() as m:
         m.setattr(OA, 'tables_hook', lambda *a, **k: (lambda t: t))
-        m.setattr(OA, 'mark', lambda wb: None)
+        m.setattr(OA, 'mark', lambda *a: None)
+        m.setattr(QT, '_with_own', lambda tables, *a: tables)
         wb = tidy(d, '工商银行流水.xlsx', raw)
     assert col(wb, '本方卡号') is None
     ws = wb['整理后流水']

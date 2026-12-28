@@ -1,0 +1,719 @@
+# -*- coding: utf-8 -*-
+# 本文件由 scripts/sync_flowcore.py 从 Case Intel 同步生成,请勿手改;
+# 需要改识别规则请改 Case Intel 再同步。
+# -*- coding: utf-8 -*-
+"""协查反馈资料的识别：房产、车辆、保险、信托理财、企业登记、税务、征信、通信、出行、银联……
+
+一个文件里的每张表按**列名**认类型（不看文件名、不看表名），逐行读成记录；再从记录里得出
+「谁名下有什么财产、和谁什么关系、去过哪里、电话住址单位是什么」。
+
+  read_book(内容, 文件名)  → Book：records 逐行记录、unknown 没认出的表、bank 交给流水 / 开户链路的表
+  from_row(类型, 表, 行号, 内容) → 同样的记录（案件数据包「协查资料.csv」用）
+  facts(records)          → {assets, limits, relations, trips, info}
+
+记录的标识只按「类型 + 这一行的内容」算，查询文书号、反馈单位、反馈时间不算在内：同一行放在哪个文件里、
+从哪条路导入，标识都一样，导入时据此不重复。同一文件里真有几行一模一样的，按第几次出现区分。
+
+本文件会被「文件自动分类工具」整份同步过去，只依赖 statement_parser，不碰数据库。原表的值不改写。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from typing import Iterable, Optional
+
+from . import statement_parser as SP
+
+G_HOUSE, G_CAR, G_INS, G_TRUST, G_CORP, G_TAX, G_CREDIT, G_PHONE, G_CDR, G_TRIP, G_UPAY, G_BANK, G_ID, G_OTHER = (
+    "房产土地", "车辆", "保险", "理财信托证券", "企业登记", "税务发票", "征信", "通信登记", "话单", "出行住宿",
+    "银联", "银行附加信息", "户籍婚姻社保", "其他")
+GROUPS = (G_ID, G_HOUSE, G_CAR, G_INS, G_TRUST, G_CORP, G_TAX, G_CREDIT, G_PHONE, G_CDR, G_TRIP, G_UPAY, G_BANK, G_OTHER)
+
+
+@dataclass(frozen=True)
+class T:
+    """一种表。need：必须都有的列（一项里几个写法任一即可）；name / id：这一行说的是谁；
+    link：靠哪一列挂到同文件的上级表；inherit：从上级表带过来的列（下级表自己没写是谁、哪张保单）。"""
+    key: str
+    name: str
+    group: str
+    need: tuple
+    who: tuple = ()
+    who_id: tuple = ()
+    link: str = ""
+    parent: str = ""
+    inherit: tuple = ()
+
+
+_Q, _QID = ("名称",), ("证件号码",)          # 协查平台每行开头的查询对象
+_PLATE = ("号牌号码", "车牌号码", "车牌号", "号牌", "机动车号牌号码")
+_VIN = ("车辆识别代号", "车架号", "车辆识别代码", "车架号码", "VIN", "识别代码")
+_NAME = ("姓名", "名称", "人员姓名", "对象名称")
+_ID = ("证件号码", "身份证号", "身份证号码", "公民身份号码", "证件号", "身份号码")
+
+TYPES: tuple[T, ...] = (
+    # 房产土地
+    T("land_owner", "土地所有权", G_HOUSE, ("不动产单元号", "宗地面积", "权利性质"), _Q, _QID),
+    T("land_use", "土地使用权", G_HOUSE, ("不动产单元号", ("使用权面积(平方米)", "使用权面积")), _Q, _QID),
+    T("house", "房地产权", G_HOUSE, (("房地坐落", "坐落", "房屋坐落", "房产地址", "房屋地址", "不动产坐落"),
+                                 ("建筑面积(平方米)", "建筑面积", "房屋面积", "面积"),
+                                 ("不动产权证号", "产权证号", "房产证号", "不动产单元号", "权利人", "产权人", "规划用途", "房屋性质", "合同编号")),
+      ("名称", "权利人", "权利人名称", "产权人", "所有权人", "买受人", "姓名"),
+      ("证件号码", "权利人证件号码", "权利人证件号", "产权人证件号码", "身份证号", "买受人证件号码")),
+    T("mortgage", "不动产抵押", G_HOUSE, ("抵押人", ("被担保主债权数额", "债权数额", "抵押方式"), ("坐落", "不动产单元号")), _Q, _QID),
+    T("seizure", "不动产查封", G_HOUSE, ("查封机关", ("查封文号", "查封类型"), ("坐落", "不动产单元号")), _Q, _QID),
+    # 车辆（这类表没有拿到过样表，按车管登记常见列名认）
+    T("vehicle", "机动车登记", G_CAR, (_PLATE, ("车辆品牌", "品牌型号", "中文品牌", "车辆型号", "厂牌型号", "品牌", *_VIN, "发动机号")),
+      ("机动车所有人", "所有人", "车主", "车主姓名", "所有权人", "名称", "姓名"),
+      ("所有人证件号码", "身份证明号码", "车主证件号码", "证件号码", "身份证号", "身份证号码")),
+    # 保险
+    T("policy", "保险保单", G_INS, ("保单号", "保险公司名称", ("保险产品名称", "险种名称")),
+      ("自然人对象名称", "机构名称", "投保人", "投保人名称"), ("自然人证件号码", "统一社会信用代码", "投保人证件号码")),
+    T("policy_person", "保单人员", G_INS, ("保单序号", "人员类别", "人员证件号码"), ("投保人名称", "被保险人名称", "受益人名称"),
+      ("人员证件号码",), "保单序号", "policy", ("保单号", "保险公司名称", "保险产品名称")),
+    T("claim", "保险理赔", G_INS, ("赔案号", ("赔付金额", "出险时间")), (), (), "保单序号", "policy",
+      ("自然人对象名称", "自然人证件号码", "保单号", "保险公司名称")),
+    T("policy_target", "保险标的", G_INS, ("订单号", "订单来源", "航班号")),
+    # 理财信托证券
+    T("trust_contract", "信托合同", G_TRUST, ("信托登记系统产品编码", "信托合同编号", ("委托人全称", "初始委托人全称"), "受益人全称"),
+      ("委托人全称", "初始委托人全称"), ("委托人证件号码", "委托人证件号码(产品登记号/备案号)", "初始委托人证件号码",
+                               "初始委托人证件号码(产品登记号/备案号)"),
+      "信托登记系统产品编码", "trust_product", ("信托机构名称", "信托产品名称")),
+    T("trust_end", "信托终止", G_TRUST, ("信托登记系统产品编码", "清算日期"), (), (), "信托登记系统产品编码", "trust_product",
+      ("信托机构名称", "信托产品名称")),
+    T("trust_right", "信托受益权结构", G_TRUST, ("信托登记系统产品编码", "受益权序号"), (), (), "信托登记系统产品编码",
+      "trust_product", ("信托产品名称",)),
+    T("trust_bank", "信托银行账户", G_TRUST, ("信托登记系统产品编码", "银行账户账号")),
+    T("trust_sec", "信托证券账户", G_TRUST, ("信托登记系统产品编码", "证券资金账户账号")),
+    T("trust_product", "信托产品", G_TRUST, ("信托登记系统产品编码", "信托产品名称", "信托机构名称")),
+    T("wealth_hold", "理财持有", G_TRUST, ("产品登记编码", "持有日期", "持有金额"), (), (), "产品登记编码", "wealth_product",
+      ("名称", "证件号码", "机构名称", "机构证件号码", "产品名称", "发行机构")),
+    T("wealth_invest", "理财产品投向", G_TRUST, ("产品登记编码", "投资资产名称"), (), (), "产品登记编码", "wealth_product", ("产品名称",)),
+    T("wealth_product", "理财产品", G_TRUST, ("产品登记编码", "产品名称", "发行机构"), ("名称", "机构名称"), ("证件号码", "机构证件号码")),
+    T("bank_wealth", "银行金融理财", G_TRUST, ("金融理财名称", ("资产总数额", "数量/份额/金额")), _Q, _QID),
+    T("bank_wealth_acct", "银行理财账户", G_TRUST, ("理财账号", "理财卡号", "账户状态"), _Q, _QID),
+    T("securities", "证券持仓", G_TRUST, (("证券代码", "股票代码"), ("持有数量", "持仓数量", "证券余额", "股份余额", "持股数量", "证券数量")),
+      ("客户姓名", "账户名称", "持有人名称", "股东姓名", *_NAME), _ID),
+    # 企业登记
+    T("corp", "企业基本信息", G_CORP, ("主体身份代码", "注册号", "成立日期", "经营范围"), _Q, _QID),
+    T("corp_code", "统一社会信用代码登记", G_CORP, ("统一社会信用代码", "机构名称", "机构类型", "登记机关"), _Q, _QID),
+    T("holder", "自然人出资", G_CORP, ("自然人姓名", "自然人证件号码", ("认缴出资额(万元)", "认缴出资额")), ("自然人姓名",), ("自然人证件号码",)),
+    T("holder_corp", "非自然人出资", G_CORP, ("投资人/主管部门名称", "证照编号"), ("投资人/主管部门名称",), ("证照编号",)),
+    T("officer", "主要人员", G_CORP, ("主要人员姓名", "职务"), ("主要人员姓名",), ("证件号码/代表证编号",)),
+    T("finance_head", "财务负责人", G_CORP, ("财务负责人姓名",), ("财务负责人姓名",), ("财务负责人证件号码",)),
+    T("liaison", "联络员", G_CORP, ("联络员姓名",), ("联络员姓名",), ("联络员证件号码",)),
+    T("corp_change", "变更备案", G_CORP, ("变更事项", "变更前内容", "变更后内容"), _Q, _QID),
+    T("corp_permit", "许可信息", G_CORP, ("许可文件编号", "许可内容"), _Q, _QID),
+    T("corp_branch", "分支机构", G_CORP, ("分支机构名称",), _Q, _QID),
+    T("corp_liq_member", "清算成员", G_CORP, ("清算组成员", "清算信息编号"), _Q, _QID),
+    T("corp_liq", "清算信息", G_CORP, ("清算信息编号", "清算完结情况"), _Q, _QID),
+    T("corp_revoke", "吊销信息", G_CORP, ("吊销日期", "吊销机关"), _Q, _QID),
+    T("corp_cancel", "注销信息", G_CORP, ("注销日期", "注销原因", "公告日期"), _Q, _QID),
+    T("corp_foreign", "外资补充信息", G_CORP, ("主体身份代码", "投资总额(万元)"), _Q, _QID),
+    T("corp_farm", "农专补充信息", G_CORP, ("主体身份代码", "农民成员数"), _Q, _QID),
+    T("corp_domestic", "内资补充信息", G_CORP, ("主体身份代码", "隶属关系", "经营方式"), _Q, _QID),
+    # 税务发票
+    T("tax", "税务缴纳", G_TAX, ("税种名称", "应纳税额"), ("纳税人名称",), ("社会信用代码", "纳税人识别号")),
+    T("invoice_goods", "发票货物", G_TAX, ("发票序号", "货物金额"), (), (), "发票序号", "invoice", ("发票代码", "发票号码", "销货方名称", "购货方名称")),
+    T("invoice", "增值税发票", G_TAX, ("发票代码", "发票号码", "价税合计"), ("纳税人名称",), ("社会信用代码", "纳税人识别号")),
+    T("tax_person", "税务登记", G_TAX, ("姓名", "纳税人识别号", "居住地址"), ("姓名",), ("证件号码",)),
+    T("tax_job", "税务任职", G_TAX, ("单位名称", "职务名称")),
+    # 通信
+    T("phone_reg", "手机号登记", G_PHONE, (("号码", "电话号码", "手机号码"), "使用人姓名", "使用人证件号码"), ("使用人姓名",), ("使用人证件号码",)),
+    T("cdr", "话单", G_CDR, (("本机号码", "本方号码", "用户号码"), ("对方号码", "对端号码"), ("呼叫开始时间", "通话开始时间", "开始时间", "通话时间"))),
+    # 出行住宿
+    T("flight", "航班", G_TRIP, (("乘机人中文名", "旅客姓名", "乘机人"), ("承运航班号", "市场航班号", "航班号")), ("乘机人中文名", "旅客姓名", "乘机人"),
+      ("乘机人证件号码", "证件号码", "旅客证件号码")),
+    T("train_with", "铁路同行客票", G_TRIP, ("同行人姓名", "同行车次"), ("同行人姓名",), ("证件号码",)),
+    T("train_mate", "铁路同行人", G_TRIP, ("同行人序号", "同行人姓名", "手机号码"), ("同行人姓名",), ("证件号码",)),
+    T("train", "铁路客票", G_TRIP, ("乘车人姓名", "列车车次"), ("乘车人姓名",), ("证件号码",)),
+    T("train_pay", "铁路购票支付", G_TRIP, ("车票序号", "交易订单号"), (), (), "车票序号", "train", ("乘车人姓名", "证件号码", "票号")),
+    T("rail_reg", "12306 注册", G_TRIP, ("注册人姓名", "手机号码"), ("注册人姓名",), ("证件号码",)),
+    T("rail_contact", "12306 常用联系人", G_TRIP, ("注册序号", "乘客姓名"), ("乘客姓名",), ("证件号码",), "注册序号", "rail_reg", ("注册人姓名",)),
+    T("border", "出入境", G_TRIP, (("出入境日期", "出入境时间", "出境时间"), ("口岸", "出入口岸", "出入境口岸", "前往国家地区", "前往地")), _NAME, _ID),
+    T("hotel", "住宿", G_TRIP, (("旅馆名称", "酒店名称", "宾馆名称"), ("入住时间", "入住日期")), _NAME, _ID),
+    # 银联
+    T("upay_tx", "银联交易", G_UPAY, ("受理机构代码", "系统跟踪号", "交易金额", "商户代码")),
+    T("upay_card", "银联卡", G_UPAY, ("银行卡号", "所属发卡银行", "卡属性")),
+    T("upay_merchant", "银联商户", G_UPAY, ("商户代码", "商户名称", "商户通讯地址")),
+    # 银行附加信息
+    T("bank_customer", "银行客户信息", G_BANK, ("客户名称", ("联系手机", "住宅地址"), ("代办人姓名", "法人代表")), ("客户名称", "查询对象名称", "名称"),
+      ("证件号码_2", "证件号码", "证照号码")),          # 前一个「证件号码」是查询条件，按卡号查时空着
+    T("bank_measure", "账户强制措施", G_BANK, ("措施序号", "冻结开始日"), ("查询对象名称", "名称"), _QID),
+    T("bank_right", "账户共有权优先权", G_BANK, ("权利序号", "权利人姓名"), ("查询对象名称", "名称"), _QID),
+    T("bank_sub", "关联子账户", G_BANK, ("子账户序号", "子账户账号"), ("查询对象名称", "名称"), _QID),
+    # 户籍婚姻社保（没有拿到过样表，按常见列名认）
+    T("hukou", "户籍", G_ID, (("姓名", "人员姓名"), _ID, ("户籍地址", "户籍所在地", "户籍地", "户口所在地", "住址", "户号", "与户主关系"), ("民族", "与户主关系", "出生日期", "户号")),
+      _NAME, _ID),
+    T("marriage", "婚姻登记", G_ID, (("男方姓名", "男方"), ("女方姓名", "女方"), ("登记日期", "登记时间", "结婚登记日期", "业务类型"))),
+    T("social", "社保", G_ID, (("参保单位", "缴费单位", "单位名称"), ("缴费基数", "险种类型", "参保险种", "险种")), _NAME, _ID),
+    T("housing_fund", "公积金", G_ID, (("公积金账号", "个人公积金账号", "公积金余额", "缴存基数", "月缴存额"),), _NAME, _ID),
+    # 征信（分段报告，另走 _credit）
+    T("credit_base", "征信基本情况", G_CREDIT, ("性别", "学历", "就业状况")),
+    T("credit_phone", "征信手机号", G_CREDIT, ("手机号码", "信息更新日期")),
+    T("credit_marriage", "征信婚姻", G_CREDIT, ("婚姻状况", "配偶姓名")),
+    T("credit_home", "征信居住", G_CREDIT, ("居住状况", "居住地址")),
+    T("credit_job", "征信职业", G_CREDIT, ("工作单位", "单位性质")),
+    T("credit_loan", "征信借贷账户", G_CREDIT, (("账户编号", "借贷账户编号"), ("业务种类", "借贷业务种类大类"), "开立日期")),
+    T("credit_line", "征信授信", G_CREDIT, ("授信协议编号", "授信额度", "生效日期")),
+    T("credit_guarantee", "征信担保责任", G_CREDIT, ("相关还款责任人类型", "相关还款责任金额")),
+    T("credit_member", "征信主要人员", G_CREDIT, ("姓名", "证件号码", "职位")),
+    T("credit_owner", "征信出资人控制人", G_CREDIT, (("实际控制人名称", "上级机构名称", "出资人名称"),)),
+    T("credit_query", "征信查询记录", G_CREDIT, (("查询日期", "查询时间"), "查询原因")),
+    T("credit_other", "征信其他", G_CREDIT, ()),
+    T("other", "其他表格", G_OTHER, ()),
+)
+BY_KEY = {t.key: t for t in TYPES}
+BY_NAME = {t.name: t for t in TYPES}
+_CREDIT_KEYS = [t for t in TYPES if t.group == G_CREDIT and t.need]
+_PLAIN = [t for t in TYPES if t.group != G_CREDIT and t.need]
+
+# 交给流水、开户链路的表
+_BANK_ACCT = ({"账号", "账户状态", "开户网点"}, {"账号", "开户日期", "账户余额"}, {"账号", "开户网点", "开户日期"})
+
+_ADMIN = {"反馈单位", "审批表", "查询反馈结果原因", "查询反馈结果", "反馈人", "反馈时间", "反馈日期", "反馈录入时间",
+          "数据提取日期", "序号", "是否有财产"}
+_LINKS = {t.link for t in TYPES if t.link} | {"同行人序号", "主体身份代码"} - {"信托登记系统产品编码", "产品登记编码"}
+_LINKS -= {"信托登记系统产品编码", "产品登记编码", "主体身份代码"}
+_EMPTY = {"", "/", "-", "--", "—", "空", "无", "null", "none", "nan", "?", "？", "\\"}
+
+
+def _h(s) -> str:
+    return SP._norm(s)
+
+
+def _empty(v) -> bool:
+    return str(v or "").strip().lower() in _EMPTY
+
+
+def _has(heads: set, need) -> bool:
+    return any(_h(x) in heads for x in ((need,) if isinstance(need, str) else need))
+
+
+def match_type(headers: Iterable[str], pool=None) -> Optional[T]:
+    """按列名认类型：要求的列都在，取要求最多的那个。"""
+    heads = {_h(x) for x in headers if str(x or "").strip()}
+    got = [t for t in (pool or _PLAIN) if all(_has(heads, n) for n in t.need)]
+    return max(got, key=lambda t: len(t.need), default=None)
+
+
+@dataclass
+class Record:
+    type: str
+    sheet: str
+    row: int
+    data: dict                      # 原表头 → 原值（空的不留；从上级表带来的列也在里面）
+    name: str = ""                  # 这一行说的是谁
+    id_no: str = ""
+    file_name: str = ""             # 表里没写是谁时，从文件名看出来的
+    file_id: str = ""
+    key: str = ""
+
+    @property
+    def spec(self) -> T:
+        return BY_KEY.get(self.type, BY_KEY["other"])
+
+    def get(self, *names) -> str:
+        if not hasattr(self, "_idx"):
+            self._idx = {}
+            for k, v in self.data.items():
+                self._idx.setdefault(_h(k), str(v).strip())
+        for n in names:
+            v = self._idx.get(_h(n), "")
+            if not _empty(v):
+                return v
+        return ""
+
+
+@dataclass
+class Book:
+    records: list[Record] = field(default_factory=list)
+    unknown: list[str] = field(default_factory=list)      # 有内容、没认出的表
+    bank: list[str] = field(default_factory=list)         # 流水、账户表：走流水导入
+    empty: list[str] = field(default_factory=list)        # 认出了类型，但没有数据行
+    subject: tuple[str, str] = ("", "")                   # 这份反馈查的是谁（名称，证件号）
+
+    @property
+    def types(self) -> dict[str, int]:
+        return dict(Counter(r.spec.name for r in self.records))
+
+
+def content_key(type_key: str, data: dict) -> str:
+    skip = {_h(x) for x in _ADMIN | _LINKS}
+    pairs = sorted((_h(k), str(v).strip()) for k, v in data.items() if _h(k) not in skip and not _empty(v))
+    return hashlib.sha1(json.dumps([type_key, pairs], ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def number_keys(records: list[Record]) -> None:
+    """同一文件里几行一模一样的，按第几次出现编号；不同文件里的同一行编号一致。"""
+    seen: Counter = Counter()
+    for r in records:
+        k = content_key(r.type, r.data)
+        seen[k] += 1
+        r.key = k if seen[k] == 1 else f"{k}#{seen[k]}"
+
+
+def _fill_who(r: Record) -> None:
+    t = r.spec
+    r.name = r.get(*t.who) if t.who else ""
+    r.id_no = clean_id(r.get(*t.who_id)) if t.who_id else ""
+    if t.parent and not r.name and not r.id_no:
+        r.name = r.get("自然人对象名称", "名称", "机构名称", "乘车人姓名", "注册人姓名")
+        r.id_no = clean_id(r.get("自然人证件号码", "证件号码", "机构证件号码"))
+    if t.group == G_CREDIT or t.key == "tax_job":
+        r.name = r.get("被查询者姓名", "企业名称", "税务登记人")
+        r.id_no = clean_id(r.get("被查询者证件号码", "税务登记人证件号码"))
+
+
+def clean_id(v: str) -> str:
+    return re.sub(r"\s+", "", str(v or "")).upper()
+
+
+def from_row(type_name: str, sheet: str, row, data: dict, file_name: str = "", file_id: str = "") -> Record:
+    t = BY_NAME.get(type_name) or BY_KEY.get(type_name) or BY_KEY["other"]
+    try:
+        n = int(row)
+    except (TypeError, ValueError):
+        n = 0
+    r = Record(t.key, sheet, n, {str(k): str(v) for k, v in data.items() if str(v or "").strip()}, file_name=file_name, file_id=file_id)
+    _fill_who(r)
+    return r
+
+
+def name_from_file(filename: str) -> tuple[str, str]:
+    """协查平台的文件名：对象_证件号或查询条件_文书号_资料类型。对象是号码、编码的不当姓名。"""
+    parts = re.sub(r"\.\w+$", "", (filename or "").replace("\\", "/").split("/")[-1]).split("_")
+    if len(parts) < 3:
+        return "", ""
+    name, code = parts[0].strip(), clean_id(parts[1])
+    if name.startswith("【") or re.search(r"\d{5,}|编码|代码|单号|卡号|签购单|号$", name) or not re.search(r"[\u4e00-\u9fa5A-Za-z]", name):
+        return "", ""
+    return name, code if re.fullmatch(r"[0-9A-Z\-]{8,20}", code) and not re.fullmatch(r"1\d{10}", code) else ""
+
+
+def _dedupe_heads(cells: list[str]) -> list[str]:
+    seen: Counter = Counter()
+    out = []
+    for j, c in enumerate(cells):
+        c = c or f"列{j + 1}"
+        seen[c] += 1
+        out.append(c if seen[c] == 1 else f"{c}_{seen[c]}")
+    return out
+
+
+def _rows(df) -> list[tuple[int, list[str]]]:
+    return [(int(i) + 1, [str(c).strip() for c in row.tolist()]) for i, row in df.iterrows()]
+
+
+def _plain_sheet(name: str, rows) -> tuple[list[Record], Optional[T], bool]:
+    """普通表：一张表里可以上下叠几段，各有各的表头。返回 (记录, 首个类型, 是不是银行流水 / 账户表)。"""
+    out, first, heads, cur = [], None, [], None
+    person: dict = {}
+    for i, (no, cells) in enumerate(rows):
+        filled = [c for c in cells if c]
+        t = match_type(cells) if len(filled) >= 2 and not any(re.fullmatch(r"\d{11,}", c) for c in filled) else None
+        if t is not None and sum(bool(re.search(r"[\u4e00-\u9fa5]", c)) for c in filled) >= max(2, len(filled) * 0.6):
+            cur, heads, first = t, _dedupe_heads(cells), first or t
+            continue
+        if cur is None:
+            heads_here = {_h(c) for c in filled}
+            if i < 15 and any({_h(x) for x in need} <= heads_here for need in _BANK_ACCT):
+                return [], None, True
+            continue
+        if not filled:
+            continue
+        data = {h: c for h, c in zip(heads, cells) if c}
+        if all(_h(k) in {_h(x) for x in _ADMIN} | {_h("名称"), _h("证件类型"), _h("证件号码"), _h("查询对象名称"), _h("查询卡号")}
+               or _empty(v) for k, v in data.items()):
+            continue                                     # 只有查询信息：查无
+        if cur.key == "tax_person":
+            person = {"税务登记人": data.get("姓名", ""), "税务登记人证件号码": data.get("证件号码", "")}
+        elif cur.key == "tax_job":
+            data.update({k: v for k, v in person.items() if v})
+        out.append(Record(cur.key, name, no, data))
+    return out, first, False
+
+
+_TITLE = re.compile(r"^(?:[一二三四五六七八九十]+|[(（]?\d+[)）]?)[、.．]")
+
+
+def _credit(sheets) -> list[Record]:
+    """人民银行征信报告的 Excel：每张表分单元、分段，段里先一行列名、再若干行内容，「/」表示没有。"""
+    base: dict[str, str] = {}
+    blocks: list[tuple[str, str, list[str], list[tuple[int, list[str]]]]] = []
+    for name, df in sheets:
+        title, heads, body = "", None, []
+
+        def close():
+            if heads and body:
+                blocks.append((name, title, heads, list(body)))
+        for no, cells in _rows(df):
+            filled = [c for c in cells if c]
+            if not filled:
+                continue
+            if len(filled) == 1 and (_TITLE.match(filled[0]) or filled[0] == name):
+                close()
+                title, heads, body = _TITLE.sub("", filled[0]), None, []
+            elif filled == ["/"]:
+                continue
+            elif heads is None:
+                heads = _dedupe_heads(cells)
+            else:
+                body.append((no, cells))
+        close()
+    for _, _, heads, body in blocks:
+        d = {h: c for h, c in zip(heads, body[0][1]) if not _empty(c)}
+        for k in ("被查询者姓名", "被查询者证件号码", "企业名称", "报告时间", "报告生成时间"):
+            if d.get(k):
+                base.setdefault("报告时间" if k == "报告生成时间" else k, d[k])
+    # 借贷账户的「最新表现」段不写账户编号，和「基本信息」段逐行对应；行数一致才能合
+    latest: dict[str, tuple] = {}
+    for n, title, heads, body in blocks:
+        if "最新表现" in title:
+            latest.setdefault(n, (heads, body))
+    out = []
+    for n, title, heads, body in blocks:
+        if all(re.search(r"个数|数目|笔数$|^更新日期$", h) or h.startswith("列") for h in heads):
+            continue
+        t = match_type(heads, _CREDIT_KEYS) or BY_KEY["credit_other"]
+        if n in ("报告头", "声明及标注信息", "其他标注及声明信息") or "标注及声明" in title:
+            continue
+        extra = latest.get(n) if t.key == "credit_loan" else None
+        if extra and len(extra[1]) != len(body):
+            extra = None
+        for i, (no, cells) in enumerate(body):
+            data = {h: c for h, c in zip(heads, cells) if not _empty(c) and not re.fullmatch(r"列\d+", h)}
+            if not data:
+                continue
+            if extra:
+                data.update({f"最新{h}": c for h, c in zip(extra[0], extra[1][i][1]) if not _empty(c) and not re.fullmatch(r"列\d+", h)})
+            if t.key == "credit_other":
+                data = {"栏目": title or n, **data}
+            out.append(Record(t.key, n, no, {**data, **base}))
+    return out
+
+
+def read_sheets(sheets, filename: str = "") -> Book:
+    book = Book()
+    names = {n for n, _ in sheets}
+    if "报告头" in names and any(re.search(r"信贷交易|借贷交易|借贷账户", n) for n in names):
+        book.records = _credit(sheets)
+    else:
+        maybe: list[str] = []
+        for name, df in sheets:
+            if df is None or df.empty or SP.is_generated_sheet(name):
+                continue
+            rows = _rows(df)
+            recs, t, bank = _plain_sheet(name, rows)
+            if t is None and (bank or SP._is_flow_sheet(df)):
+                book.bank.append(name)
+            elif t is None:
+                maybe.append(name)
+            elif recs:
+                book.records += recs
+            else:
+                book.empty.append(name)
+        # 协查平台的反馈里没见过的新表：原样收下，不丢
+        by = dict(sheets)
+        for name in maybe:
+            rows = _rows(by[name])
+            head = {_h(c) for c in rows[0][1]} if rows else set()
+            if {_h("反馈单位"), _h("审批表")} <= head and len(rows) > 1:
+                heads = _dedupe_heads(rows[0][1])
+                book.records += [Record("other", name, no, {"表名": name, **{h: c for h, c in zip(heads, cells) if c}})
+                                 for no, cells in rows[1:] if any(cells)]
+            else:
+                book.unknown.append(name)
+        _inherit(book.records)
+    fn, fid = name_from_file(filename)
+    for r in book.records:
+        r.file_name, r.file_id = fn, fid
+        _fill_who(r)
+    number_keys(book.records)
+    who = Counter((r.get("名称"), clean_id(r.get("证件号码"))) for r in book.records if r.get("审批表") and r.get("名称"))
+    if who:
+        book.subject = who.most_common(1)[0][0]
+    elif fn:
+        book.subject = (fn, fid)
+    else:
+        who = Counter((r.name, r.id_no) for r in book.records if r.name)
+        book.subject = next(iter(who)) if len(who) == 1 else ("", "")
+    return book
+
+
+def _inherit(records: list[Record]) -> None:
+    ups: dict[tuple, dict[str, list[Record]]] = defaultdict(lambda: defaultdict(list))
+    for r in records:
+        for t in {(x.parent, x.link) for x in TYPES if x.parent == r.type}:
+            v = r.get(t[1])
+            if v:
+                ups[t][v].append(r)
+    for r in records:
+        t = r.spec
+        if not t.parent:
+            continue
+        got = ups[(t.parent, t.link)].get(r.get(t.link), [])
+        if not got:
+            continue
+        for col in t.inherit:
+            vals = {g.get(col) for g in got} - {""}
+            if len(vals) == 1 and not r.get(col):       # 上级有几条、写得不一样：分不清是哪条，不带
+                r.data[col] = vals.pop()
+        if hasattr(r, "_idx"):
+            del r._idx
+
+
+def read_book(content: bytes, filename: str = "") -> Book:
+    sheets, _ = SP.read_sheets(content, filename)
+    return read_sheets(sheets, filename)
+
+
+# ═══════════ 由记录得出的事实 ═══════════
+
+_SEX = {"1": "男", "2": "女", "男": "男", "女": "女", "男性": "男", "女性": "女", "M": "男", "F": "女"}
+_MARRY = {"10": "未婚", "20": "已婚", "21": "已婚", "22": "已婚", "23": "已婚", "30": "丧偶", "40": "离婚"}
+_LOAN = {"11": "个人住房商业贷款", "12": "个人商用房贷款", "13": "个人住房公积金贷款", "21": "个人汽车消费贷款"}
+_ROLE = ("投保人", "被保险人", "受益人")
+
+
+def _day(v: str) -> str:
+    return (SP.parse_datetime(v)[0] or str(v or "").strip()) if v else ""
+
+
+def _moment(*vals) -> str:
+    """日期和时刻常分两列；时刻列自己也可能带日期。"""
+    day = tm = ""
+    for v in vals:
+        if not v:
+            continue
+        d, t = SP.parse_datetime(v)
+        day, tm = day or d or "", tm or t or ""
+    return f"{day} {tm[:5]}".strip() or next((v for v in vals if v), "")
+
+
+def _unit(header_has: str, v: str) -> str:
+    return f"{v}{header_has}" if v and re.fullmatch(r"-?[\d.,]+", v) else v
+
+
+def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
+    """assets 财产、limits 抵押查封、relations 人和人 / 人和企业、trips 行程、info 电话住址单位等。每条带记录标识 key 和来源。"""
+    out: dict[str, list[dict]] = {"assets": [], "limits": [], "relations": [], "trips": [], "info": []}
+    recs = list(records)
+    policies: dict[str, Record] = {r.get("保单号"): r for r in recs if r.type == "policy" and r.get("保单号")}
+    corps = {r.get("主体身份代码"): r.get("统一社会信用代码") for r in recs if r.type == "corp" and r.get("统一社会信用代码")}
+    ended = {r.get("信托登记系统产品编码"): r for r in recs if r.type == "trust_end"}
+
+    for r in recs:
+        g, t = r.get, r.type
+        name, idn = r.name or r.file_name, r.id_no or (r.file_id if not r.name else "")
+        src = {"key": r.key, "type": r.spec.name, "sheet": r.sheet, "row": r.row}
+
+        def asset(kind, title, **k):
+            if title:
+                d = {"kind": kind, "title": title, "owner": name, "owner_id": idn, "no": "", "place": "", "quantity": "", "amount": "",
+                     "currency": "", "start": "", "end": "", "status": "", "note": "", **src}
+                d.update({a: b for a, b in k.items() if b})
+                out["assets"].append(d)
+
+        def rel(who, who_id, relation, other, other_id="", phone="", note="", company=False):
+            if (who or who_id) and other and other != who:
+                out["relations"].append({"name": who, "id_no": clean_id(who_id), "relation": relation, "other": other,
+                                         "other_id": clean_id(other_id), "phone": phone, "note": note, "company": company, **src})
+
+        def info(who=None, who_id=None, date="", **k):
+            if not (name if who is None else who) and not (idn if who_id is None else who_id):
+                return                          # 不知道说的是谁
+            for f, v in k.items():
+                if v and not _empty(v):
+                    out["info"].append({"name": name if who is None else who, "id_no": idn if who_id is None else clean_id(who_id),
+                                        "field": f, "value": v, "date": date, **src})
+
+        def trip(kind, no, frm, to, start, end="", **k):
+            out["trips"].append({"kind": kind, "name": name, "id_no": idn, "no": no, "from": frm, "to": to, "start": start, "end": end,
+                                 "seat": k.get("seat", ""), "status": k.get("status", ""), "note": k.get("note", ""), **src})
+
+        if t == "house":
+            asset("house", g("房地坐落", "坐落", "房屋坐落", "不动产坐落", "房产地址", "房屋地址") or f"坐落未写（{g('不动产权证号', '不动产单元号') or '也没有证号'}）", no=g("不动产权证号", "产权证号", "房产证号", "合同编号"),
+                  unit_no=g("不动产单元号"), quantity=_unit("平方米", g("建筑面积(平方米)", "建筑面积", "房屋面积", "面积")),
+                  model=" ".join(x for x in (g("规划用途", "用途"), g("房屋性质")) if x), start=_day(g("登记时间", "登记日期", "购买日期", "签订日期")),
+                  amount=g("成交价格", "交易价格", "合同金额", "购买价格", "成交金额"),
+                  note="；".join(x for x in (g("竣工时间") and f"竣工 {g('竣工时间')}", g("登记机构") and f"登记机构 {g('登记机构')}") if x))
+        elif t in ("land_owner", "land_use"):
+            asset("land", g("坐落") or f"坐落未写（{g('不动产权证号', '不动产单元号') or '也没有证号'}）", no=g("不动产权证号"), unit_no=g("不动产单元号"),
+                  quantity=_unit(g("面积单位") or "平方米", g("使用权面积(平方米)", "使用权面积", "宗地面积")),
+                  model=" ".join(x for x in (g("用途"), g("权利性质")) if x), start=_day(g("使用权起始时间")), end=_day(g("使用权结束时间")),
+                  note=g("登记机构") and f"登记机构 {g('登记机构')}")
+        elif t in ("mortgage", "seizure"):
+            what = "抵押" if t == "mortgage" else "查封"
+            text = "，".join(x for x in ([g("抵押方式"), g("被担保主债权数额", "债权数额") and f"担保主债权 {g('被担保主债权数额', '债权数额')}",
+                                        f"{_day(g('债务履行起始时间'))} 至 {_day(g('债务履行结束时间'))}" if g("债务履行起始时间", "债务履行结束时间") else ""]
+                                       if t == "mortgage" else
+                                       [g("查封机关"), g("查封类型"), g("查封文号"),
+                                        f"{_day(g('查封起始时间'))} 至 {_day(g('查封结束时间'))}" if g("查封起始时间", "查封结束时间") else ""]) if x)
+            out["limits"].append({"what": what, "owner": name, "owner_id": idn, "unit_no": g("不动产单元号"), "place": g("坐落"), "text": text, **src})
+        elif t == "vehicle":
+            asset("vehicle", g(*_PLATE), no=g(*_VIN), model=g("品牌型号", "厂牌型号", "车辆品牌", "中文品牌", "品牌", "车辆型号"),
+                  start=_day(g("初次登记日期", "注册登记日期", "登记日期", "购买日期")), status=g("机动车状态", "车辆状态", "状态"),
+                  amount=g("购置价格", "成交价格", "销售价格"), note="；".join(x for x in (g("车辆类型"), g("车身颜色"), g("抵押标记", "抵押状态")) if x))
+            info(phone=g("手机号码", "联系电话"), address=g("住所地址", "联系地址", "住址"))
+        elif t == "policy":
+            asset("insurance", g("保险产品名称", "险种名称"), no=g("保单号"), place=g("保险公司名称"), amount=g("保险账户价值") or g("累计缴纳保费"),
+                  amount_name="账户价值" if g("保险账户价值") else "累计保费", premium=g("累计缴纳保费"), currency=g("币种"), model=g("险种名称"),
+                  start=_day(g("保单生效日期", "购买日期")), end=_day(g("保单终止日期")), note=g("保险标的名称") and f"标的 {g('保险标的名称')}")
+        elif t == "policy_person":
+            role, p = g("人员类别"), policies.get(g("保单号"))
+            role = next((x for x in _ROLE if role.startswith(x)), "") or next((x for x in _ROLE if g(f"{x}名称")), role)
+            who = g(f"{role}名称") or name
+            info(who=who, who_id=g("人员证件号码"), phone=g("人员联系电话"), address=g("人员联系地址"))
+            if p is not None:
+                rel(p.name or p.file_name, p.id_no, f"保单{role}", who, g("人员证件号码"), g("人员联系电话"), f"保单 {g('保单号')}")
+        elif t == "trust_contract":
+            end = ended.get(g("信托登记系统产品编码"))
+            asset("trust", g("信托产品名称") or f"信托 {g('信托登记系统产品编码')}", no=g("信托合同编号"), place=g("信托机构名称"),
+                  amount=g("当期持有受益权金额", "合同初始金额", "初始委托资金金额", "当期委托资金金额"), quantity=g("当期持有受益权份额", "合同初始份额"),
+                  currency=g("资金结算币种"), start=_day(g("受益权起始日", "份额变动日期")), end=_day(g("受益权计划到期日")),
+                  status=f"已清算（{_day(end.get('清算日期'))}）" if end is not None and end.get("清算日期") else g("受益权状态"),
+                  note=g("受益人全称") and f"受益人 {g('受益人全称')}")
+            if g("受益人全称") != name:
+                rel(name, idn, "信托受益人", g("受益人全称"), g("受益人证件号码", "受益人证件号码(产品登记号/备案号)"), note=g("信托产品名称"))
+        elif t == "wealth_hold":
+            asset("wealth", g("产品名称") or f"理财 {g('产品登记编码')}", no=g("产品登记编码"), place=g("发行机构"),
+                  amount=g("折算人民币金额", "持有金额"), quantity=g("持有份额"), currency="人民币" if g("折算人民币金额") else g("币种"),
+                  as_of=_day(g("持有日期")), note=g("理财收益") and f"收益 {g('理财收益')}")
+        elif t == "wealth_product":
+            info(phone=g("手机号码"), tel=g("固定电话"), email=g("电子邮箱"), address=g("联系地址"), gender=_SEX.get(g("性别"), ""))
+            rel(name, idn, "紧急联系人", g("紧急联系人"), g("紧急联系人证件号码"), g("紧急联系人联系方式"))
+        elif t == "bank_wealth":
+            asset("wealth", g("金融理财名称"), no=g("金融产品编号"), place=g("反馈单位", "资产管理人"), amount=g("资产总数额"),
+                  quantity=g("数量/份额/金额"), currency=g("币种"), start=_day(g("成立日")), end=_day(g("赎回日")), status=g("产品状态"),
+                  note="；".join(x for x in (g("质押权人") and f"质押权人 {g('质押权人')}", g("理财账号") and f"理财账号 {g('理财账号')}") if x))
+        elif t == "securities":
+            asset("securities", g("证券名称", "股票名称") or g("证券代码", "股票代码"), no=g("证券代码", "股票代码"), place=g("证券公司名称", "开户证券公司", "托管券商"),
+                  quantity=g("持有数量", "持仓数量", "证券余额", "股份余额", "持股数量", "证券数量"), amount=g("市值", "持仓市值", "证券市值"),
+                  as_of=_day(g("持有日期", "持仓日期", "日期", "数据日期")))
+        elif t in ("holder", "holder_corp"):
+            corp = g("企业(机构)名称", "企业名称") or g("名称")
+            wan = "万元" if g("认缴出资额(万元)", "实缴出资额(万元)") else ""
+            uscc = g("统一社会信用代码") or corps.get(g("主体身份代码"), "")
+            asset("equity", corp, no=uscc, quantity=_unit("%", g("认缴出资比例")),
+                  amount=_unit(wan, g("认缴出资额(万元)", "认缴出资额")), currency=g("币种"),
+                  start=_day(g("认缴出资期限", "认缴出资时间")) if t == "holder_corp" else "",
+                  note="；".join(x for x in (g("实缴出资额(万元)") and f"实缴 {_unit('万元', g('实缴出资额(万元)'))}", g("认缴出资方式")) if x))
+            rel(name, idn, "股东", corp, uscc, note=_unit("%", g("认缴出资比例")), company=True)
+            if t == "holder":
+                info(address=g("住址"), phone=g("电话"), gender=_SEX.get(g("性别"), ""))
+        elif t == "corp":
+            corp = g("企业(机构)名称")
+            info(who=corp, who_id=g("统一社会信用代码"), address=g("住所"), legal=g("法定代表人"))
+            if g("法定代表人"):
+                rel(g("法定代表人"), idn if name == g("法定代表人") else "", "法定代表人", corp, g("统一社会信用代码"), note=g("登记状态"), company=True)
+        elif t == "corp_code":
+            info(who=g("机构名称"), who_id=g("统一社会信用代码"), address=g("机构地址"), legal=g("法定代表人"))
+            rel(g("法定代表人"), "", "法定代表人", g("机构名称"), g("统一社会信用代码"), note=g("经营状态"), company=True)
+        elif t in ("officer", "finance_head", "liaison"):
+            corp = g("企业(机构)名称") or g("名称")
+            job = g("职务") if t == "officer" else "财务负责人" if t == "finance_head" else "联络员"
+            rel(name, idn, job or "主要人员", corp, corps.get(g("主体身份代码"), ""), note="；".join(x for x in (_day(g("代表证期限自/任职起始日期")), g("法定代表人标志/首席代表标志/负责人标识")) if x),
+                phone=g("移动电话", "联系电话"), company=True)
+            info(phone=g("移动电话", "联系电话"), tel=g("固定电话"), email=g("电子邮箱"), address=g("住址"), gender=_SEX.get(g("性别"), ""))
+        elif t == "tax_person":
+            info(address=g("居住地址"), email=g("电子邮箱"), phone=g("电话号码"))
+        elif t == "tax_job":
+            info(work_unit=g("单位名称"), occupation=g("职务名称"))
+            rel(name, idn, g("职务名称") or "任职", g("单位名称"), note="税务登记", company=True)
+        elif t == "phone_reg":
+            num = g("号码", "电话号码", "手机号码")
+            info(phone=num, address=g("使用人证件地址"), mail_address=g("通信地址", "使用人通讯地址"), email=g("电子邮箱", "使用人邮件地址"),
+                 birthdate=_day(g("使用人生日")), gender=_SEX.get(g("使用人性别"), ""), date=_day(g("入网时间", "受理时间")))
+            for who, lab in (("代办人", "手机号代办人"), ("经办人", "手机号经办人"), ("责任人", "手机号责任人")):
+                rel(name, idn, lab, g(f"{who}姓名"), g(f"{who}证件号码"), g(f"{who}电话"), f"号码 {num}")
+            if g("单位名称"):
+                rel(name, idn, "手机号登记单位", g("单位名称"), g("单位证件号码"), note=f"号码 {num}", company=True)
+        elif t == "flight":
+            trip("航班", g("承运航班号", "市场航班号", "航班号"), g("起飞机场", "出发地", "起飞城市"), g("到达机场", "目的地", "到达城市"),
+                 _moment(g("预计起飞日期", "起飞日期", "航班日期"), g("预计起飞时间", "起飞时间")), _moment(g("预计到达日期", "到达日期"), g("预计到达时间", "到达时间")),
+                 seat=g("座位号"), note=g("行李总重(kg)") and f"行李 {g('行李总数')} 件 {g('行李总重(kg)')} 公斤")
+        elif t in ("train", "train_with"):
+            trip("铁路", g("列车车次", "同行车次"), g("发站", "乘车起始站"), g("到站", "乘车终止站"),
+                 _moment(g("发车日期", "乘车时间"), g("发车时间")), seat=" ".join(x for x in (g("车厢号"), g("席位号"), g("席别")) if x),
+                 status="已退票" if g("退票日期") else "已改签" if g("改签时间") else "", note=g("购票人") and f"购票人 {g('购票人')}")
+            if g("购票人") and g("购票人") != name:
+                rel(g("购票人"), g("购票人证件号码"), "代买车票", name, idn, note=f"{g('列车车次', '同行车次')} {_day(g('发车日期', '乘车时间'))}")
+            if t == "train_with" and r.file_name:
+                rel(r.file_name, r.file_id, "铁路同行", name, idn, note=f"{g('同行车次')} {_day(g('乘车时间'))}")
+        elif t == "train_mate":
+            info(phone=g("手机号码"), tel=g("固定电话"), email=g("电子邮箱"))
+            if r.file_name:
+                rel(r.file_name, r.file_id, "铁路同行", name, idn, g("手机号码"))
+        elif t == "rail_reg":
+            info(phone=g("手机号码"), tel=g("固定电话"), email=g("电子邮箱"))
+        elif t == "rail_contact":
+            info(phone=g("手机号码"), tel=g("固定电话"), email=g("电子邮箱"), address=g("地址"))
+            if g("注册人姓名"):
+                rel(g("注册人姓名"), "", "12306 常用联系人", name, idn, g("手机号码"))
+        elif t == "border":
+            trip("出入境", g("航班号", "交通工具", "证件号"), g("口岸", "出入口岸", "出入境口岸"), g("前往国家地区", "前往地"),
+                 _moment(g("出入境日期", "出入境时间", "出境时间")), status=g("出入境类型", "出入境状态", "出入标识"))
+        elif t == "hotel":
+            trip("住宿", g("房间号", "房号"), "", g("旅馆名称", "酒店名称", "宾馆名称"), _moment(g("入住时间", "入住日期")), _moment(g("退房时间", "离店时间")))
+        elif t == "bank_customer":
+            info(phone="、".join(x for x in (g("联系手机"), g("联系电话")) if x), address=g("住宅地址"), work_unit=g("工作单位"), email=g("邮箱地址"),
+                 tel=g("住宅电话"))
+            rel(name, idn, "开户代办人", g("代办人姓名"), g("代办人证件号码"), note=g("反馈单位"))
+            if g("法人代表"):
+                rel(g("法人代表"), g("法人代表证件号码"), "法定代表人", name, idn, note=g("反馈单位"), company=True)
+        elif t == "bank_right":
+            rel(name, idn, "账户共有权 / 优先权人", g("权利人姓名"), g("证件号码_2"), g("权利人联系方式"), f"账号 {g('账号')}")
+        elif t == "hukou":
+            info(address=g("户籍地址", "户籍所在地", "户籍地", "户口所在地", "住址"), work_unit=g("服务处所", "工作单位"), occupation=g("职业"),
+                 gender=_SEX.get(g("性别"), ""), birthdate=_day(g("出生日期")), phone=g("手机号码", "联系电话"))
+            if g("户主姓名") and g("与户主关系") not in ("户主", "本人", ""):
+                rel(name, idn, f"户主的{g('与户主关系')}", g("户主姓名"), g("户主证件号码", "户主身份证号"))
+        elif t == "marriage":
+            st = g("业务类型", "登记类型", "婚姻状态")
+            rel(g("男方姓名", "男方"), g("男方证件号码", "男方身份证号", "男方证件号"), "前配偶" if "离" in st else "配偶", g("女方姓名", "女方"),
+                g("女方证件号码", "女方身份证号", "女方证件号"), note=f"{st} {_day(g('登记日期', '登记时间', '结婚登记日期'))}".strip())
+        elif t == "social":
+            info(work_unit=g("参保单位", "缴费单位", "单位名称"), date=_day(g("缴费年月", "缴费月份", "起始日期")))
+        elif t == "housing_fund":
+            info(work_unit=g("缴存单位", "单位名称"), phone=g("手机号码", "联系电话"))
+            if g("公积金余额", "账户余额", "余额"):
+                asset("fund", "住房公积金", no=g("公积金账号", "个人公积金账号"), place=g("缴存单位", "单位名称"), amount=g("公积金余额", "账户余额", "余额"))
+        elif t == "credit_base":
+            info(gender=_SEX.get(g("性别"), ""), birthdate=_day(g("出生日期")), email=g("电子邮箱"), mail_address=g("通讯地址"),
+                 address=g("户籍地址"), date=_day(g("报告时间")))
+        elif t == "credit_phone":
+            info(phone=g("手机号码"), date=_day(g("信息更新日期")))
+        elif t == "credit_marriage":
+            info(marriage=_MARRY.get(g("婚姻状况"), ""))
+            rel(name, idn, "配偶" if _MARRY.get(g("婚姻状况")) != "离婚" else "前配偶", g("配偶姓名"), g("配偶证件号码"), g("配偶联系电话"), g("配偶工作单位"))
+        elif t == "credit_home":
+            info(mail_address=g("居住地址"), tel=g("住宅电话"), date=_day(g("信息更新日期")))
+        elif t == "credit_job":
+            info(work_unit=g("工作单位"), date=_day(g("信息更新日期")))
+        elif t == "credit_loan":
+            code = g("业务种类")
+            loan = _LOAN.get(code, "") if r.get("被查询者姓名") else ""
+            if loan:
+                out["info"].append({"name": name, "id_no": idn, "field": "loan", "value": f"{loan} {g('借款金额')} {g('币种')}，"
+                                    f"{_day(g('开立日期'))} 开立" + (f"，余额 {g('最新余额')}" if g("最新余额") else ""), "date": _day(g("开立日期")), **src})
+        elif t == "credit_member":
+            rel(g("姓名"), g("证件号码"), "主要人员", g("企业名称"), note="征信报告", company=True)
+        elif t == "credit_owner":
+            rel(g("企业名称"), "", "实际控制人" if g("实际控制人名称") else "上级机构" if g("上级机构名称") else "出资人",
+                g("实际控制人名称", "上级机构名称", "出资人名称"), g("实际控制人身份标识号码", "上级机构身份标识号码"), note="征信报告", company=True)
+    # 理财持有按日列出很多条：同一产品只留最后一天
+    last: dict[tuple, dict] = {}
+    keep = []
+    for a in out["assets"]:
+        if a["kind"] == "wealth" and a.get("as_of"):
+            k = (a["owner_id"] or a["owner"], a["no"], a["title"])
+            if k not in last or last[k]["as_of"] < a["as_of"]:
+                last[k] = a
+        else:
+            keep.append(a)
+    out["assets"] = keep + list(last.values())
+    return out
