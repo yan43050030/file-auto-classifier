@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 _ORG_WORDS = ("公司", "有限", "集团", "股份", "企业", "工厂", "商行", "商店", "超市", "门市",
               "经营部", "经销", "合作社", "事务所", "工作室", "中心", "银行", "支行", "分行", "信用社",
@@ -39,6 +40,7 @@ def is_org(name: str) -> bool:
     return bool(n) and any(w in n for w in _ORG_WORDS)
 
 
+@lru_cache(maxsize=100_000)
 def is_person_name(name: str) -> bool:
     """看起来像个人姓名：2~4 个汉字（或少数民族带间隔号），且不含单位用词。"""
     n = re.sub(r"\s", "", name or "")

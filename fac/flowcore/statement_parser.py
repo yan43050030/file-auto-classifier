@@ -99,7 +99,7 @@ ALIASES: dict[str, list[str]] = {
                   "存入金额", "存款金额", "入账金额", "credit", "credit amount", "deposit",
                   "deposits", "deposit amount"],
     "direction": ["借贷标志", "借贷标识", "借贷方向", "借贷", "收付标志", "收付方向", "资金方向",
-                  "出入账标志", "进出标志", "收支类型", "收/支", "收/付", "收支", "交易方向",
+                  "出入账标志", "进出标志", "收支类型", "收/支", "收/付", "收付", "收支", "交易方向",
                   "记账方向", "收支标志", "debit_credit", "dc_flag", "dr/cr", "d/c"],
     "balance_after": ["账户余额", "余额", "本次余额", "交易后余额", "交易余额", "联机余额", "可用余额",
                       "当前余额", "账面余额", "balance", "closing balance", "running balance"],
@@ -289,6 +289,9 @@ def _read_sheets_uncached(file_bytes: bytes, filename: str = "") -> tuple[list[t
             meta["format"] = "文本表格"
             meta["delimiter"] = {",": "逗号", "\t": "制表符", "|": "竖线", ";": "分号"}[d]
             book = {"文本": _text_to_df(text, d)}
+    kind = derived_book([str(n) for n in book])
+    if kind:
+        raise ValueError(f"这是文件分类工具生成的「{kind}」，不是银行流水，没有读取；请导入流水文件本身，或用「从归档库导入」选案件数据包")
     sheets = []
     for name, df in book.items():
         df = df.fillna("").astype(str)
@@ -297,7 +300,70 @@ def _read_sheets_uncached(file_bytes: bytes, filename: str = "") -> tuple[list[t
         df = df.loc[(df != "").any(axis=1), (df != "").any(axis=0)]
         df.columns = range(df.shape[1])
         sheets.append((str(name), df))
+    sheets, gen = drop_generated(sheets)
+    if gen:
+        meta["sheets_generated"] = gen
     return sheets, meta
+
+
+# ── 流水整理时生成的工作表 ────────────────────────────────────────────
+# 文件分类工具和本软件的「流水整理」都在流水文件里加这几张表，内容是同一份流水的另一种摆法：
+# 再读一遍就重复了，而且「透视数据」的金额不带正负号，当原始流水读会把支出当成收入。
+_GEN_SHEET = re.compile(r"^(整理后流水|对手透视|透视数据|透视表)(?:\d+|-.*)?$")
+# 分类工具生成的统计工作簿：工作表名同时有这几张的就是
+_DERIVED_BOOKS = {"账户汇总表": {"账户汇总", "文件情况"}, "人员信息表": {"按人汇总", "逐条明细", "号码反查"},
+                  "人员往来表": {"按账户", "逐笔明细", "依据流水"}}
+
+
+def is_generated_sheet(name: str) -> bool:
+    return bool(_GEN_SHEET.match(name or ""))
+
+
+def derived_book(names: list[str]) -> str:
+    """分类工具生成的统计表（账户汇总 / 人员信息 / 人员往来）→ 名称；不是返回空。"""
+    have = set(names)
+    return next((k for k, need in _DERIVED_BOOKS.items() if need <= have), "")
+
+
+def _is_flow_sheet(df: pd.DataFrame) -> bool:
+    hr, _ = find_header(df)
+    if hr < 0:
+        return False
+    df, hr = merge_two_row_header(df, hr)
+    f = set(auto_mapping([str(c) for c in df.iloc[hr].tolist()]).values())
+    return "tx_date" in f and bool({"amount", "amount_in", "amount_out"} & f)
+
+
+def drop_generated(sheets: list[tuple[str, pd.DataFrame]]) -> tuple[list[tuple[str, pd.DataFrame]], list[str]]:
+    """去掉流水整理时生成的工作表 → (留下的, 去掉的表名)。
+
+    原始流水还在：生成的全去掉。原始流水已被删掉、只剩生成的：用「整理后流水」，再没有才用「透视数据」。
+    """
+    gen = [(n, d) for n, d in sheets if is_generated_sheet(n)]
+    if not gen:
+        return sheets, []
+    # 本软件「流水清洗」导出的表里，剔除的流水不是原始流水
+    real = [(n, d) for n, d in sheets if not is_generated_sheet(n) and n != "剔除的流水"]
+    keep: list = []
+    if not any(_is_flow_sheet(d) for _, d in real):
+        for kind in ("整理后流水", "透视数据"):
+            keep = [(n, d) for n, d in gen if n.startswith(kind) and not d.empty]
+            if keep:
+                break
+        if keep and keep[0][0].startswith("透视数据"):
+            keep = [(n, _pivot_data(d)) for n, d in keep]
+    kept = {n for n, _ in real} | {n for n, _ in keep}
+    return real + keep, [n for n, _ in sheets if n not in kept]
+
+
+def _pivot_data(df: pd.DataFrame) -> pd.DataFrame:
+    """「透视数据」：「对手」是拼出来的显示名，去掉；写着没有户名的占位文字清空。"""
+    if df.empty:
+        return df
+    cols = [c for c in df.columns if str(df[c].iloc[0]) != "对手"]
+    out = df[cols].replace({"（无对方户名）": "", "(未写账号)": ""})
+    out.columns = range(out.shape[1])
+    return out
 
 
 # ── 找表头 / 认列 ─────────────────────────────────────────────────────
@@ -579,6 +645,8 @@ def _float_born(s: str) -> bool:
 
 
 def _id_ok(v: str) -> bool:
+    """18 位身份证号校验码对不对。与 services/idcard.checksum_ok 逐字等价（tests/test_idcard.py 交叉检查）；
+    本文件要整份同步给「文件自动分类工具」，所以不 import，自带这一小段。"""
     t = re.sub(r"\s", "", v or "").upper()
     if not re.fullmatch(r"\d{17}[\dX]", t):
         return False
@@ -899,6 +967,26 @@ def _finish_own(own: dict, res: "ParseResult") -> dict:
     return own
 
 
+def _prefer_split_amounts(mapping: dict, headers: list[str], parts: list) -> None:
+    """既有「收入」「支出」两列、又有一列不带正负号的「金额」、还没有方向列时，按收入 / 支出两列算；
+    只看「金额」会把支出全当成收入。"""
+    col = {f: headers.index(h) for h, f in mapping.items()}
+    if "direction" in col or not {"amount", "amount_in", "amount_out"} <= set(col):
+        return
+    out_rows = 0
+    for _, part in parts:
+        for amt, ai, ao in zip(*(part[col[k]] if col[k] in part.columns else [""] * len(part)
+                                 for k in ("amount", "amount_in", "amount_out"))):
+            a, i, o = parse_amount(amt), parse_amount(ai), parse_amount(ao)
+            if a is None:
+                continue
+            if a < 0 or (a and not i and not o):
+                return                      # 金额自己带正负号，或有的行只填了金额：照原来的办法
+            out_rows += bool(o)
+    if out_rows:
+        mapping.pop(next(h for h, f in mapping.items() if f == "amount"))
+
+
 def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dict] = None,
                     templates: Optional[dict] = None) -> ParseResult:
     """options（全部可选）:
@@ -1007,6 +1095,8 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
                         mapping.pop(other)
                 mapping[h] = f
         source = "manual"
+    if source == "auto":
+        _prefer_split_amounts(mapping, headers, body_parts)
     bad = {f for f in mapping.values() if f not in FIELDS}
     if bad:
         raise ValueError(f"未知的字段：{'、'.join(bad)}")
