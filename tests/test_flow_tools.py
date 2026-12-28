@@ -163,8 +163,15 @@ def test_masked_id_folder():
 
 
 def test_masked_ids_of_two_people_not_merged(tmp_path):
-    (tmp_path / '王小芳_110101********0021').mkdir()
-    assert Library(str(tmp_path)).resolve('李小红_110101********0021') == '李小红_110101********0021'
+    # 「*」落盘时换成「_」,Windows 不允许「*」
+    (tmp_path / '王小芳_110101________0021').mkdir()
+    lib = Library(str(tmp_path))
+    assert lib.resolve('李小红_110101********0021') != '王小芳_110101________0021'
+    assert lib.resolve('王小芳_110101********0021') == '王小芳_110101________0021'
+    for n in ('王小芳_110101________0021', '王小芳_110101********0021'):
+        assert parse_folder(n) == ('王小芳', '110101********0021')
+    assert parse_folder('王xx_1101011990010XXXXX') == ('王xx', '1101011990010XXXXX')
+    assert parse_folder('张三_20240101') == ('张三_20240101', '')
 
 
 def test_profile_index_and_briefs():

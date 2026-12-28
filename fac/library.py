@@ -53,7 +53,8 @@ def unit_key(unit):
     return _COPY_TAIL.sub('', (unit or '').strip()) or (unit or '')
 
 
-_MASKED_RE = re.compile(r'^(.+?)_((?=.{18}$)\d{3,17}[0-9*]*[0-9Xx*])$')
+# 打码用的「*」在 Windows 文件夹名里不允许,落盘时换成了「_」;有的反馈直接用「X」打码
+_MASKED_RE = re.compile(r'^(.+?)_((?=.{18}$)\d{3,17}[0-9Xx*_]*)$')
 _SPLIT_RE = re.compile(r'[_\s\-—()（）【】\[\]·.,，、]+')
 
 
@@ -70,13 +71,14 @@ def parse_folder(name):
             return (before[-1] if before else ''), tok.upper()
     m = _MASKED_RE.match(name)              # 反馈里证号打了码、或校验位不对的,也是「名称_证号」
     if m:
-        return m.group(1), m.group(2).upper()
+        return m.group(1), m.group(2).upper().replace('_', '*')
     return name, ''
 
 
 def _code_key(name, code):
     """按证号对人用的键。打了码的证号可能几个人一样,要连名字一起看。"""
-    return f'{name}_{code}' if '*' in code else code
+    masked = re.sub(r'[Xx*_]', '*', code[:-1])
+    return f'{name}_{masked}{code[-1:]}' if '*' in masked else code
 
 
 class Library:
