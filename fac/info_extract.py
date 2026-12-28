@@ -597,40 +597,109 @@ def _grid(ws):
             c.border = box
 
 
+_NOT_IN_XLSX = ('性别', '出生日期')      # 人员信息表里不列(案件数据包照样有,Case Intel 要用)
+NOTE = '备注'
+
+
+def _trim(head, rows):
+    keep = [j for j, h in enumerate(head) if h not in _NOT_IN_XLSX]
+    return [head[j] for j in keep], [[r[j] for j in keep] for r in rows]
+
+
+def _old_notes(path):
+    """旧表「按人汇总」里填过的备注:{人员 / 企业: 备注}。没有旧表、旧版没有这一列的返回 {}。"""
+    from openpyxl import load_workbook
+    if not os.path.isfile(long_path(path)):
+        return {}
+    try:
+        wb = load_workbook(long_path(path), read_only=True, data_only=True)
+    except Exception:
+        return {}
+    out = {}
+    try:
+        rows = wb['按人汇总'].iter_rows(values_only=True)
+        head = list(next(rows))
+        j = head.index(NOTE)
+        for r in rows:
+            if j < len(r) and r[0] and r[j] not in (None, ''):
+                out[str(r[0])] = str(r[j])
+            elif r[0] and str(r[0]).startswith(_LOST):       # 上次就已经不在表里的人,接着留
+                who, _, note = str(r[0])[len(_LOST):].partition(':')
+                out[who] = note
+    except (KeyError, ValueError, StopIteration):
+        pass
+    finally:
+        wb.close()
+    return out
+
+
+_LOST = '以前填的备注(这个人现在不在表里)— '
+
+
+def _match_notes(notes, whos):
+    """旧备注对到现在的行:先按名称,文件夹改了名的按证号。返回 ({名称: 备注}, 对不上的)。"""
+    from .library import parse_folder
+    by_code = {}
+    for w in whos:
+        code = parse_folder(w)[1]
+        if code:
+            by_code.setdefault(_id18(code) or code, w)
+    got, lost = {}, {}
+    names = set(whos)
+    for who, note in notes.items():
+        code = parse_folder(who)[1]
+        w = who if who in names else by_code.get(_id18(code) or code) if code else None
+        if w is None:
+            lost[who] = note
+        else:
+            got[w] = f'{got[w]}\n{note}' if w in got else note
+    return got, lost
+
+
 def write(root, recs, out_path=None, notes=()):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from .flowcore import quick_tools as QT
     out_path = out_path or os.path.join(root, OUT_NAME)
     rows, rev = summarize(recs)
+    remarks, lost = _match_notes(_old_notes(out_path), [r[0] for r in rows])
+    head, rows = _trim(HEAD_SUM, rows)
+    head.append(NOTE)
+    rows = [r + [remarks.get(r[0], '')] for r in rows]
     wb = Workbook()
     ws = wb.active
     ws.title = '按人汇总'
-    ws.append(HEAD_SUM)
+    ws.append(head)
     rel_fill = PatternFill('solid', fgColor='F3F4F6')
     for r in rows:
         ws.append(r)
         if str(r[1]).startswith('关联'):
             for c in ws[ws.max_row]:
                 c.fill = rel_fill
-    wrap = {5, 6, 7, 8, 9, 10, 11, 15, 18}
+    wrap = {j for j, h in enumerate(head, 1) if '来源' in h or h in ('法定代表人 / 负责人', '联系人', '邮箱', '银行',
+                                                                '出现在谁的材料里', NOTE)}
     QT._style(ws, text_cols={4}, wrap_cols=wrap, max_width=60)
     for row in ws.iter_rows(min_row=2):
         for c in row:
             c.alignment = Alignment(vertical='top', wrap_text=c.column in wrap)
+    ws.column_dimensions[ws.cell(1, len(head)).column_letter].width = 30
     ws.freeze_panes = 'C2'
     _grid(ws)
     ws.append([])
     ws.append(['说明:本人 / 本企业在前;灰底的「关联人 / 关联单位」是在他们材料里出现的别的人(家属、法定代表人、联系人等),'
-               '「出现在谁的材料里」写明出处。括号里是信息来源(登记的银行或反馈单位)。'])
+               '「出现在谁的材料里」写明出处。括号里是信息来源(登记的银行或反馈单位)。'
+               '最后一列「备注」给你自己填,重新生成这张表时会带过来;请只在「备注」列填写,别的列会重新生成。'])
     ws.cell(ws.max_row, 1).font = Font(color='666666')
+    for who, note in lost.items():
+        ws.append([f'{_LOST}{who}:{note}'])
     for n in notes:
         ws.append([f'没有摘录的大表:{n}。需要的话请直接打开原文件看'])
         ws.cell(ws.max_row, 1).font = Font(color='B45309')
 
     wd = wb.create_sheet('逐条明细')
-    wd.append(HEAD_DETAIL)
-    for r in detail_rows(recs):
+    head, details = _trim(HEAD_DETAIL, detail_rows(recs))
+    wd.append(head)
+    for r in details:
         wd.append(r)
     QT._style(wd, text_cols={3, 9, 10, 11}, wrap_cols={4, 12}, max_width=50)
     wd.freeze_panes = 'C2'
@@ -655,7 +724,12 @@ def write(root, recs, out_path=None, notes=()):
     wr.cell(wr.max_row, 1).font = Font(color='666666')
     tmp = out_path + '.tmp'
     wb.save(long_path(tmp))
-    os.replace(long_path(tmp), long_path(out_path))
+    try:
+        os.replace(long_path(tmp), long_path(out_path))
+    except PermissionError:
+        os.remove(long_path(tmp))
+        raise PermissionError(f'{os.path.basename(out_path)} 可能正在 Excel 里打开,这次没有更新;关掉后重做一次即可,'
+                              '填过的备注都还在') from None
     if os.path.dirname(os.path.abspath(out_path)) == os.path.abspath(root):
         for old in OLD_NAMES:
             try:
