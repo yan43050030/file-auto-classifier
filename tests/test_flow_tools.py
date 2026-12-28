@@ -227,3 +227,16 @@ def test_leads_workbook(lib):
     assert not any(r[1] == '6217001112223334445' for r in rows)
     gap = [r for r in wb['余额接不上'].iter_rows(min_row=2, values_only=True) if r[3] == '2024-06-03']
     assert len(gap) == 1 and (gap[0][4], gap[0][6], gap[0][7]) == (400, 1000, 600)
+
+
+def test_prompt_lines_are_not_people(tmp_path):
+    from fac import info_extract as IE
+    d = tmp_path / '王小芳_110101198501010021' / '其他数据'
+    d.mkdir(parents=True)
+    wb = openpyxl.Workbook()
+    for r in (['姓名', '证件号码', '工作单位', '联系电话'], ['王小芳', '110101198501010021', '某学校', '13800000001'],
+              ['配偶信息正处在异议处理期。', '', '某公司', '13800000002'], ['数据发生机构名称', '', '某银行', '13800000003']):
+        wb.active.append(r)
+    wb.save(d / '个人信息.xlsx')
+    recs = IE.collect(str(tmp_path), log=lambda *_a: None)
+    assert [r['name'] for r in recs] == ['王小芳']

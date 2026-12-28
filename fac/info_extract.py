@@ -338,6 +338,8 @@ def collect(root, log=print, progress=None, cancel=None, notes=None, materials=N
             if got:
                 n_other += 1
         for rec in got:
+            if _NOT_NAME.search(rec['name']):
+                continue
             if rec['name'] or rec['id'] or rec['phones'] or rec['address']:
                 recs.append(rec)
     for path, it in items.items():               # 流水文件里另外的客户信息表
