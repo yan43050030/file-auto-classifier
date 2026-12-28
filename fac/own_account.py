@@ -59,8 +59,8 @@ def pairs_from_accounts(accounts):
             if a.get('account') or a.get('card')]
 
 
-def pairs_from_summary(flow_dir):
-    """从已经写好的《账户汇总_….xlsx》读:[(银行, 账号, 卡号, 户名)]。没有就是空的。"""
+def summary_accounts(flow_dir):
+    """已经写好的《账户汇总_….xlsx》里的账户:[{列名: 值}]。没有就是空的。"""
     from openpyxl import load_workbook
     from .accounts import SUMMARY_PREFIX
     from .util import long_path
@@ -74,19 +74,24 @@ def pairs_from_summary(flow_dir):
             wb = load_workbook(long_path(os.path.join(flow_dir, f)), read_only=True)
             rows = wb['账户汇总'].iter_rows(values_only=True)
             head = [str(h or '') for h in next(rows)]
-            jb, ja, jc, jn = (head.index(x) for x in ('银行', '账号', '卡号', '户名'))
+            got = []
             for r in rows:
                 if not r or not isinstance(r[0], (int, float)):      # 序号列是数字的才是账户行
-                    if out:
+                    if got:
                         break
                     continue
-                a, c = str(r[ja] or ''), str(r[jc] or '')
-                if a or c:
-                    out.append((str(r[jb] or ''), a, c, str(r[jn] or '')))
+                got.append({h: '' if v is None else str(v) for h, v in zip(head, r)})
+            out += got
             wb.close()
         except Exception:
             continue
     return out
+
+
+def pairs_from_summary(flow_dir):
+    """《账户汇总》里的账户 → [(银行, 账号, 卡号, 户名)]。"""
+    return [(a.get('银行', ''), a.get('账号', ''), a.get('卡号', ''), a.get('户名', '')) for a in summary_accounts(flow_dir)
+            if a.get('账号') or a.get('卡号')]
 
 
 class Finder:
@@ -217,47 +222,142 @@ def add_columns(headers, data, accts, cards, why, holder=None):
     return list(headers) + [t for t, _v in new], out
 
 
-def tables_hook(flow_bytes, name, bank='', parsed=None, pairs=()):
-    """给 quick_tools.tidy_one(on_tables=…) 用:每张流水表加上本方账号、卡号。"""
+def plan_tables(flow_bytes, name, tables, bank='', parsed=None, pairs=(), facts=None):
+    """每张表 → (表名, 上方的行, 表头, 数据, 每行要补的, 识别结果);不是流水的表(账户信息、查封措施、共有权……)
+    识别结果是 None。补的格子先不填进数据,升级旧文件时要按原来的样子对行。"""
+    from . import fillin as FI
+    from .flowcore import statement_parser as SP
+    facts = facts or FI.Facts()
+    out = []
+    for sname, above, headers, data in tables:
+        fills, res = [{} for _r in data], None
+        try:
+            res = parsed if len(tables) == 1 and parsed is not None else \
+                SP.parse_statement(flow_bytes, name, {'sheet': sname})
+            if not res.records:
+                out.append((sname, above, headers, data, fills, None))
+                continue
+            fill_own(res, name, parsed)
+            f = Finder(name, bank, pairs)
+            accts, cards, why = f.columns(headers, data, res, parsed)
+            data, fills, notes, extra = FI.plan(headers, data, res.meta.get('mapping') or {}, facts, accts, cards)
+            holder_why = {}
+
+            def holder(a, c):
+                v = f.holder(a, c)
+                if not v:
+                    v, w = next((x for x in (facts.find('name', n) for n in (a, c) if n) if x[0]), ('', ''))
+                    holder_why[(a, c)] = w
+                return v
+            headers, data = add_columns(headers, data, accts, cards, why, holder=holder)
+            if NAME in headers:
+                for i, k in enumerate(zip(accts, cards)):
+                    if holder_why.get(k):
+                        notes[i] = f'{notes[i]}、{NAME}({holder_why[k]})' if notes[i] else f'补:{NAME}({holder_why[k]})'
+            if any(notes):
+                extra.append((FI.NOTE, notes))
+            headers = list(headers) + [t for t, _v in extra]
+            data = [r + [v[i] for _t, v in extra] for i, r in enumerate(data)]
+        except Exception:                 # 补不出来不影响整理
+            pass
+        out.append((sname, above, headers, data, fills, res))
+    return out
+
+
+def tables_hook(flow_bytes, name, bank='', parsed=None, pairs=(), facts=None, state=None):
+    """给 quick_tools.tidy_one(on_tables=…) 用:只留流水表,加上本方账号、卡号,补全空着的格子。
+    state:记下各表的识别结果,之后 finish_book 用。"""
     def on_tables(tables):
-        from .flowcore import statement_parser as SP
+        got = plan_tables(flow_bytes, name, tables, bank, parsed, pairs, facts)
+        flows = [t for t in got if t[5] is not None] or got[:1]
+        if state is not None:
+            state['tables'] = [(t[0], t[5]) for t in flows]
         out = []
-        for sname, above, headers, data in tables:
-            try:
-                res = parsed if len(tables) == 1 and parsed is not None else \
-                    SP.parse_statement(flow_bytes, name, {'sheet': sname})
-                if res.records:               # 账户信息这类不是流水的表不加
-                    fill_own(res, name, parsed)
-                    f = Finder(name, bank, pairs)
-                    headers, data = add_columns(headers, data, *f.columns(headers, data, res, parsed), holder=f.holder)
-            except Exception:                 # 补不出来不影响整理
-                pass
+        for sname, above, headers, data, fills, _res in flows:
+            for r, x in zip(data, fills):
+                for j, v in x.items():
+                    r[j] = v
             out.append((sname, above, headers, data))
         return out
     return on_tables
 
 
+def finish_book(wb, tables, facts):
+    """整理页标出补的格子;对方户名补过、账号清洗过的,「对手透视」按补全后的重做。"""
+    from . import fillin as FI
+    for sname, res in tables or []:
+        suffix = '' if len(tables) == 1 else f'-{sname}'
+        for t in (TIDY, f'{TIDY}{suffix}'[:31]):
+            if t in wb.sheetnames:
+                FI.paint(wb[t])
+                break
+        if res is not None:
+            _redo_counterparts(wb, (f'{CPS}{suffix}'[:31], f'{CPS}-{sname}'[:31]), res, facts)
+
+
+def _redo_counterparts(wb, titles, res, facts):
+    from openpyxl.styles import Alignment, Font
+    from . import fillin as FI
+    from .flowcore import quick_tools as QT
+    title = next((t for t in titles if t in wb.sheetnames), None)
+    got, changed = FI.view(res, facts)
+    if not title or not changed:
+        return
+    at = wb.sheetnames.index(title)
+    wb.remove(wb[title])
+    ws = wb.create_sheet(title, at)
+    ws.append(QT.PIVOT_HEAD)
+    for r in QT.counterparty_pivot(got):
+        ws.append(r)
+    QT._style(ws, money_cols={5, 7, 8}, text_cols={2}, wrap_cols={12}, max_width=40)
+    for row in ws.iter_rows(min_row=2):
+        for j in (3, 5, 8):
+            row[j].alignment = Alignment(horizontal='center', vertical='top')
+    for c in ws[ws.max_row]:
+        c.font = Font(bold=True)
+
+
 # ---------- 以前整理过的文件:在原来的整理页里插进这两列 ----------
 
-TIDY = '整理后流水'
+TIDY, CPS = '整理后流水', '对手透视'
 MARK = 'FAC本方账号'                          # 写在工作簿自定义属性里:这份已经补过
+_VER = '2'                                    # 1:本方户名、账号、卡号;2:清洗账号后缀、补全、只整理流水表
+_OPEN = _VER + '?'                            # 还有写了账号没写户名的,以后知道了再补
 
 
-def mark(wb):
+def mark(wb, unknown=False):
     from openpyxl.packaging.custom import StringProperty
-    if MARK not in wb.custom_doc_props.names:
-        wb.custom_doc_props.append(StringProperty(name=MARK, value='1'))
+    if MARK in wb.custom_doc_props.names:
+        del wb.custom_doc_props[MARK]
+    wb.custom_doc_props.append(StringProperty(name=MARK, value=_OPEN if unknown else _VER))
 
 
-def is_current(book):
-    """不整本读入,只看有没有补过的标记。book 是字节或文件路径。"""
+def _mark_of(book):
+    """不整本读入,只看补过的标记。book 是字节或文件路径。"""
     import io
     import zipfile
     try:
         with zipfile.ZipFile(book if isinstance(book, str) else io.BytesIO(book)) as z:
-            return MARK in z.read('docProps/custom.xml').decode('utf-8', 'ignore')
+            x = z.read('docProps/custom.xml').decode('utf-8', 'ignore')
+        m = re.search(MARK + r'".*?<(?:\w+:)?lpwstr[^>]*>([^<]*)<', x, re.S)
+        return m.group(1) if m else ''
     except Exception:
-        return False
+        return ''
+
+
+def is_current(book):
+    return _mark_of(book).startswith(_VER)
+
+
+def has_unknown(res, facts=None):
+    """有没有写了对方账号、没写户名的;给了 facts 就只算现在补得上的。"""
+    from . import fillin as FI
+    seen = {r.get('counterpart_account') for r in res.records if FI.blank(r.get('counterpart'))} if res else set()
+    return any(facts.find('name', a)[0] if facts is not None else FI.key_of(a) for a in seen)
+
+
+def can_fill_more(book, res, facts):
+    return _mark_of(book) == _OPEN and has_unknown(res, facts)
 
 
 def _cell_key(v):
@@ -265,42 +365,71 @@ def _cell_key(v):
         return ''
     if isinstance(v, (int, float)) or type(v).__name__ == 'Decimal':
         return f'{v:.2f}'
-    return str(v).strip()
+    from .fillin import clean_acct
+    return clean_acct(str(v).strip())[0]
 
 
-def add_to_book(wb, flow_bytes, name, bank='', parsed=None, pairs=()):
-    """wb:以前整理过的工作簿。整理页按内容逐行对上,再插进本方账号、卡号;别的列、颜色、批注、排序都不动。
-    对不上的行(手工加的、改过的)留空。"""
+def add_to_book(wb, flow_bytes, name, bank='', parsed=None, pairs=(), facts=None):
+    """wb:以前整理过的工作簿。整理页按内容逐行对上,再插进新的列、补上空着的格子、去掉账号后面的币种后缀;
+    别的列、颜色、批注、排序都不动,对不上的行(手工加的、改过的)留空。
+    账户信息、查封措施这类不是流水的表,以前生成的整理页去掉(原工作表都在)。"""
     from collections import defaultdict, deque
     from openpyxl import Workbook
+    from . import fillin as FI
     from .flowcore import quick_tools as QT
     old = QT._tables(flow_bytes, name)
-    new = tables_hook(flow_bytes, name, bank, parsed, pairs)(old)
-    for (sname, _a, h0, _d0), (_s, _a2, h1, d1) in zip(old, new):
+    new = plan_tables(flow_bytes, name, old, bank, parsed, pairs, facts)
+    flows = [t for t in new if t[5] is not None]
+    for (sname, _a, h0, _d0), (_s, _a2, h1, d1, fills, res) in zip(old, new):
         title = TIDY if len(old) == 1 else f'{TIDY}-{sname}'[:31]
-        extra = [h for h in h1[len(h0):]]
-        if title not in wb.sheetnames or not extra:
+        if title not in wb.sheetnames:
+            title = TIDY if len(flows) == 1 and res is not None else title
+        if title not in wb.sheetnames:
+            continue
+        if res is None and flows:
+            wb.remove(wb[title])
             continue
         ws = wb[title]
         head = [str(c.value or '') for c in ws[1]]
-        if any(h in head for h in (NAME, ACCT, CARD, FROM)):
-            continue
+        extra = [h for h in h1[len(h0):]]
         tmp = Workbook().active
-        QT._write_tidy(tmp, h1, d1, 'delete', False)
+        QT._write_tidy(tmp, h1 + ['#'], [list(r) + [str(i)] for i, r in enumerate(d1)], 'delete', False)
         rows = tmp.iter_rows(values_only=True)
         full = [str(x) for x in next(rows)]
-        at = [full.index(h) for h in extra if h in full]
-        both = [h for h in full if h not in extra and h in head]
+        both = [h for h in full if h not in extra and h != '#' and h in head]
+        # 上次补过的格子:原表是空的,对行时不看
+        filled = {h1[j] for x in fills for j in x} if FI.NOTE in head else set()
+        both = [h for h in both if h not in filled]
         src, dst = [full.index(h) for h in both], [head.index(h) for h in both]
-        waiting = defaultdict(deque)
+        waiting, k = defaultdict(deque), full.index('#')
         for r in rows:
-            waiting[tuple(_cell_key(r[j]) for j in src)].append([r[j] for j in at])
+            waiting[tuple(_cell_key(r[j]) for j in src)].append((r, fills[int(r[k])]))
         got = []
         for r in ws.iter_rows(min_row=2, values_only=True):
             q = waiting.get(tuple(_cell_key(r[j]) for j in dst))
             got.append(q.popleft() if q else None)
-        if at:
-            _insert_cols(ws, min(min(at), len(head)) + 1, [full[j] for j in at], got)
+        for i, g in enumerate(got, 2):
+            for j in range(1, len(head) + 1):
+                c = ws.cell(i, j)
+                if isinstance(c.value, str) and FI.group_of(head[j - 1]) in ('账号', '对方账号'):
+                    c.value = FI.clean_acct(c.value)[0]
+            for j, v in (g[1] if g else {}).items():
+                if h1[j] in head and FI.blank(ws.cell(i, head.index(h1[j]) + 1).value):
+                    ws.cell(i, head.index(h1[j]) + 1).value = v
+        for h in [h for h in extra if h in full]:
+            j, vals = full.index(h), None
+            vals = [[g[0][j]] if g else None for g in got]
+            if h in head:                       # 上次就有的列:只更新说明,补空着的
+                for i, v in enumerate(vals, 2):
+                    c = ws.cell(i, head.index(h) + 1)
+                    if v and v[0] and (h == FI.NOTE or FI.blank(c.value)):
+                        c.value = v[0]
+                continue
+            before = [x for x in full[:j] if x in head]
+            pos = head.index(before[-1]) + 2 if before else 1
+            _insert_cols(ws, pos, [h], vals)
+            head.insert(pos - 1, h)
+    finish_book(wb, [(t[0], t[5]) for t in flows], facts or FI.Facts())
 
 
 def _insert_cols(ws, pos, titles, rows):

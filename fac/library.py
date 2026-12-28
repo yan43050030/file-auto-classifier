@@ -25,7 +25,7 @@ UNCLS_DIR = '未分类'
 SPECIAL_FOLDERS = {UNCLS_DIR, '解压失败', '暂未解压', OVER_DIR, '原始反馈'}
 # 结果目录顶层的工具自身文件(不是归档的材料)
 _TOOL_FILES = ('反馈核对表', '文件名对照表', '分类日志_', '整理台账_', '整理报告', '整理历史',
-               '人员往来_', '待整理流水', '涉案信息摘录', '人员信息表.xlsx', '重复资料清单')
+               '人员往来_', '待整理流水', '涉案信息摘录', '人员信息表.xlsx', '资产信息表.xlsx', '重复资料清单')
 
 
 def _is_company(name, code):
@@ -84,7 +84,7 @@ class Library:
         except OSError:
             names = []
         for n in names:
-            if n in SPECIAL_FOLDERS or n.startswith(('.', '原文件备份_', '案件数据包_')):
+            if n in SPECIAL_FOLDERS or n.startswith(('.', '原文件备份_', '案件数据包')):
                 continue
             if not os.path.isdir(long_path(os.path.join(out_dir, n))):
                 continue
@@ -353,7 +353,7 @@ class Library:
                 missing.append((rid, st))
         unreg = []
         for root, dirs, files in os.walk(long_path(self.out_dir)):
-            dirs[:] = [d for d in dirs if not d.startswith(('.', '原文件备份_', '案件数据包_'))]
+            dirs[:] = [d for d in dirs if not d.startswith(('.', '原文件备份_', '案件数据包'))]
             rel_root = os.path.relpath(root, long_path(self.out_dir))
             for f in files:
                 rel = os.path.normpath(os.path.join(rel_root, f))

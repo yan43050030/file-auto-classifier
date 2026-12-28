@@ -97,7 +97,7 @@ def test_export_package(tmp_path):
     before = sorted(p.name for p in d.iterdir())
     res = export_pkg.export(str(lib), log=lambda *_a: None)
     out = res['out']
-    assert os.path.basename(out).startswith('案件数据包_')
+    assert os.path.basename(out) == '案件数据包'
     assert res['transactions'] == 3 and res['accounts'] >= 3
     for f in ('人员.csv', '账户.csv', '交易.csv', '可疑交易.csv', '文件情况.csv', '疑似重复.csv', 'manifest.json'):
         assert os.path.isfile(os.path.join(out, f)), f

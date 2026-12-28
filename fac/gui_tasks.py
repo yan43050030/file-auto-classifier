@@ -139,7 +139,7 @@ class TasksMixin:
         ops.addWidget(self.btn_extract)
         self.btn_pkg = QPushButton('📦 导出案件数据包')
         self.btn_pkg.setToolTip('把归档库里认好的人员、账户、交易(已去重)、可疑交易、文件情况存成 CSV + JSON,'
-                                '放在归档库的「案件数据包_时间」文件夹里,给 Case Intel 等工具直接用;只读,不改文件')
+                                '放在归档库的「案件数据包」文件夹里(整体重写),Case Intel 选中归档库就能导入;不改归档的材料')
         self.btn_pkg.clicked.connect(self._pkg_start)
         ops.addWidget(self.btn_pkg)
         ops.addStretch()
@@ -546,6 +546,11 @@ class TasksMixin:
         if info.get('out'):
             rows.append(('人员信息表', f'{info["people"]} 个人员 / 单位,{info["records"]} 条信息'
                          + (f',号码反查 {info["reverse"]} 条' if info.get('reverse') else ''), info['out']))
+        if info.get('assets_out'):
+            rows.append(('资产信息表', f'{info["assets"]} 项财产(房产土地、车辆、保险、理财、企业股权……)', info['assets_out']))
+        pkg = summary.get('package') or {}
+        if pkg.get('out'):
+            rows.append(('案件数据包', '已更新;Case Intel 里选中这个归档库就能导入', pkg['out']))
         reps = [r for r in summary.get('reports') or [] if r.endswith('.xlsx')]
         if reps:
             rows.append(('反馈核对表', '人 × 单位:哪个单位反馈了谁、还缺谁', reps[0]))

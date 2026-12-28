@@ -263,6 +263,23 @@ def plan(root, log=print, by_name=True):
         why = '流水里没写户名 / 证号,账号也对不上任何开户信息' if not names else \
             f'流水里有几个户名({"、".join(sorted(names))}),没动'
         left.append({'rel': rel, 'why': why})
+    # 不是流水的(银联、金融理财……)按卡号、账号查的:文件名里的号码是哪个人的账户
+    ours = {it['src'] for it in items}
+    for path in files:
+        nums = {_acct(x) for x in re.findall(r'(?<!\d)\d{12,19}(?!\d)', os.path.basename(path))} - {''}
+        if path in ours or not nums:
+            continue
+        hits = {folder(k) for a in nums for k in by_acct.get(a, ())} | {f for a in nums for f in lib_acct.get(a, ())}
+        if len(hits) != 1:
+            continue
+        fold = hits.pop()
+        cat, sub = _bucket(path, fold)
+        rel = os.path.relpath(path, root)
+        n, c = parse_folder(fold)
+        items.append({'src': path, 'rel': rel, 'kind': cat, 'name': n or fold, 'id': c, 'folder': fold, 'category': sub,
+                      'basis': '文件名里的卡号 / 账号是这个人的账户',
+                      'dest_dir': os.path.join(root, fold, sub) if layout_cat else os.path.join(root, fold)})
+        left = [x for x in left if x['rel'] != rel]
     n_seen = len(files)
     if by_name:
         named = files_with_ids(root)
@@ -377,4 +394,7 @@ def run(root, summary=True, tidy=True, log=print, progress=None, cancel=None, mo
             res['skipped'].extend(fp for fp, *_ in g['skipped'])
             if g['out']:
                 res['summaries'].append(g['out'])
+    if touched:
+        from . import export_pkg
+        export_pkg.refresh(root, log=log, progress=progress, cancel=cancel)
     return res

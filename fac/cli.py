@@ -60,7 +60,7 @@ def build_parser():
                         '生成《人员信息表.xlsx》')
     p.add_argument('--export-package', metavar='归档库',
                    help='导出案件数据包:人员、账户、交易(已去重)、可疑交易、文件情况存成 CSV + manifest.json,'
-                        '放在归档库的「案件数据包_时间」里(用 -o 另指目录)')
+                        '放在归档库的「案件数据包」里(用 -o 另指目录)')
     p.add_argument('--tidy-pending', metavar='归档库',
                    help='只整理这个归档库「待整理流水.json」里记着的大流水(上次跳过或没整理成的),别的不动')
     p.add_argument('--accounts-only', metavar='目录',
@@ -96,6 +96,8 @@ def build_parser():
     p.add_argument('--no-extract-info', action='store_true',
                    help='不生成人员信息表(默认在归档库根目录生成《人员信息表.xlsx》:姓名、证件号、手机号、住址、'
                         '工作单位,单位的信用代码、法定代表人、联系人……)')
+    p.add_argument('--no-case-package', action='store_true',
+                   help='不更新归档库里的「案件数据包」(默认每次归档后重写,Case Intel 选中归档库就能导入)')
     p.add_argument('--no-tidy-flows', action='store_true',
                    help='不做流水整理(默认在流水文件里加「整理后流水」「对手透视」和可拖动的数据透视表,原件留底在「银行流水/流水原件」)')
     p.add_argument('--empty-kb', type=int, default=10, metavar='KB',
@@ -412,6 +414,7 @@ def main(argv=None):
         tidy_flows=not args.no_tidy_flows,
         lib_roster=not args.no_lib_roster,
         extract_info=not args.no_extract_info,
+        case_package=not args.no_case_package,
         auto_claim=not args.no_auto_claim,
         unit_mode=args.unit_mode,
         content_match=args.content_match, split_excel=args.split_excel,

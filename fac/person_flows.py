@@ -91,6 +91,7 @@ def load_person(person_dir, log=None):
                 opened.append(x.res.meta['opening_records'])
         else:
             opened.append(parse_cache.parse_opening(fname, b))
+    A._unify_own(parsed, opened)
     A._dedupe(parsed)
     p.files = len(parsed)
     for recs in opened:

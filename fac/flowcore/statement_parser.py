@@ -99,17 +99,17 @@ ALIASES: dict[str, list[str]] = {
                   "存入金额", "存款金额", "入账金额", "credit", "credit amount", "deposit",
                   "deposits", "deposit amount"],
     "direction": ["借贷标志", "借贷标识", "借贷方向", "借贷", "收付标志", "收付方向", "资金方向",
-                  "出入账标志", "进出标志", "收支类型", "收/支", "收/付", "收付", "收支", "交易方向",
+                  "出入账标志", "进出标志", "收支类型", "方向", "借贷方向标志", "收/支", "收/付", "收付", "收支", "交易方向",
                   "记账方向", "收支标志", "debit_credit", "dc_flag", "dr/cr", "d/c"],
     "balance_after": ["账户余额", "余额", "本次余额", "交易后余额", "交易余额", "联机余额", "可用余额",
-                      "当前余额", "账面余额", "balance", "closing balance", "running balance"],
+                      "当前余额", "账面余额", "更新后余额", "合约当前余额", "balance", "closing balance", "running balance"],
     "counterpart": ["交易对手", "对方户名", "对方名称", "对方姓名", "对手户名", "对手名称", "对手姓名",
                     "对方账户名", "对方账户名称", "交易对手名称", "交易对手户名", "交易对方", "对方",
-                    "收款方", "收款人", "交易对象", "对方单位", "payee", "counterparty",
+                    "收款方", "收款人", "交易对象", "对方单位", "对方账户户名", "对方客户名称", "payee", "counterparty",
                     "counterpart", "cp_name", "beneficiary"],
     "counterpart_account": ["对方账号", "对方账户", "对手账号", "对方账户号", "对手账卡号",
                             "交易对手账卡号", "交易对手账号", "对方账卡号", "对方帐号",
-                            "对方账号卡号", "counterparty account", "counterpart_account", "cp_acct"],
+                            "对方账号卡号", "对方卡号/账号", "对方账号/卡号", "通用对方客户账号", "对方合约外部服务标识", "counterparty account", "counterpart_account", "cp_acct"],
     "counterpart_card": ["对方卡号", "对手卡号", "交易对方卡号", "对方卡号码"],
     "sub_account": ["子账户", "子账号", "子账户号", "子账户序号", "子户号", "子户", "账户序号", "册号", "笔号",
                     "存单号", "存折册号", "子账户编号", "分户号", "子账户号码", "定期序号"],
@@ -124,20 +124,21 @@ ALIASES: dict[str, list[str]] = {
                             "对方证件号码", "counterpart_id_card"],
     "remark": ["摘要", "交易摘要", "摘要说明", "备注", "用途", "附言", "交易附言", "交易备注",
                "摘要描述", "交易用途", "description", "narrative", "memo", "remark",
-               "商品", "商品说明", "商品名称", "交易说明"],
+               "商品", "商品说明", "商品名称", "交易说明", "交易描述", "摘要长内容", "文字摘要", "注释", "对公摘要信息",
+               "零售存取款摘要"],
     "tx_type": ["交易类型", "业务类型", "类型", "交易种类", "业务种类", "交易名称"],
-    "channel": ["交易渠道", "渠道", "交易方式", "支付方式", "交易介质", "交易发生地", "channel"],
+    "channel": ["交易渠道", "渠道", "渠道名称", "交易渠道代码", "交易方式", "支付方式", "交易介质", "交易发生地", "channel"],
     "branch": ["交易网点", "交易网点名称", "交易机构", "交易机构名称", "网点", "网点名称", "营业网点",
                "交易行", "交易行名", "交易地点", "受理机构", "交易营业厅", "交易机构号"],
-    "currency": ["币种", "币别", "货币", "currency"],
-    "own_account": ["本方账号", "交易账号", "查询账号", "账号", "客户账号"],
+    "currency": ["币种", "币别", "货币", "币种名称", "分录货币代码", "currency"],
+    "own_account": ["本方账号", "交易账号", "查询账号", "账号", "客户账号", "存款账户", "合约外部服务标识"],
     "own_card": ["本方卡号", "查询卡号", "交易卡号", "卡号"],
     "own_name": ["交易户名", "本方户名", "查询户名", "客户名称", "户名", "账户名称", "查询对象名称", "查询对象",
                  "持卡人", "持卡人姓名", "客户姓名"],
     "own_id": ["证件号码", "证件号", "查询对象证件号码", "本方证件号码", "客户证件号码", "持卡人证件号码",
                "身份证号", "身份证号码"],
     "own_bank": ["反馈单位", "反馈银行", "查询银行", "本方开户行", "本方银行", "所属银行"],
-    "cash_flag": ["现金标志", "现转标志", "现转", "现金转账标志", "钞汇现转标志"],
+    "cash_flag": ["现金标志", "现转标志", "现转标识", "转现", "现转", "现金转账标志", "钞汇现转标志"],
     "success": ["交易是否成功", "是否成功", "交易状态", "交易结果", "成功标志", "交易成功标志"],
     "merchant": ["商户名称", "商户名"],
     "payer_name": ["付款人户名", "付款人名称", "付款人姓名", "付款人", "付款方户名", "付款方名称", "付款方",
@@ -547,6 +548,7 @@ _DT_PATTERNS = [
 ]
 _TIME_PATTERNS = [
     re.compile(r"^(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?(?:\.\d+)?$"),
+    re.compile(r"^(\d{1,2})\.(\d{2})\.(\d{2})(?:\.\d+)?$"),            # 工行 15.39.12
     re.compile(r"^(\d{1,2})时(\d{1,2})分(?:(\d{1,2})秒)?$"),
     re.compile(r"^(\d{2})(\d{2})(\d{2})$"),
 ]
@@ -620,9 +622,11 @@ SKIP_REASONS = {
     "neutral": "标注为不计收支（如支付宝内部划转）",
     "summary": "合计 / 小计行",
     "repeat_header": "重复的表头行（分页导出）",
+    "same_account": "同一账户换了一种写法，这笔已经有了",
     "failed": "交易未成功（交易是否成功 / 交易状态 写明失败）",
 }
 _FAIL_WORDS = {"否", "失败", "不成功", "未成功", "交易失败", "n", "no", "false", "fail", "failed"}
+_BLANK_CELL = {"空", "?", "？", "-", "--", "—", "/", "null", "none", "无", "nan"}       # 导出时表示"没有"的占位
 _GENERIC_REMARK = {"正常", "无", "-", "--", "/", "成功", "交易成功", "null", "none"}
 
 
@@ -889,7 +893,8 @@ def _split_sub_accounts(res: "ParseResult", own: dict) -> None:
                             "（账号后加子账户号），各自核对余额；本人活期和定期之间的转存不算收支")
 
 
-_RMB = ("人民币", "cny", "rmb", "156", "本币", "", "人民币元", "rmb元")
+_RMB = ("人民币", "cny", "rmb", "156", "本币", "", "人民币元", "rmb元",
+        "1", "01", "001", "10")          # 中信、浦发、工行写的是行内代码，这几个都是人民币
 _FX = {"美元": "USD", "usd": "USD", "840": "USD", "美金": "USD", "欧元": "EUR", "eur": "EUR", "978": "EUR",
        "港币": "HKD", "港元": "HKD", "hkd": "HKD", "344": "HKD", "日元": "JPY", "jpy": "JPY", "392": "JPY",
        "英镑": "GBP", "gbp": "GBP", "826": "GBP", "澳元": "AUD", "aud": "AUD", "加元": "CAD", "cad": "CAD",
@@ -1060,6 +1065,10 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
         "header_row": int(df.index[hr]) + 1, "headers": headers, "signature": sig,
         "header_rows": df.iloc[:hr].copy(),
     })
+    # 同一个文件里另一张列名不同的流水表（工行借记卡、信用卡各一张）：也要读，不能当成开户信息
+    flow_sheets = [] if opts.get("sheet") or opts.get("header_row") or opts.get("mapping") else \
+        [n for n, d in sheets if n in skipped_sheets and _is_flow_sheet(d)]
+    skipped_sheets = [n for n in skipped_sheets if n not in flow_sheets]
     # 其他工作表里如果是开户信息，读出来（不算"没读取"）
     res.meta["opening_records"] = opening_from_sheets(
         [(n, d) for n, d in sheets if n in skipped_sheets], set())
@@ -1107,6 +1116,10 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
     if "own_card" in col_of and "own_account" not in col_of:
         col_of["own_account"] = col_of["own_card"]
     have = set(col_of)
+    # 摘要写成代码（工行「004」）或空着时，用另一列说明文字（「交易描述」「注释」）
+    more_remarks = [j for j, h in enumerate(headers) if h not in mapping and "remark" in _lookup(h)]
+    id_cols = [j for f, j in col_of.items() if f.startswith(("own_", "counterpart", "payer_", "payee_"))
+               or f in ("cp_bank", "merchant")]
     if "tx_date" not in have:
         res.warnings.append("没有对应「交易日期」的列，无法导入 —— 请手动指定")
     if not ({"amount", "amount_in", "amount_out"} & have):
@@ -1140,6 +1153,9 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
         for idx, row in part.iterrows():
             cells = [str(x) for x in row.tolist()] + [""] * (len(headers) - len(row))
             row_no = int(idx) + 1 if part_name == name else f"{part_name}!{int(idx) + 1}"
+            for j in id_cols:                       # 「空」「?」是没有内容，不是一个叫「空」的人或账号
+                if j < len(cells) and _norm(cells[j]) in _BLANK_CELL:
+                    cells[j] = ""
             g = lambda f: cells[col_of[f]].strip() if f in col_of and col_of[f] < len(cells) else ""  # noqa: E731
             if {_norm(c) for c in cells if c} and {_norm(c) for c in cells if c} <= norm_headers:
                 res.skipped.setdefault("repeat_header", []).append(row_no)
@@ -1149,13 +1165,13 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
                 res.skipped.setdefault("failed", []).append(row_no)
                 continue
             date, tm = parse_datetime(g("tx_date"))
-            if date and not tm and re.fullmatch(r"\d{14}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[ T]\S+", g("tx_date")):
-                bad_time += 1          # 日期认得出、时刻不合法（如 09:43:62）：保留日期
+            odd_time = date and not tm and not re.search(r"[ T]0?0:00(:00)?$", g("tx_date")) and re.fullmatch(r"\d{14}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[ T]\S+", g("tx_date"))
             if "tx_time" in col_of:
                 t2 = parse_time(g("tx_time")) or parse_datetime(g("tx_time"))[1]
                 tm = t2 or tm
                 if not date:
                     date = parse_datetime(g("tx_time"))[0]
+            bad_time += bool(odd_time and not tm)      # 日期认得出、时刻不合法（如 09:43:62）：保留日期
             if not date:
                 # 合计行一般没有日期；只在日期认不出时才归为合计行，免得误伤正常交易
                 summ = re.search(r"(合计|小计|总计|本页|累计|笔数)", "".join(cells))
@@ -1173,6 +1189,7 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
             if amt is None:
                 res.skipped.setdefault("no_amount", []).append(row_no)
                 continue
+            dcode = ""
             d = parse_direction(g("direction")) if "direction" in col_of else None
             if d is None and "direction" not in col_of and "amount" in col_of and "tx_type" in col_of:
                 # 没有专门的方向列时，"交易类型 = 转账支出"这类也能定方向（只认明确的收/支字样）
@@ -1190,6 +1207,8 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
                     amt = abs(amt)
                 elif "direction" in col_of and g("direction"):
                     unknown_dir += 1
+                    if re.fullmatch(r"[012]", _norm(g("direction"))) and amt > 0:
+                        dcode = _norm(g("direction"))
             if amt == 0:
                 res.skipped.setdefault("zero", []).append(row_no)
                 continue
@@ -1228,7 +1247,8 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
             tt = g("tx_type")
             rm = g("remark")
             if _norm(rm) in _GENERIC_REMARK or re.fullmatch(r"[\d\s.\-/]+", rm):
-                rm = ""                     # "0 8 0 1" 这类摘要代码看不懂，用交易类型；原值在原始数据里
+                rm = next((c for j in more_remarks if j < len(cells) and re.search(r"[\u4e00-\u9fa5]", c := cells[j].strip())), "")
+                # "0 8 0 1" 这类摘要代码看不懂，用交易类型；原值在原始数据里
             ch = g("channel")
             cf = g("cash_flag")
             cp_name = g("counterpart") or g("merchant")
@@ -1257,16 +1277,18 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
                 "counterpart": cp_name,
                 "counterpart_account": cp_acct,
                 "tx_type": (tt or g("direction"))[:16], "channel": ch[:64],
-                "remark": rm or tt or g("remark"),
+                "remark": rm or tt or g("remark") or (ch if re.search(r"[\u4e00-\u9fa5]", ch) else ""),
                 "own_card": card,
                 "counterpart_phone": g("counterpart_phone"),
                 "counterpart_id_card": g("counterpart_id_card"),
-                "own_account": oa, "raw": raw, "_cf": cf,
+                "own_account": oa, "raw": raw, "_cf": cf, "_dc": dcode,
                 "_fx": _fx_code(cur),
                 "_sub": _norm_acct(g("sub_account")), "_dkind": g("deposit_kind"), "_tlen": g("term_len"),
                 # 旧版指纹用的原始字符串，重复导入同一文件时也能认出来
                 "legacy_date": g("tx_date")[:32], "legacy_time": g("tx_time")[:16],
             })
+    coded = _coded_direction(res, " ".join([filename, name, *headers, *(str(x) for x in df.iloc[:hr].values.ravel())]))
+    unknown_dir -= coded
     _merge_lost_precision(res, own)
     _split_sub_accounts(res, own)
     _split_currency(res, own)
@@ -1303,9 +1325,48 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
     _order_same_day(res)
     res.meta["direction_source"] = dir_source
 
+    _flip_accounts(res)
+    _refund_sign(res)
+    _same_account_twice(res)
     # 4. 余额体检 / 方向推断
     _balance_check(res, opts.get("sign") or "auto", dir_source)
+    for n in flow_sheets:
+        _add_sheet(res, n, parse_statement(file_bytes, filename, {"sheet": n, "sign": opts.get("sign")}),
+                   opts.get("only_own_account"))
     return res
+
+
+def _add_sheet(res: "ParseResult", name: str, sub: "ParseResult", only: Optional[str]) -> None:
+    """把另一张列名不同的流水表并进来。内容和已读的基本一样（筛选出来的副本）就不要。"""
+    def key(r):
+        return r["own_account"], r["tx_date"], r["tx_time"], r["amount"], r["balance_after"]
+    recs = [r for r in sub.records if not only or r["own_account"] == _norm_acct(only)]
+    if not recs:
+        res.meta["sheets_skipped"] = [*res.meta["sheets_skipped"], name]
+        res.warnings.append(f"工作表 {name} 像是流水，但没有可以导入的交易")
+        return
+    have = {key(r) for r in res.records}
+    if sum(key(r) in have for r in recs) >= len(recs) * 0.9:
+        res.meta["sheets_skipped"] = [*res.meta["sheets_skipped"], name]
+        res.warnings.append(f"工作表 {name} 的交易在 {res.meta['sheet']} 里已经有了，没有重复读取")
+        return
+    for r in recs:
+        r["row_no"] = r["row_no"] if "!" in str(r["row_no"]) else f"{name}!{r['row_no']}"
+    res.records += recs
+    for k, v in sub.skipped.items():
+        res.skipped.setdefault(k, []).extend(f"{name}!{x}" for x in v)
+    old = {_norm_acct(o["account"]): o for o in res.meta["own_accounts"]}
+    for o in sub.meta["own_accounts"]:
+        o0 = old.get(_norm_acct(o["account"]))
+        if o0:
+            o0["rows"] += o["rows"]
+            for f in ("name", "id", "card", "bank"):
+                o0[f] = o0.get(f) or o.get(f, "")
+        elif not only or _norm_acct(o["account"]) == _norm_acct(only):
+            res.meta["own_accounts"].append(o)
+    res.meta["sheets_used"] = [*res.meta["sheets_used"], name]
+    res.warnings.append(f"工作表 {name} 的列名和 {res.meta['sheet']} 不同，已按它自己的列名一并读入 {len(recs)} 笔")
+    res.warnings += [f"{name}：{w}" for w in sub.warnings]
 
 
 def _continuity(recs: list[dict], sign: int = 1) -> tuple[int, int]:
@@ -1374,6 +1435,109 @@ def _balance_check(res: ParseResult, sign_opt: str, dir_source: str) -> None:
     res.meta["balance_check"] = chk
 
 
+def _flip_accounts(res: "ParseResult") -> None:
+    """汇总表里个别账户的借贷标志是反的（按银行记账的角度写）：余额能证明时，只把这个账户反过来。
+    整份文件都反的不动，由余额体检提示人选「取反」。"""
+    groups: dict[str, list] = {}
+    for r in res.records:
+        groups.setdefault(r.get("own_account") or "", []).append(r)
+    if len(groups) < 2:
+        return
+    done = []
+    for acct, g in groups.items():
+        ok, n = _continuity(g)
+        back, _ = _continuity(g, -1)
+        if n >= 20 and ok <= n * 0.2 and back >= n * 0.7:
+            for r in g:
+                r["amount"] = -r["amount"]
+            done.append(f"{acct}（取反后余额对得上 {back}/{n}，原来只有 {ok}/{n}）")
+    if done and len(done) < len(groups):
+        res.warnings.append("这些账户的收支标志和余额变化正好相反，已按余额改过来，请核对：" + "；".join(done))
+
+
+_REFUND = re.compile(r"退货|退款|冲正|撤销|冲销|返还")
+
+
+def _refund_sign(res: "ParseResult") -> None:
+    """退货、冲正仍标着原来的收支方向，而前后余额正好说明是反方向：按余额改过来。"""
+    groups: dict[str, list] = {}
+    for r in res.records:
+        groups.setdefault(r.get("own_account") or "", []).append(r)
+    rows = []
+    for g in groups.values():
+        def hits(seq):
+            return [q for p, q in zip(seq, seq[1:]) if _REFUND.search(q["remark"]) and None not in (p["balance_after"], q["balance_after"])
+                    and q["balance_after"] - p["balance_after"] == -q["amount"]]
+        best = max((hits(g), hits(g[::-1])), key=len)
+        for r in best:
+            r["amount"] = -r["amount"]
+            rows.append(r["row_no"])
+    if rows:
+        res.warnings.append(f"有 {len(rows)} 笔退货 / 冲正的收支标志和余额变化相反，已按余额改过来（行号 {'、'.join(map(str, rows[:10]))}"
+                            + (" 等）" if len(rows) > 10 else "）"))
+
+
+def _same_account_twice(res: "ParseResult") -> None:
+    """同一个账户用账号、卡号各导出一遍：日期、金额、余额几乎逐笔相同。只留一份，另一份多出来的并进来。"""
+    groups: dict[str, list] = {}
+    for r in res.records:
+        if r["balance_after"] is not None and r.get("own_account"):
+            groups.setdefault(r["own_account"], []).append(r)
+    # 余额接得最好的那份当主账户：两份的收支标志相反时，以它的为准
+    good = {k: _continuity(v)[0] / len(v) for k, v in groups.items()}
+    order = sorted((k for k, v in groups.items() if len(v) >= 20), key=lambda k: (-round(good[k], 1), -len(groups[k])))
+    gone: set[int] = set()
+    merged: dict[str, str] = {}
+    for i, a in enumerate(order):
+        if a in merged:
+            continue
+        for b in order[i + 1:]:
+            if b in merged or groups[a][0].get("_fx") != groups[b][0].get("_fx"):
+                continue
+            def key(r):
+                return r["tx_date"], abs(r["amount"]), r["balance_after"]
+            left: dict = {}
+            for r in groups[a]:
+                left[key(r)] = left.get(key(r), 0) + 1
+            same, rest, sign_of = [], [], {}
+            for r in groups[a]:
+                sign_of.setdefault(key(r), r["amount"] > 0)
+            for r in groups[b]:
+                if left.get(key(r)):
+                    left[key(r)] -= 1
+                    same.append(r)
+                else:
+                    rest.append(r)
+            if len(same) >= min(len(groups[a]), len(groups[b])) * 0.8 and len(same) >= len(groups[b]) * 0.6:
+                opposite = sum(sign_of[key(r)] != (r["amount"] > 0) for r in same)
+                if opposite > len(same) * 0.9 and good[a] > good[b]:
+                    for r in rest:
+                        r["amount"] = -r["amount"]
+                    if rest:
+                        res.warnings.append(f"账户 {b} 的收支标志和 {a} 相反，{a} 的余额接得上，"
+                                            f"{b} 多出来的 {len(rest)} 笔已按 {a} 的写法改过来，请核对")
+                merged[b] = a
+                gone |= {id(r) for r in same}
+                res.skipped.setdefault("same_account", []).extend(r["row_no"] for r in same)
+                for r in groups[b]:
+                    r["own_account"] = a
+                res.warnings.append(f"账户 {a} 和 {b} 有 {len(same)} 笔日期、金额、余额逐笔相同，是同一个账户的两种写法，"
+                                    f"只算一次（并到 {a}）")
+    if not merged:
+        return
+    res.records = [r for r in res.records if id(r) not in gone]
+    own = {_norm_acct(o["account"]): o for o in res.meta["own_accounts"]}
+    for b, a in merged.items():
+        x, y = own.get(a), own.get(b)
+        if x and y:
+            for f in ("name", "id", "bank"):
+                x[f] = x.get(f) or y.get(f, "")
+            x["card"] = x.get("card") or y.get("card") or (y["account"] if y["account"] != x["account"] else "")
+            res.meta["own_accounts"].remove(y)
+        if x:
+            x["rows"] = sum(r["own_account"] == a for r in res.records)
+
+
 def _gap_profile(recs: list[dict]) -> tuple[int, int]:
     """余额接不上的地方：(同一天内的, 跨日期的)。按各账户对得更好的那个方向（正序 / 倒序）数。"""
     groups: dict[str, list] = {}
@@ -1394,6 +1558,48 @@ def _gap_profile(recs: list[dict]) -> tuple[int, int]:
             else:
                 cross += 1
     return same, cross
+
+
+_IN_WORDS = re.compile(r"工资|代发|结息|利息|存入|存款|退款|转存|薪")
+_OUT_WORDS = re.compile(r"消费|取款|支取|扣款|扣费|手续费|缴费|代扣|还款|取现")
+
+
+def _coded_direction(res: "ParseResult", title: str) -> int:
+    """借贷标志写成「1」「2」（或 0/1）的：哪个是收入各行不一样，看证据定，返回定下来的笔数。
+
+    依次看：前后余额接不接得上；摘要（代发工资是收入、消费是支出）；都看不出、又是建行的按 1 借 2 贷。
+    定不了的不动，由提示交代。"""
+    recs = [r for r in res.records if r.get("_dc")]
+    codes = {r["_dc"] for r in recs}
+    if not recs or codes - {"1", "2"} and codes - {"0", "1"}:
+        return 0
+    pair = ("1", "2") if codes <= {"1", "2"} else ("0", "1")
+
+    def apply(income: str) -> None:
+        for r in recs:
+            r["amount"] = abs(r["amount"]) * (1 if r["_dc"] == income else -1)
+
+    score, words = {}, {}
+    for inc in pair:
+        apply(inc)
+        score[inc] = _continuity_by_account(res.records)[0]
+        words[inc] = sum((r["amount"] > 0) == bool(_IN_WORDS.search(r["remark"])) for r in recs
+                         if bool(_IN_WORDS.search(r["remark"])) != bool(_OUT_WORDS.search(r["remark"])))
+    a, b = pair
+    why = ""
+    if score[a] != score[b]:
+        best, why = max(pair, key=score.get), "前后余额"
+    elif words[a] != words[b]:
+        best, why = max(pair, key=words.get), "摘要（如代发工资是收入、消费是支出）"
+    elif "建设银行" in title and pair == ("1", "2"):
+        best, why = "2", "建设银行的写法（1 借、2 贷）"
+    if not why:
+        for r in recs:
+            r["amount"] = abs(r["amount"])
+        return 0
+    apply(best)
+    res.warnings.append(f"收支方向写的是代码「{a}」「{b}」，按{why}认定「{best}」是收入，请核对一笔")
+    return len(recs)
 
 
 def _infer_direction(recs: list[dict]) -> tuple[int, int]:
@@ -1522,7 +1728,7 @@ OPEN_FIELDS: dict[str, str] = {
 OPEN_ALIASES: dict[str, list[str]] = {
     "open_name": ["户名", "客户名称", "开户名称", "持卡人姓名", "姓名", "账户名称", "账户名",
                   "账户持有人", "查询对象名称", "被查对象名称", "客户姓名", "开户人", "开户人姓名",
-                  "账户户名", "持卡人", "微信昵称", "支付宝昵称", "真实姓名"],
+                  "账户户名", "客户名", "持卡人", "微信昵称", "支付宝昵称", "真实姓名"],
     "account_no": ["账号", "账户", "查询账号", "帐号", "客户账号", "账户号码", "账号卡号", "交易账号"],
     "card_no": ["卡号", "银行卡号", "卡片号码", "查询卡号", "交易卡号", "卡折号", "介质号"],
     "close_date": ["销户日期", "销户时间", "销户日"],
@@ -1691,6 +1897,8 @@ def opening_from_sheets(sheets: list[tuple[str, pd.DataFrame]], skip: set) -> li
     for name, df in sheets:
         if name in skip or df.empty:
             continue
+        if _is_flow_sheet(df):            # 流水表：表头不是"键：值"，只看表头上面的说明行
+            df = df.iloc[:find_header(df)[0]]
         recs = _open_table(df)
         if not recs:
             kv = extract_open_kv(df)

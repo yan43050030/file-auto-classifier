@@ -249,11 +249,15 @@ def _generic_rows(b, fname, notes=None):
 
 
 def _kind_of(name, pid):
+    if pid and re.match(r'\d{6,}', pid) and re.search(r'X{3,}|\*', pid):       # 打了码的身份证号
+        pid = ''
+        if not re.search(r'(公司|厂|店|中心|合作社|事务所|协会|集团|商行)', name or ''):
+            return '个人'
     if pid and (valid_uscc(pid) or (len(pid) == 18 and not pid[:17].isdigit())):
         return '单位'
     if pid and valid_id18(pid):
         return '个人'
-    if re.search(r'(公司|厂|店|部|中心|合作社|事务所|医院|学校|协会|集团|商行|工作室)$', name or ''):
+    if re.search(r'公司|合作社|事务所', name or '') or re.search(r'(厂|店|部|中心|合作社|事务所|医院|学校|协会|集团|商行|工作室)$', name or ''):
         return '单位'
     return '个人' if name else ''
 
@@ -270,7 +274,7 @@ def _person_folders(root):
     return _person_dirs(root)
 
 
-def collect(root, log=print, progress=None, cancel=None, notes=None):
+def collect(root, log=print, progress=None, cancel=None, notes=None, materials=None):
     """返回逐条记录 list[dict]:person(文件夹名)、name、id、bank、account、card、phones、address、work、job、
     legal、contact、email、gender、birth、open_date、status、source(银行开户 / 文件名)、file、row。"""
     from .flowcore import statement_parser as SP
@@ -283,6 +287,9 @@ def collect(root, log=print, progress=None, cancel=None, notes=None):
             folders.append(unc)
     else:
         folders = [root]
+    from . import assets
+    items = {it.path: it for it in materials} if materials is not None else \
+        {it.path: it for it in assets.collect(root, cancel=cancel)}
     jobs = [(d, f) for d in folders for f in _tables(d)]
     recs = []
     n_bank = n_other = 0
@@ -314,7 +321,11 @@ def collect(root, log=print, progress=None, cancel=None, notes=None):
             got.append(rec)
         if got:
             n_bank += 1
-        else:
+        it = items.pop(path, None)
+        info = assets.info_groups(it) if it is not None else None
+        if info is not None:
+            got += _material_recs(info, person, path, root, bool(got))
+        elif not got:
             for sheet, row, r in _generic_rows(b, os.path.basename(path), notes):
                 rec = _new_rec(person, path, root, row, sheet)
                 rec.update({'name': _clean(r.get('name')), 'id': _clean(r.get('id')).upper(),
@@ -329,6 +340,10 @@ def collect(root, log=print, progress=None, cancel=None, notes=None):
         for rec in got:
             if rec['name'] or rec['id'] or rec['phones'] or rec['address']:
                 recs.append(rec)
+    for path, it in items.items():               # 流水文件里另外的客户信息表
+        info = assets.info_groups(it)
+        if info:
+            recs.extend(_material_recs(info, it.person, path, root, False))
     _merge_people(recs)
     _mark_thin(recs)
     if progress:
@@ -338,6 +353,28 @@ def collect(root, log=print, progress=None, cancel=None, notes=None):
     for n in notes:
         log(f'  [提示] {n}')
     return recs
+
+
+# 征信报告里「配偶信息正处在异议处理期。」「数据发生机构名称」这种提示语、栏目名,不是人名
+_NOT_NAME = re.compile(r'[。;；!！]|(?:标注|名称|标识类型|证件号码|数据报送机构.{0,2})$')
+
+
+def _material_recs(info, person, path, root, has_bank):
+    """协查资料读出来的电话、住址、单位…… → 逐条记录。开户信息已经读过的文件,客户信息表不再列一遍。"""
+    out = []
+    for row, sheet, kind, name, pid, v in info:
+        if has_bank and kind == '银行客户信息':
+            continue
+        if _NOT_NAME.search(_clean(name)):
+            continue
+        rec = _new_rec(person, path, root, row, sheet)
+        rec.update({'name': _clean(name), 'id': _clean(pid).upper(), 'phones': _phones(v.get('phones')),
+                    'address': _clean_addr(v.get('address')), 'work': _clean(v.get('work')), 'job': _clean(v.get('job')),
+                    'legal': _clean(v.get('legal')), 'email': _clean(v.get('email')), 'gender': _clean(v.get('gender')),
+                    'birth': _clean(v.get('birth')), 'source': kind})
+        if any(rec[k] for k in _SUBSTANCE + ('gender', 'birth')):
+            out.append(rec)
+    return out
 
 
 _SUBSTANCE = ('bank', 'branch', 'account', 'card', 'phones', 'address', 'work', 'job', 'legal', 'contact', 'email',
@@ -547,6 +584,7 @@ def summarize(recs):
                      fmt(p['phones']), fmt(p['address']), fmt(p['legal']), fmt(p['contact']), fmt(p['email']),
                      '、'.join(p['gender']), '、'.join(p['birth']), len(p['banks']), '、'.join(p['banks']),
                      len(p['accts']), p['n'], '、'.join(p['in'])])
+    vague = re.compile(r'[xX*]{2,}|^(?:联系|通讯|家庭|居住)?地址$|不详|未知|其他|待业|自由职业|个体$')
     rev = []
     for key, label in (('phones', '手机号 / 电话'), ('address', '地址'), ('email', '邮箱'), ('work', '工作单位')):
         idx = {}
@@ -555,6 +593,8 @@ def summarize(recs):
             if who == '(未分类)':              # 没写姓名、证号,不知道是谁的,不能算一个人
                 continue
             for v, banks in p[key].items():
+                if key in ('address', 'work') and (vague.search(v) or (key == 'address' and len(v) < 6)):      # 打了码的、没写清的,相同也说明不了什么
+                    continue
                 v = same.get(v, v)
                 k = re.sub(r'[\s-]', '', v)
                 got = idx.setdefault(k, {'v': v, 'who': {}})['who'].setdefault(who, [])
@@ -656,7 +696,7 @@ def _match_notes(notes, whos):
     return got, lost
 
 
-def write(root, recs, out_path=None, notes=()):
+def write(root, recs, out_path=None, notes=(), facts=None):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from .flowcore import quick_tools as QT
@@ -722,6 +762,24 @@ def write(root, recs, out_path=None, notes=()):
     wr.append(['说明:工作单位相同是常见的(同事),手机号、住址相同更值得注意;以登记时为准,可能已经过时。'
                '同一个人登记在几份文件里只算一个人;省市没写全、「一号楼」和「1号楼」这类写法不同的地址算同一个。'])
     wr.cell(wr.max_row, 1).font = Font(color='666666')
+    if facts:
+        from . import assets
+        for title, head, data, wrap in (('关联人', assets.HEAD_REL, assets.relation_rows(facts), ('说明',)),
+                                        ('行程', assets.HEAD_TRIP, assets.trip_rows(facts), ())):
+            if not data:
+                continue
+            w = wb.create_sheet(title)
+            w.append(head)
+            for r in data:
+                w.append(r)
+            QT._style(w, text_cols={j for j, h in enumerate(head, 1) if '证件号' in h or h == '电话'},
+                      wrap_cols={head.index(h) + 1 for h in wrap}, max_width=50)
+            for row in w.iter_rows(min_row=2):
+                for c in row:
+                    c.alignment = Alignment(vertical='top', wrap_text=head[c.column - 1] in wrap)
+            w.freeze_panes = 'B2'
+            w.auto_filter.ref = w.dimensions
+            _grid(w)
     tmp = out_path + '.tmp'
     wb.save(long_path(tmp))
     try:
@@ -764,15 +822,29 @@ def is_stale(root):
 def run(root, log=print, progress=None, cancel=None):
     """摘录并写表。返回 {'out', 'people', 'records', 'reverse', 'kind': 'extract'}。"""
     notes = []
-    recs = collect(root, log, progress, cancel, notes)
+    from . import assets
+    items = assets.collect(root, log, progress, cancel)
+    recs = collect(root, log, progress, cancel, notes, materials=items)
     if cancel is not None and cancel.is_set():
         return {'kind': 'extract', 'out': '', 'people': 0, 'records': 0, 'reverse': 0, 'cancelled': True}
+    facts = assets.facts_of(items)
+    aout, na = '', 0
+    try:
+        aout, na = assets.write(root, facts)
+        if aout:
+            log(f'已生成资产信息表:{aout}({na} 项财产)')
+    except PermissionError as e:
+        log(f'  [提示] {e}')
+    unknown = [f'{os.path.basename(it.rel)}「{s}」' for it in items for s in it.unknown]
+    if unknown:
+        log(f'  [提示] 有 {len(unknown)} 张表没认出是什么资料,没有摘录:{"、".join(unknown[:10])}' + ('……' if len(unknown) > 10 else ''))
     if not recs:
         log('没有读到人员信息(姓名、证件号、手机号、地址……),没有生成人员信息表。')
-        return {'kind': 'extract', 'out': '', 'people': 0, 'records': 0, 'reverse': 0}
-    out, n, nrev = write(root, recs, notes=notes)
+        return {'kind': 'extract', 'out': '', 'people': 0, 'records': 0, 'reverse': 0, 'assets_out': aout, 'assets': na}
+    out, n, nrev = write(root, recs, notes=notes, facts=facts)
     log(f'已生成人员信息表:{out}({n} 个人员 / 单位,{count(recs)} 条信息,号码反查 {nrev} 条)')
-    return {'kind': 'extract', 'out': out, 'people': n, 'records': count(recs), 'reverse': nrev}
+    return {'kind': 'extract', 'out': out, 'people': n, 'records': count(recs), 'reverse': nrev,
+            'assets_out': aout, 'assets': na, 'relations': len(facts['relations']), 'trips': len(facts['trips'])}
 
 
 # ---------- 粗筛「生日转账」用:本人和家属 ----------
