@@ -76,7 +76,7 @@ def test_tidy_writes_into_flow_files_and_keeps_originals(tmp_path):
     _, r, n = A.build(str(p), summary=True, tidy=True)
     assert n == 3                                                 # 两份建行 + 一份工行
     wb = openpyxl.load_workbook(flow / '【建行】交易流水_张三.xlsx')
-    assert wb.sheetnames == ['交易流水', '整理后流水', '对手透视', '透视数据', '透视表']
+    assert wb.sheetnames == ['交易流水', '整理后流水', '对手透视', '透视表-概览', '透视数据', '透视表']
     assert wb.active.title == '整理后流水'
     pv = [row for row in wb['对手透视'].iter_rows(values_only=True)]
     assert pv[0][0] == '对方户名' and any(row[0] == '某公司' for row in pv)
@@ -346,9 +346,9 @@ def test_old_pivot_upgraded_counts_and_net(tmp_path):
     st, dst_path = A.tidy_file(str(f), str(flow))
     assert st == 'pivot' and dst_path == str(f) and PV.pivot_is_current(f.read_bytes())
     wb = openpyxl.load_workbook(f)
-    assert [n for n in wb.sheetnames if n.startswith(('透视', '对手透视'))] == ['对手透视', '透视数据', '透视表']
+    assert [n for n in wb.sheetnames if n.startswith(('透视', '对手透视'))] == ['对手透视', '透视表-概览', '透视数据', '透视表']
     assert wb.active.title == '整理后流水'
-    rows = {r[0]: r for r in wb['透视表'].iter_rows(min_row=4, values_only=True) if r[0]}
+    rows = {r[0]: r for r in wb['透视表'].iter_rows(min_row=PV.TOP + 1, values_only=True) if r[0]}
     assert rows['某公司'][1:3] == (1, 5000.3) and rows['某公司'][5] == pytest.approx(5000.3)
     assert rows['（无对方户名）ATM取现'][3:7] == (1, 500, -500, 1)
     assert rows['总计'][1:] == pytest.approx((1, 5000.3, 3, 1500.4, 3499.9, 4))
@@ -381,8 +381,9 @@ def test_libreoffice_recomputes_pivot(tmp_path):
     A.build(str(p), summary=False, tidy=True)
     f = p / '银行流水' / '【建行】交易流水_张三.xlsx'
     wb = openpyxl.load_workbook(f)
-    ours = [r for r in wb["透视表"].iter_rows(min_row=4, values_only=True)]
-    for row in wb['透视表'].iter_rows(min_row=3):          # 清空,让 LibreOffice 自己算
+    from fac import pivot as PV
+    ours = [r for r in wb["透视表"].iter_rows(min_row=PV.TOP + 1, values_only=True)]
+    for row in wb['透视表'].iter_rows(min_row=PV.TOP):          # 清空,让 LibreOffice 自己算
         for c in row:
             c.value = None
     blank = tmp_path / 'blank.xlsx'

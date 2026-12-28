@@ -25,7 +25,7 @@ UNCLS_DIR = '未分类'
 SPECIAL_FOLDERS = {UNCLS_DIR, '解压失败', '暂未解压', OVER_DIR, '原始反馈'}
 # 结果目录顶层的工具自身文件(不是归档的材料)
 _TOOL_FILES = ('反馈核对表', '文件名对照表', '分类日志_', '整理台账_', '整理报告', '整理历史',
-               '人员往来_', '待整理流水', '涉案信息摘录', '人员信息表.xlsx', '资产信息表.xlsx', '重复资料清单')
+               '人员往来_', '待整理流水', '涉案信息摘录', '人员信息表.xlsx', '资产信息表.xlsx', '重复资料清单', '流水总表_', '共同对手', '流水组合', '补充调取线索')
 
 
 def _is_company(name, code):
@@ -53,6 +53,7 @@ def unit_key(unit):
     return _COPY_TAIL.sub('', (unit or '').strip()) or (unit or '')
 
 
+_MASKED_RE = re.compile(r'^(.+?)_((?=.{18}$)\d{3,17}[0-9*]*[0-9Xx*])$')
 _SPLIT_RE = re.compile(r'[_\s\-—()（）【】\[\]·.,，、]+')
 
 
@@ -67,7 +68,15 @@ def parse_folder(name):
         if tok and _is_code(tok):
             before = [t for t in _SPLIT_RE.split(name[:name.find(tok)]) if t]
             return (before[-1] if before else ''), tok.upper()
+    m = _MASKED_RE.match(name)              # 反馈里证号打了码、或校验位不对的,也是「名称_证号」
+    if m:
+        return m.group(1), m.group(2).upper()
     return name, ''
+
+
+def _code_key(name, code):
+    """按证号对人用的键。打了码的证号可能几个人一样,要连名字一起看。"""
+    return f'{name}_{code}' if '*' in code else code
 
 
 class Library:
@@ -117,8 +126,7 @@ class Library:
 
     @staticmethod
     def _who(folder):
-        name, code = parse_folder(folder or '')
-        return code or folder
+        return _code_key(*parse_folder(folder or '')) or folder
 
     @property
     def has_existing(self):
@@ -127,7 +135,7 @@ class Library:
     def _index(self, folder):
         name, code = parse_folder(folder)
         if code:
-            self.by_code.setdefault(code, folder)
+            self.by_code.setdefault(_code_key(name, code), folder)
         if name:
             lst = self.by_name.setdefault(name, [])
             if folder not in lst:
@@ -135,8 +143,8 @@ class Library:
 
     def _unindex(self, folder):
         name, code = parse_folder(folder)
-        if code and self.by_code.get(code) == folder:
-            del self.by_code[code]
+        if code and self.by_code.get(_code_key(name, code)) == folder:
+            del self.by_code[_code_key(name, code)]
         if name and folder in self.by_name.get(name, []):
             self.by_name[name].remove(folder)
 
@@ -150,8 +158,8 @@ class Library:
         if target in self.existing:
             return target
         name, code = parse_folder(target)
-        if code and code in self.by_code:
-            old = self.by_code[code]                   # 证号/信用代码相同 = 同一人/企业
+        if code and _code_key(name, code) in self.by_code:
+            old = self.by_code[_code_key(name, code)]                   # 证号/信用代码相同 = 同一人/企业
             if name and old.upper() == code and old not in self.renames:
                 # 旧文件夹就是光秃秃的证号、这次知道了名称:升级为「名称_证号」
                 # (用户自己加过备注的文件夹名一律不动)

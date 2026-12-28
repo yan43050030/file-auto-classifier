@@ -1,0 +1,122 @@
+# -*- coding: utf-8 -*-
+"""一个人的人身、财产资料归拢:给「人员信息表」的几列概况、「人员信息」页的分类查看、看流水时的对照用。
+
+只把资料里写着的摆在一起,不下结论:同名不一定是同一个人,跨资料的研判在 Case Intel 里做。
+"""
+import re
+from collections import Counter, OrderedDict
+
+from . import assets
+from .flow_tags import norm, plain_name
+
+# 每类资料挑几列放进概况;别的类型给条数
+COLUMNS = ('关联人', '财产', '出行', '信贷', '纳税和发票')
+
+
+def _add(out, who, col, text):
+    lst = out.setdefault(who, {}).setdefault(col, OrderedDict())
+    lst[text] = lst.get(text, 0) + 1
+
+
+def _join(d, n):
+    items = [t + (f' ×{c}' if c > 1 else '') for t, c in d.items()]
+    return '\n'.join(items[:n]) + (f'\n…… 共 {len(items)} 项' if len(items) > n else '')
+
+
+def _whos():
+    """没写姓名的条目归到人员文件夹;写了的按姓名、证号。"""
+    def who(person, name, pid):
+        return assets.who_of(person, name, pid) if (name or pid) else person or '未分类'
+    return who
+
+
+def briefs(items, facts):
+    """→ {人员 / 企业: {COLUMNS 里的列: 文字}}。"""
+    who = _whos()
+    out = {}
+    for x in facts['relations']:
+        _add(out, who(x['person'], x['name'], x['id_no']), '关联人', f'{x["other"]}({x["relation"]})')
+    for a in facts['assets']:
+        kind = assets.KINDS.get(a['kind'], a['kind'])
+        _add(out, who(a['person'], a['owner'], a['owner_id']), '财产',
+             f'{kind}:{a["title"]}' + (f' {a["amount"]}' if a['amount'] else '') + ('(有抵押或查封)' if a['limit'] else ''))
+    for t in sorted(facts['trips'], key=lambda t: str(t['start']), reverse=True):
+        _add(out, who(t['person'], t['name'], t['id_no']), '出行',
+             ' '.join(str(v) for v in (str(t['start'])[:10], t['no'], f'{t["from"]}→{t["to"]}' if t['from'] or t['to'] else '') if v))
+    credit = {}
+    for it in items:
+        for r in it.records:
+            k = r.spec.key
+            p = who(it.person, r.name, r.id_no)
+            if k == 'tax':
+                kind = r.get('税种名称', '征收项目名称')
+                item = r.get('征收品目名称')
+                _add(out, p, '纳税和发票', ' '.join(v for v in (
+                    r.get('入库日期')[:10], kind, item if item != kind else '', r.get('应纳税额', '应补（退）税额')) if v))
+            elif k == 'invoice':
+                _add(out, p, '纳税和发票', ' '.join(v for v in ('发票', r.get('开票日期')[:10], r.get('销货方名称'), '开给',
+                                                          r.get('购货方名称'), r.get('价税合计')) if v))
+            elif r.spec.group == '征信':
+                credit.setdefault(p, Counter())[r.spec.name] += 1
+    for p, c in credit.items():
+        for name, n in c.most_common():
+            _add(out, p, '信贷', f'{name} {n} 条')
+    limit = {'关联人': 15, '财产': 12, '出行': 6, '信贷': 6, '纳税和发票': 8}
+    return {p: {c: _join(v, limit[c]) for c, v in cols.items()} for p, cols in out.items()}
+
+
+class Index:
+    """看流水时对照:对方户名、账号、电话在这个人的(及全案的)资料里出现过没有。"""
+
+    def __init__(self, facts, people=()):
+        self.by = {}                 # 人员文件夹 → {姓名 / 证号 / 电话: {说法: 是不是只凭姓名}}
+        self.all = {}                # 全案的
+        self.people = {plain_name(n): f for f, n in people if n}
+        for x in facts['relations']:
+            for name, pid, phone, said in (
+                    (x['other'], x['other_id'], x['phone'], f'{x["name"] or x["person"]}的{x["relation"]}'),
+                    (x['name'], x['id_no'], '', f'{x["other"]}是其{x["relation"]}')):
+                for k in (plain_name(name), re.sub(r'\s', '', str(pid or '')).upper(), *re.findall(r'\d{7,}', str(phone or ''))):
+                    if k and len(k) >= 2:
+                        for d in (self.by.setdefault(x['person'], {}), self.all):
+                            d.setdefault(k, OrderedDict())[said] = None
+
+    def look(self, folder, x):
+        """x:一笔流水。→ '同行人、王某的配偶'(没有就是空的)。"""
+        name = plain_name(x.get('counterpart'))
+        src = x.get('_src') or {}
+        pid = re.sub(r'\s', '', str(src.get('counterpart_id_card') or '')).upper()
+        phone = str(src.get('counterpart_phone') or '').strip()
+        said = OrderedDict()
+        for d in (self.by.get(folder) or {}, self.all):
+            for k in (pid, phone, name):
+                if k:
+                    said.update(d.get(k) or {})
+        f = self.people.get(name)
+        if f and f != folder:
+            said[f'与归档库里的「{f}」同名'] = None
+        return '、'.join(list(said)[:4]) + (' 等' if len(said) > 4 else '')
+
+
+def sections(items, facts, folder):
+    """「人员信息」页按类看原表:[(标题, 表头, 行)]。前面是整理过的几类,后面是协查资料的原表。"""
+    out = []
+    for title, head, rows, col in (('财产', assets.HEAD, assets.asset_rows(facts), 17),
+                                   ('抵押查封', assets.HEAD_LIMIT, assets.limit_rows(facts), None),
+                                   ('关联人', assets.HEAD_REL, assets.relation_rows(facts), 8),
+                                   ('行程', assets.HEAD_TRIP, assets.trip_rows(facts), 11)):
+        mine = [r for r in rows if (r[col] if col is not None else r[0]) == folder]
+        if mine:
+            keep = [j for j in range(len(head)) if any(str(r[j] or '').strip() for r in mine) and head[j] != '在谁的材料里']
+            out.append((title, [head[j] for j in keep], [[r[j] for j in keep] for r in mine]))
+    raw = OrderedDict()
+    for it in items:
+        if it.person == folder:
+            for r in it.records:
+                raw.setdefault((r.spec.group, r.spec.name), []).append((r.data, it.name, r.sheet, r.row))
+    from .flowcore.materials import GROUPS
+    for (group, name), lst in sorted(raw.items(), key=lambda t: GROUPS.index(t[0][0]) if t[0][0] in GROUPS else 99):
+        head = list(OrderedDict((h, None) for d, *_x in lst for h, v in d.items() if str(v or '').strip()))
+        out.append((f'{group} · {name}' if group != name else name, head + ['来源文件', '工作表', '行号'],
+                    [[d.get(h, '') for h in head] + [f, s, r] for d, f, s, r in lst]))
+    return out

@@ -13,7 +13,8 @@
   归档文件.csv       归档库里每份材料一行:归档编号、sha1、来源单位、资料类型、有没有计入流水
   协查资料.csv       房产、车辆、保险、理财、企业登记、出行、话单、征信……的原表,一行一条,原样
   疑似重复.csv       模糊去重判为同一笔、只算了一次的交易,两边的文件和行号
-只读归档库,不改动任何文件。数据包里有流水和身份信息,请和归档库一样保管。
+  流水组合.csv       存过的流水组合:哪几个人、哪几张卡放在一起看(没存过就没有这个文件)
+不改动归档的材料;数据包放在归档库里时,顺带更新《流水总表》《共同对手》《补充调取线索》。数据包里有流水和身份信息,请和归档库一样保管。
 """
 
 import csv
@@ -106,7 +107,7 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
     shutil.rmtree(long_path(out), ignore_errors=True)
     os.makedirs(long_path(out))
     try:
-        res = _export(lib, out, log, progress, cancel)
+        res = _export(lib, out, log, progress, cancel, books=os.path.dirname(os.path.normpath(final)) == lib)
         if res.get('cancelled'):
             return res
         _swap(out, final)
@@ -148,12 +149,15 @@ def refresh(lib, log=print, progress=None, cancel=None):
     return None
 
 
-def _export(lib, out, log, progress, cancel):
+def _export(lib, out, log, progress, cancel, books=False):
     from . import assets
     from . import fillin as FI
+    from . import flow_book as FB
+    from . import leads as LD
     from . import flow_view as FV
     from . import info_extract as IE
     from . import accounts as A
+    from . import profile
     from .library import Library, SPECIAL_FOLDERS
 
     def step(msg, i, n):
@@ -164,6 +168,7 @@ def _export(lib, out, log, progress, cancel):
     log('案件数据包:摘录人员信息……')
     items = assets.collect(lib, progress=progress, cancel=cancel)
     recs = IE.collect(lib, log=lambda *_a: None, materials=items)
+    index = profile.Index(assets.facts_of(items), IE.people_of(recs)) if books else None
     people_rows, _rev = IE.summarize(recs) if recs else ([], [])
     n_people = _w(os.path.join(out, '人员.csv'), IE.HEAD_SUM, people_rows)
 
@@ -190,6 +195,10 @@ def _export(lib, out, log, progress, cancel):
     used = {}                 # 归档库里的相对位置 → 这份流水文件的识别情况
     acc_rows, tx_rows, sus_rows, fq_rows, fz_rows = [], [], [], [], []
     known = FI.Facts()
+    common, own_accts, kept = FB.Common(), {}, {}
+    leads = LD.Leads(items) if books else None
+    in_group = {m['folder'] for g in FB.load_groups(lib) for m in g['members']} if books else set()
+    in_group = {FB._find_folder(lib, f) for f in in_group}
     try:
         folders = sorted(f for f in Library(lib).existing if f not in SPECIAL_FOLDERS)
     except Exception:
@@ -207,6 +216,13 @@ def _export(lib, out, log, progress, cancel):
             log(f'  [提示] {f} 读取失败,跳过:{e}')
             continue
         known.merge(d['facts'])
+        own_accts[f] = FB.accounts_of(d)
+        if books:                        # 写在归档库里的时候,顺带更新流水总表
+            FB.write_person(os.path.join(lib, f), d, log, index)
+            common.add(f, d)
+            leads.add(f, d)
+            if f in in_group:
+                kept[f] = d
         for a in d['accounts']:
             acc_rows.append([f, a.get('bank', ''), a.get('name', ''), a.get('account', ''), a.get('card', ''),
                              a.get('currency', ''), a.get('status', ''), a.get('first', ''), a.get('last', ''),
@@ -242,6 +258,14 @@ def _export(lib, out, log, progress, cancel):
             fz_rows.append([f, z['kept_file'], z['kept_row'], z['file'], z['row'], z['account'], z['date'],
                             z['time'], z['amount'], z['counterpart'], z['cp_account'], z['balance']])
 
+    if books:
+        n_common = common.write(lib, log)[1]
+        n_lead = leads.write(lib, log)[1]
+        n_group = FB.write_groups(lib, kept.get, log, index)
+        kept.clear()
+        log(f'流水总表已更新(每人「银行流水」里的《{FB.BOOK_PREFIX}姓名》)' + (f',流水组合 {n_group} 份' if n_group else '')
+            + (f';共同对手 {n_common} 个,见《{FB.COMMON}》' if n_common else '')
+            + (f';补充调取线索 {n_lead} 条,见《{LD.OUT}》' if n_lead else ''))
     # 全部读完才知道每个账号是谁:空着的对方户名、开户行补上(写在最后两列,不改原值)
     jn, ja = tx_head.index('对方户名'), tx_head.index('对方账号')
     for r in tx_rows:
@@ -265,6 +289,9 @@ def _export(lib, out, log, progress, cancel):
         '疑似重复.csv': _w(os.path.join(out, '疑似重复.csv'), fz_head, fz_rows),
         assets.CSV_NAME: _w(os.path.join(out, assets.CSV_NAME), assets.CSV_HEAD, list(assets.csv_rows(items))),
     }
+    groups = FB.group_rows(lib, own_accts)
+    if groups:
+        counts[FB.GROUP_CSV] = _w(os.path.join(out, FB.GROUP_CSV), FB.GROUP_HEAD, groups)
     from . import suspicious as SU
     manifest = {
         'format': FORMAT, 'tool': '文件自动分类工具', 'version': VERSION,
@@ -280,7 +307,8 @@ def _export(lib, out, log, progress, cancel):
                   '交易.csv 的「补全内容」是原表空着、按同一账号的其他资料补出来的(JSON),「补全依据」写明来自哪里;前面各列保持原值。',
                   '话单、银联流水在 协查资料.csv 里,不进 交易.csv:银联和银行流水记的是同一笔消费。'],
         'columns': {'人员.csv': IE.HEAD_SUM, '登记明细.csv': det_head, '归档文件.csv': FILE_HEAD, '账户.csv': acc_head, '交易.csv': tx_head, '可疑交易.csv': sus_head,
-                    '文件情况.csv': fq_head, '疑似重复.csv': fz_head, assets.CSV_NAME: assets.CSV_HEAD},
+                    '文件情况.csv': fq_head, '疑似重复.csv': fz_head, assets.CSV_NAME: assets.CSV_HEAD,
+                    **({FB.GROUP_CSV: FB.GROUP_HEAD} if groups else {})},
     }
     with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8') as fp:
         json.dump(manifest, fp, ensure_ascii=False, indent=1)

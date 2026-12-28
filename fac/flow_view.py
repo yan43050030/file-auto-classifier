@@ -8,6 +8,9 @@ from decimal import Decimal
 from . import accounts as A
 
 
+SEEN = '对方在资料里出现过'
+
+
 class _P:
     """给 accounts._dedupe 用的最小识别结果。"""
     __slots__ = ('filename', 'res', 'path')
@@ -88,13 +91,30 @@ def load_person(person_dir, cancel=None, step=None):
         s = sus_keys.get((d['file'], d['row']))
         d['flag'] = s['kind'] if s else ''
         d['why'] = s['why'] if s else ''
+    from . import flow_tags as FT
+    for d in recs:
+        d['fx'] = d['_src'].get('_fx') or ''
+    FT.annotate(recs, [a.get(k) for a in r['accounts'] for k in ('account', 'card')], [who] + [a.get('name') for a in r['accounts']])
     return {'name': who, 'records': recs, 'accounts': r['accounts'], 'suspicious': r.get('suspicious') or [],
             'sus_counts': r.get('suspicious_counts') or {}, 'files': r['files'], 'total': r['total'],
             'fuzzy_dups': r.get('fuzzy_dups') or [], 'facts': r['facts']}
 
 
-def filter_records(recs, own='', date_from='', date_to='', direction='', text='', flag=''):
-    """按账户、日期、收付、关键字(对方 / 账号 / 摘要 / 金额)、粗筛类型筛选。"""
+def load_group(lib, group, index=None, load=None):
+    """几个人、几张卡放在一起(flow_book 的组合),样子和 load_person 一样。"""
+    from collections import Counter
+    from . import flow_book as FB
+    members, lost = FB.load_members(lib, group['members'], load)
+    got = FB.merge(members, index)
+    return {'name': group['name'], 'records': got['records'], 'accounts': got['accounts'], 'suspicious': [],
+            'sus_counts': dict(Counter(x['flag'] for x in got['records'] if x['flag'])), 'files': [], 'total': {}, 'facts': {},
+            'group': True, 'lost': lost, 'merged': got}
+
+
+def filter_records(recs, own='', date_from='', date_to='', direction='', text='', flag='', cptype='', period='', tag='',
+                   outside=False):
+    """按账户、日期、收付、关键字(对方 / 账号 / 摘要 / 金额)、粗筛类型、对方类型、时段、提示筛选;outside:不看互转和理财往返。"""
+    from . import flow_tags as FT
     t = (text or '').strip().lower()
     out = []
     for d in recs:
@@ -107,6 +127,12 @@ def filter_records(recs, own='', date_from='', date_to='', direction='', text=''
         if direction and d['dir'] != direction:
             continue
         if flag and d['flag'] != flag:
+            continue
+        if cptype and d['cptype'] != cptype or period and d['period'] != period:
+            continue
+        if outside and not FT.outside(d):
+            continue
+        if tag == SEEN and not d.get('seen') or tag and tag != SEEN and tag not in d['tags']:
             continue
         if t and t not in ' '.join((d['counterpart'], d['cp_account'], d['remark'], f"{abs(d['amount']):.2f}",
                                     d['file'])).lower():

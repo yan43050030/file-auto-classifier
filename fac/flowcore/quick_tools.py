@@ -28,6 +28,8 @@ from typing import Callable, Optional
 
 from . import fund_kinds as FK
 from . import statement_parser as SP
+from .acct_norm import split_suffix
+from .known_info import Known
 
 MAX_FILES = 200
 MAX_TOTAL = 300 * 1024 * 1024
@@ -86,6 +88,8 @@ GROUP_NAMES = [g for g, _ in _GROUPS] + ["其他"]
 
 def group_of(header: str) -> str:
     h = _n(header)
+    if h == "补全说明":
+        return "其他"
     for g, f in _GROUPS:
         if f(h):
             return g
@@ -547,7 +551,9 @@ def _write_tidy(ws, headers, data, drop_mode: str, sort_time: bool) -> dict:
         j = order[tcol]["index"]
         rows = sorted(data, key=lambda r: nice_time(r[j] if j < len(r) else ""))
     money = {k + 1 for k, c in enumerate(order) if c["group"] in ("金额", "余额")}
-    for r in rows:
+    marks = []
+    for i, r in enumerate(rows, 2):
+        marks += [(i, k + 1) for k, c in enumerate(order) if c["index"] < len(r) and isinstance(r[c["index"]], Filled)]
         line = []
         for k, c in enumerate(order):
             v = str(r[c["index"]]) if c["index"] < len(r) else ""
@@ -564,6 +570,11 @@ def _write_tidy(ws, headers, data, drop_mode: str, sort_time: bool) -> dict:
            hidden_cols={k + 1 for k, c in enumerate(order) if c["drop"]},
            key_cols=sum(1 for c in plan["keep"] if c["group"] != "其他" and
                         GROUP_NAMES.index(c["group"]) <= GROUP_NAMES.index("摘要附言")))
+    if marks:
+        from openpyxl.styles import PatternFill
+        light = PatternFill("solid", fgColor="FFF2CC")
+        for i, j in marks:
+            ws.cell(row=i, column=j).fill = light
     return plan
 
 
@@ -571,14 +582,16 @@ PIVOT_HEAD = ["对方户名", "对方账号", "对方开户行", "转入次数",
               "进出相抵（转入−转出）", "往来次数", "首次", "末次", "说明"]
 
 
-def counterparty_pivot(res: "SP.ParseResult") -> list[list]:
+def counterparty_pivot(res: "SP.ParseResult", known: Optional[Known] = None) -> list[list]:
     """按对手汇总：转入几次、多少，转出几次、多少，进出相抵剩多少。没有对方户名的按摘要分开列（理财、结息、取现……）。"""
     mp = res.meta.get("mapping") or {}
     bank_col = next((h for h, f in mp.items() if f == "cp_bank"), None)
     g: dict[tuple, dict] = {}
     for r in res.records:
         name = (r.get("counterpart") or "").strip()
-        acct = (r.get("counterpart_account") or "").strip()
+        acct = split_suffix((r.get("counterpart_account") or "").strip())[0]
+        if not name and acct:
+            name = known.get(acct, "name")[0] if known else ""
         key = (name, SP._norm_acct(acct)) if (name or acct) else ("", "", (r.get("remark") or r.get("tx_type") or "").strip())
         x = g.setdefault(key, {"name": name or f"（无对方户名）{key[2] if len(key) > 2 else ''}", "acct": acct,
                                "bank": "", "in": Decimal(0), "out": Decimal(0), "nin": 0, "nout": 0,
@@ -686,7 +699,79 @@ def _with_own(tables: list, b: bytes, fname: str) -> list:
     return out
 
 
-def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = False, on_book: Optional[Callable] = None, on_tables: Optional[Callable] = None) -> tuple[Optional[bytes], list[dict]]:
+class Filled(str):
+    """补出来的值：写进整理页时标底色。"""
+
+
+NOTE_COL, FX_COL = "补全说明", "账号币种"
+# 有这些列的不是流水：强制措施、共有权、账户信息
+_NOT_FLOW = {_n(x) for x in ("措施序号", "权利序号", "子账户序号", "冻结开始日", "开户网点", "账户状态", "销户日期")}
+
+
+def _fill_known(tables: list, parsed: dict, known: Known) -> list:
+    """整理页的号码去掉平台挂的币种后缀；空着的本方户名、账号、卡号、对方户名、对方开户行用已知内容补，末尾写明补了什么、依据哪里。"""
+    out = []
+    for sname, above, headers, data in tables:
+        res = parsed.get(sname)
+        if res is None or NOTE_COL in headers:
+            out.append((sname, above, headers, data))
+            continue
+        col: dict[str, int] = {}
+        for h, f in (res.meta.get("mapping") or {}).items():
+            if h in headers:
+                col.setdefault(f, headers.index(h))
+        for f, h in (("own_name", OWN_NAME), ("own_account", OWN_ACCT), ("own_card", OWN_CARD)):
+            if h in headers:
+                col[f] = headers.index(h)
+        # 原表只有卡号一列的：别处写明了是谁、哪个账号，就加上这一列
+        for f, title, item, by in (("own_name", OWN_NAME, "name", ("own_account", "own_card")), ("own_account", OWN_ACCT, "account", ("own_card",))):
+            srcs = [col[b] for b in by if b in col]
+            if f not in col and any(known.get(str(r[j]), item)[0] for r in data for j in srcs if j < len(r)):
+                data = [list(r) + [""] * (len(headers) - len(r)) + [""] for r in data]
+                headers = headers + [title]
+                col[f] = len(headers) - 1
+        nums = [col[f] for f in ("own_account", "own_card", "counterpart_account", "counterpart_card") if f in col]
+        w, rows, notes, curs = len(headers), [], [], []
+        for r in data:
+            r = list(r) + [""] * (w - len(r))
+            cur = ""
+            for j in nums:
+                base, c = split_suffix(str(r[j]))
+                if c:
+                    r[j] = type(r[j])(base) if isinstance(r[j], str) else base
+                    cur = cur or ("" if c == "CNY" else c)
+            note = []
+
+            def fill(f, label, by, item):
+                j = col.get(f)
+                if j is None or str(r[j]).strip():
+                    return
+                for b in by:
+                    if b in col and str(r[col[b]]).strip():
+                        v, why = known.get(str(r[col[b]]), item)
+                        if v:
+                            r[j] = Filled(split_suffix(v)[0] if item in ("account", "card") else v)
+                            note.append(f"{label}：{why}")
+                            return
+            if any(str(x).strip() for x in r):
+                fill("own_account", "本方账号", ("own_card",), "account")
+                fill("own_card", "本方卡号", ("own_account",), "card")
+                fill("own_name", "本方户名", ("own_account", "own_card"), "name")
+                fill("counterpart", "对方户名", ("counterpart_account", "counterpart_card"), "name")
+                fill("cp_bank", "对方开户行", ("counterpart_account", "counterpart_card"), "bank")
+            rows.append(r)
+            notes.append("；".join(note))
+            curs.append(cur)
+        for title, vals in ((FX_COL, curs), (NOTE_COL, notes)):
+            if any(vals):
+                headers = headers + [title]
+                rows = [r + [v] for r, v in zip(rows, vals)]
+        out.append((sname, above, headers, rows))
+    return out
+
+
+def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = False,
+             known: Optional[Known] = None, on_book: Optional[Callable] = None, on_tables: Optional[Callable] = None) -> tuple[Optional[bytes], list[dict]]:
     """一份流水 → 原文件（原工作表原样保留）+「整理后流水」+「对手透视」。
     xlsx 在原文件上加工作表；xls / csv / 网页表格转成 xlsx，原内容放「原始流水」。"""
     from openpyxl import Workbook, load_workbook
@@ -695,7 +780,23 @@ def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = 
         tables = on_tables(tables)
     if not tables:
         return None, [{"file": fname, "ok": False, "error": "没有认出流水表头"}]
-    tables = _with_own(tables, b, fname)
+    # 只整理认出交易的表：强制措施、共有权、账户信息这些原表留着，不另建整理页
+    parsed = {}
+    for t in tables:
+        try:
+            r = SP.parse_statement(b, fname, {"sheet": t[0]})
+        except ValueError:
+            continue
+        if r.records and (on_tables is not None or not any(_n(h) in _NOT_FLOW for h in t[2])):
+            parsed[t[0]] = r
+    tables = [t for t in tables if t[0] in parsed]
+    if not tables:
+        return None, [{"file": fname, "ok": False, "error": "没有认出交易记录"}]
+    if known is None:
+        known = Known()
+        known.add_parsed(SP.parse_statement(b, fname))
+    if on_tables is None:
+        tables = _fill_known(_with_own(tables, b, fname), parsed, known)
     wb = None
     if b[:4] == b"PK\x03\x04":
         try:
@@ -720,11 +821,11 @@ def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = 
         plan = _write_tidy(ws, headers, data, drop_mode, sort_time)
         piv_title, piv_n = None, 0
         try:
-            res = SP.parse_statement(b, fname, {"sheet": sname})
+            res = parsed[sname]
             if res.records:
                 pv = wb.create_sheet(_free_title(wb, f"对手透视{suffix}"))
                 pv.append(PIVOT_HEAD)
-                rows = counterparty_pivot(res)
+                rows = counterparty_pivot(res, known)
                 for r in rows:
                     pv.append(r)
                 _style(pv, money_cols={5, 7, 8}, text_cols={2}, wrap_cols={12}, max_width=40)
@@ -762,9 +863,15 @@ def tidy(files: list[tuple[str, bytes]], drop_mode: str = "delete", sort_time: b
     """每份文件一个结果：原文件 + 整理后流水 + 对手透视。一份直接给 xlsx，多份打成 zip。"""
     import zipfile
     outs, report = [], []
+    known = Known()                     # 一起整理的几份互相补：前面只有账号、后面写了户名的
     for fname, b in files:
         try:
-            body, rep = tidy_one(fname, b, drop_mode, sort_time)
+            known.add_parsed(SP.parse_statement(b, fname), fname.split("/")[-1])
+        except Exception:  # noqa: BLE001 —— 认不出的下面会报
+            pass
+    for fname, b in files:
+        try:
+            body, rep = tidy_one(fname, b, drop_mode, sort_time, known)
         except Exception as e:  # noqa: BLE001
             body, rep = None, [{"file": fname, "ok": False, "error": str(e)[:200]}]
         report += rep

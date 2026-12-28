@@ -1201,3 +1201,72 @@ def test_phase4_gui_mapping_thresholds_package(win, app, tmp_path, monkeypatch):
     win.spin_sus['big'].setValue(suspicious.DEFAULTS['big'])
     assert len(win._fv_flag_btns) == len(suspicious.KINDS) == 5
     assert win.btn_pkg.window() is win._dlg_fix and win.btn_fv_fix.toolTip()
+
+
+def test_flow_page_filters_group_and_profile(win, app, tmp_path):
+    """流水查看:按提示、对手类型筛,按月 / 对手合计,几个人一起看,资料对照;人员信息页看资料。"""
+    pytest.importorskip('pandas')
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import test_flow_tools as T
+    from fac import flow_book as FB
+    from fac.gui_group import GroupDialog
+    lib = T.make_lib(tmp_path)
+    wb = __import__('openpyxl').Workbook()
+    ws = wb.active
+    ws.title = '房地产权'
+    ws.append(['名称', '证件号码', '房地坐落', '建筑面积(平方米)', '不动产权证号', '不动产单元号'])
+    ws.append(['王小芳', '110101198501010021', '北京市朝阳区太阳小区1号楼101', '90', '京(2020)第1号', '110105001'])
+    (lib / '王小芳_110101198501010021' / '其他资料').mkdir()
+    wb.save(lib / '王小芳_110101198501010021' / '其他资料' / '不动产.xlsx')
+    win.txt_lib.setText(str(lib))
+    win._nav_btns[3].click()
+    win.cmb_fv_person.setCurrentIndex(win.cmb_fv_person.findText('王小芳_110101198501010021'))
+    _wait(app, lambda: win._fv_data is not None and win._fv_data.get('index') is not None)
+    assert win.fv_model.rowCount() == 5
+    win.cmb_fv_tag.setCurrentIndex(win.cmb_fv_tag.findData('深夜'))
+    assert [r['counterpart'] for r in win.fv_model.rows] == ['赵中介']
+    win._fv_clear()
+    win.cmb_fv_cp.setCurrentIndex(win.cmb_fv_cp.findData('单位'))
+    assert win.fv_model.rowCount() == 1
+    win._fv_clear()
+    assert win.fv_model.rowCount() == 5
+    win.cmb_fv_tag.setCurrentIndex(win.cmb_fv_tag.findData('对方在资料里出现过'))
+    assert {r['counterpart'] for r in win.fv_model.rows} == {'李大明'}          # 归档库里有同名的人
+    win._fv_clear()
+    win.fv_tabs.setCurrentIndex(1)
+    assert win.fv_month.rowCount() == 2
+    win._fv_pick_month(win.fv_month.index(1, 0))
+    assert win.fv_tabs.currentIndex() == 0 and win.fv_model.rowCount() == 3
+    win._fv_clear()
+    win.fv_tabs.setCurrentIndex(2)
+    win._fv_pick_cp(win.fv_cp.index(0, 0))
+    assert 0 < win.fv_model.rowCount() < 5
+    win._fv_clear()
+    win.tbl_fv.setCurrentIndex(win.fv_model.index(0, 0))
+    assert '某贸易公司' in win.lbl_fv_row.text()
+
+    people = [('王小芳_110101198501010021', '王小芳', [{'bank': '工行', 'name': '王小芳', 'account': '', 'card': T.WIFE, 'count': '5'}], ''),
+              ('李大明_110101198301010019', '李大明', [{'bank': '工行', 'name': '李大明', 'account': '', 'card': c, 'count': '1'}
+                                                 for c in (T.HUSB, T.CARD2)], '')]
+    dlg = GroupDialog(win, people, [])
+    assert not dlg.btn_ok.isEnabled()
+    from PySide6.QtCore import Qt as Q
+    dlg.tree.topLevelItem(0).setCheckState(0, Q.Checked)
+    dlg.tree.topLevelItem(1).child(0).setCheckState(0, Q.Checked)
+    dlg._ok()
+    assert dlg.result_group == {'name': '王小芳等2人', 'members': [
+        {'folder': '王小芳_110101198501010021', 'accounts': []}, {'folder': '李大明_110101198301010019', 'accounts': [T.HUSB]}]}
+    win._fv_save_group(str(lib), dlg.result_group)
+    _wait(app, lambda: (win._fv_data or {}).get('group') and win.fv_model.rowCount() == 7)
+    assert '组内互转 2 笔' in win.lbl_fv_sum.text() and '80,000.00' in win.lbl_fv_sum.text() and win.cmb_fv_person.currentText() == '👥 王小芳等2人'
+    win.ck_fv_out.setChecked(True)
+    assert win.fv_model.rowCount() == 5
+    win._fv_clear()
+    _wait(app, lambda: (lib / '流水总表_王小芳等2人.xlsx').is_file())
+    dlg = GroupDialog(win, people, FB.load_groups(str(lib)), '王小芳等2人')
+    assert dlg.members() == FB.load_groups(str(lib))[0]['members']
+
+    win._fv_goto_info()
+    _wait(app, lambda: win.lst_ip.count() > 0 and '人身和财产资料(' in win.ip_tabs.tabText(1))
+    assert win._ip_current()[0].startswith('王小芳') and '太阳小区' in win.txt_ip_info.toPlainText()
+    assert win.cmb_ip_sec.count() >= 2 and win.ip_sec_model.rowCount() == 1

@@ -12,7 +12,7 @@
 import os
 import re
 
-from .accounts import (FLOW_SUB, SUMMARY_PREFIX, UNCLS, _SKIP_DIRS, _is_tidied_path, _read, plan_folder)
+from .accounts import (FLOW_SUB, SUMMARY_PREFIX, MADE, UNCLS, _SKIP_DIRS, _is_tidied_path, _read, plan_folder)
 from .company import valid_uscc
 from .idcard import id15_to_18, valid_id15, valid_id18
 from .library import LEDGER_NAME
@@ -91,7 +91,7 @@ def _tables(folder):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith('.'))
         for f in sorted(files):
             p = os.path.join(r, f)
-            if f.startswith(('~$', '.', SUMMARY_PREFIX)) or not f.lower().endswith(SHEET_EXTS + DOC_EXTS) or p in skip:
+            if f.startswith(('~$', '.', *MADE)) or not f.lower().endswith(SHEET_EXTS + DOC_EXTS) or p in skip:
                 continue
             try:
                 if os.path.getsize(p) > _MAX:
@@ -409,6 +409,13 @@ def _clean_addr(v):
     return '' if a in ('-', '--', '无', '/', 'null', 'NULL', 'None', 'nan') else a
 
 
+def people_of(recs):
+    """归档库里有文件夹的人:[(人员文件夹, 姓名)]。"""
+    from .library import parse_folder
+    out = {r['person']: parse_folder(r['person'])[0] for r in recs if r.get('person') and r['person'] != UNCLS}
+    return [(f, n) for f, n in out.items() if n]
+
+
 def _who(rec):
     return rec.get('who') or _who_raw(rec)
 
@@ -692,20 +699,29 @@ def _match_notes(notes, whos):
         if w is None:
             lost[who] = note
         else:
-            got[w] = f'{got[w]}\n{note}' if w in got else note
+            got[w] = note if w not in got else {**note, **got[w]} if isinstance(note, dict) else f'{got[w]}\n{note}'
     return got, lost
 
 
-def write(root, recs, out_path=None, notes=(), facts=None):
+def write(root, recs, out_path=None, notes=(), facts=None, briefs=None):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from .flowcore import quick_tools as QT
     out_path = out_path or os.path.join(root, OUT_NAME)
     rows, rev = summarize(recs)
+    have = {r[0] for r in rows}                  # 只有纳税、财产这类资料、没有登记信息的人也列一行
+    from .library import parse_folder
+    for w in sorted(briefs or {}):
+        if w not in have and os.path.isdir(long_path(os.path.join(root, w))):
+            name, code = parse_folder(w)
+            rows.append([w, '人员 / 企业', name, code] + [''] * (len(HEAD_SUM) - 4))
     remarks, lost = _match_notes(_old_notes(out_path), [r[0] for r in rows])
     head, rows = _trim(HEAD_SUM, rows)
-    head.append(NOTE)
-    rows = [r + [remarks.get(r[0], '')] for r in rows]
+    from .profile import COLUMNS                      # 关联人、财产、出行……的概况,有内容的才加这一列
+    more = _match_notes(briefs or {}, [r[0] for r in rows])[0] if briefs else {}
+    cols = [c for c in COLUMNS if any(c in v for v in more.values())]
+    head += cols + [NOTE]
+    rows = [r + [more.get(r[0], {}).get(c, '') for c in cols] + [remarks.get(r[0], '')] for r in rows]
     wb = Workbook()
     ws = wb.active
     ws.title = '按人汇总'
@@ -717,12 +733,14 @@ def write(root, recs, out_path=None, notes=(), facts=None):
             for c in ws[ws.max_row]:
                 c.fill = rel_fill
     wrap = {j for j, h in enumerate(head, 1) if '来源' in h or h in ('法定代表人 / 负责人', '联系人', '邮箱', '银行',
-                                                                '出现在谁的材料里', NOTE)}
+                                                                '出现在谁的材料里', NOTE, *cols)}
     QT._style(ws, text_cols={4}, wrap_cols=wrap, max_width=60)
     for row in ws.iter_rows(min_row=2):
         for c in row:
             c.alignment = Alignment(vertical='top', wrap_text=c.column in wrap)
     ws.column_dimensions[ws.cell(1, len(head)).column_letter].width = 30
+    for c in cols:
+        ws.column_dimensions[ws.cell(1, head.index(c) + 1).column_letter].width = 36
     ws.freeze_panes = 'C2'
     _grid(ws)
     ws.append([])
@@ -809,7 +827,7 @@ def is_stale(root):
         for r, dirs, files in os.walk(long_path(d)):
             dirs[:] = [x for x in dirs if x not in _SKIP_DIRS and not x.startswith('.')]
             for f in files:
-                if f.lower().endswith(SHEET_EXTS + DOC_EXTS) and not f.startswith(('~$', SUMMARY_PREFIX)):
+                if f.lower().endswith(SHEET_EXTS + DOC_EXTS) and not f.startswith(('~$', *MADE)):
                     try:
                         newest = max(newest, os.path.getmtime(os.path.join(r, f)))
                     except OSError:
@@ -841,7 +859,8 @@ def run(root, log=print, progress=None, cancel=None):
     if not recs:
         log('没有读到人员信息(姓名、证件号、手机号、地址……),没有生成人员信息表。')
         return {'kind': 'extract', 'out': '', 'people': 0, 'records': 0, 'reverse': 0, 'assets_out': aout, 'assets': na}
-    out, n, nrev = write(root, recs, notes=notes, facts=facts)
+    from .profile import briefs
+    out, n, nrev = write(root, recs, notes=notes, facts=facts, briefs=briefs(items, facts))
     log(f'已生成人员信息表:{out}({n} 个人员 / 单位,{count(recs)} 条信息,号码反查 {nrev} 条)')
     return {'kind': 'extract', 'out': out, 'people': n, 'records': count(recs), 'reverse': nrev,
             'assets_out': aout, 'assets': na, 'relations': len(facts['relations']), 'trips': len(facts['trips'])}

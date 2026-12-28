@@ -59,14 +59,14 @@ def _one_sheet_flow(path):
 
 
 def _files(folder):
-    from .accounts import _SKIP_DIRS, COPY_DIR, FLOW_SUB, SUMMARY_PREFIX
+    from .accounts import _SKIP_DIRS, COPY_DIR, FLOW_SUB, MADE
     from .info_extract import _flow_names
     for r, dirs, files in os.walk(long_path(folder)):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and d != COPY_DIR and not d.startswith('.'))
         flows = _flow_names(r) if os.path.basename(r) == FLOW_SUB else set()
         for f in sorted(files):
             p = os.path.join(r, f)
-            if f.startswith(('~$', '.', SUMMARY_PREFIX)) or not f.lower().endswith(SHEET_EXTS):
+            if f.startswith(('~$', '.', *MADE)) or not f.lower().endswith(SHEET_EXTS):
                 continue
             try:
                 if os.path.getsize(p) > _MAX:

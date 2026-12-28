@@ -1891,11 +1891,17 @@ def _open_table(df: pd.DataFrame) -> list[dict]:
     return recs
 
 
+# 有这些列的不是开户登记：强制措施、共有权、企业登记、不动产、保单……里面的"权利人""证件号码"说的是别人
+_NOT_OPENING = {_norm(x) for x in ("措施序号", "权利序号", "主体身份代码", "不动产单元号", "保单号", "信托登记系统产品编码", "产品登记编码",
+                                   "纳税人识别号", "发票代码", "乘车人姓名", "乘机人中文名", "同行人姓名", "注册人姓名", "使用人证件号码", "商户代码",
+                                   "对方号码", "号牌号码")}
+
+
 def opening_from_sheets(sheets: list[tuple[str, pd.DataFrame]], skip: set) -> list[dict]:
     """工作簿里除流水表以外的工作表：横排表一行一条，竖排键值整表一条。"""
     out = []
     for name, df in sheets:
-        if name in skip or df.empty:
+        if name in skip or df.empty or any(_norm(c) in _NOT_OPENING for row in df.head(15).values for c in row):
             continue
         if _is_flow_sheet(df):            # 流水表：表头不是"键：值"，只看表头上面的说明行
             df = df.iloc[:find_header(df)[0]]
@@ -1904,9 +1910,11 @@ def opening_from_sheets(sheets: list[tuple[str, pd.DataFrame]], skip: set) -> li
             kv = extract_open_kv(df)
             if len(kv) >= 2:
                 recs = [{k: v["value"] for k, v in kv.items()}]
-        for r in recs:
+        for r in recs:                      # 「空」「-」「无」这些字是没有内容，不是账号
+            for k in [k for k, v in r.items() if not k.startswith("_") and _norm(str(v or "")) in _BLANK_CELL]:
+                del r[k]
             r["_sheet"] = name
-        out.extend(recs)
+        out.extend(r for r in recs if any(v for k, v in r.items() if not k.startswith("_")))
     return out
 
 

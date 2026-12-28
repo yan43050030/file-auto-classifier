@@ -135,7 +135,7 @@ def test_old_tidied_file_upgraded_keeps_marks(tmp_path, monkeypatch):
             ws.cell(i, j).value = v
     ws.cell(2, 1).fill = PatternFill('solid', fgColor='FFFF00')
     ws.append(['我的备注'])
-    width = ws.column_dimensions['F'].width
+    ws.column_dimensions['F'].width, marked = 33, ws['F1'].value
     wb.save(d / '工商银行流水.xlsx')
     f = str(d / '工商银行流水.xlsx')
     assert not OA.is_current(f)
@@ -144,8 +144,9 @@ def test_old_tidied_file_upgraded_keeps_marks(tmp_path, monkeypatch):
     assert col(wb, '本方卡号') == [C2, C1, C2, C1, C2, None]
     ws = wb['整理后流水']
     assert [ws.cell(2, j).fill.fgColor.rgb[-6:] for j in (3,)] == ['FFFF00']
-    assert ws.cell(7, 3).value == '我的备注' and ws.column_dimensions['H'].width == width
-    assert ws.auto_filter.ref.startswith('A1:J')
+    assert ws.cell(7, 3).value == '我的备注' 
+    j = next(c.column_letter for c in ws[1] if c.value == marked)
+    assert ws.column_dimensions[j].width == 33 and ws.auto_filter.ref.startswith(f'A1:{ws.cell(1, ws.max_column).column_letter}')
     assert '透视表' in wb.sheetnames and wb.sheetnames.count('整理后流水') == 1
     assert OA.is_current(f) and A._job_tidy(f, str(d))[0] == 'kept'
     assert A._strip_generated((d / '工商银行流水.xlsx').read_bytes())
