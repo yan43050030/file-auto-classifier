@@ -52,14 +52,14 @@ def main(ci: Path) -> None:
     part = _extract(bl, r"^_BANKS = \[", r"^def norm_name")
     (DST / "bankname.py").write_text(
         HEADER + '"""银行名称归一(摘自 Case Intel branch_lib.canonical_bank,不含数据库部分)。"""\n'
-        "from __future__ import annotations\n\nimport re\nimport unicodedata\nfrom typing import Optional\n\n"
+        "from __future__ import annotations\n\nimport re\nimport unicodedata\nfrom functools import lru_cache\nfrom typing import Optional\n\n"
         + part.rstrip() + "\n", "utf-8")
 
     rl = (svc / "fund_review" / "rules.py").read_text("utf-8")
     part = _extract(rl, r"^_ORG_WORDS = ", r"^# 企业名称")
     (DST / "names.py").write_text(
         HEADER + '"""人名 / 单位名判断(摘自 Case Intel fund_review.rules)。"""\n'
-        "from __future__ import annotations\n\nimport re\n\n" + part.rstrip() + "\n", "utf-8")
+        "from __future__ import annotations\n\nimport re\nfrom functools import lru_cache\n\n" + part.rstrip() + "\n", "utf-8")
 
     # 农历换算 + 特殊日期 / 特定金额(账户汇总「可疑交易」页粗筛节日转账用,与资金审查同一套)
     lu = (svc / "lunar.py").read_text("utf-8")
@@ -81,7 +81,7 @@ def main(ci: Path) -> None:
     part = _extract(mf, r"^_KW_FEE = ", r"^def _norm_name")
     (DST / "fundwords.py").write_text(
         HEADER + '"""资金性质关键词(摘自 Case Intel flow_analysis.money_follow,不含数据库部分)。"""\n'
-        "from __future__ import annotations\n\nimport re\nfrom typing import Optional\n\n"
+        "from __future__ import annotations\n\nimport re\nfrom functools import lru_cache\nfrom typing import Optional\n\n"
         "from . import acct_norm as _acct_norm\n\n" + part.rstrip() + "\n", "utf-8")
     fk = (svc / "fund_kinds.py").read_text("utf-8")
     fk = fk.replace("from backend.services.flow_analysis.money_follow import", "from .fundwords import")

@@ -14,7 +14,7 @@ import traceback
 
 from .util import unique_path, safe_folder_name, long_path, delete_to_trash, sha1_of, retry_io
 from .password import PasswordManager, load_password_candidates
-from .idcard import find_ids
+from .idcard import find_ids, tidy_name_ids
 from .rules import Rule, match_rules
 from .intelligent import detect_names, build_name_id_map, IntelligentMatcher
 from .company import build_company_map, CompanyMatcher, known_names_from_files
@@ -411,12 +411,16 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             return False
         if opts.dedup:
             try:
-                key = (folder, sha1_of(src))
-                if key in seen_hashes:
+                from .samecontent import no_data, same_source
+                seen = seen_hashes.setdefault((folder, digest or sha1_of(src)), [])
+                who = [w for w in parse_folder(folder) if w]
+                blank = bool(seen) and no_data(src, who)
+                twin = next((s for s in seen if same_source((fname, unit or ''), s, blank, who)), None)
+                if twin:
                     summary['dedup_skipped'] += 1
-                    tee(f'  [去重] {fname} 与 {seen_hashes[key]} 内容相同,跳过')
+                    tee(f'  [去重] {fname} 与 {twin[0]} 内容相同,跳过')
                     return False
-                seen_hashes[key] = fname
+                seen.append((fname, unit or ''))
             except Exception:
                 pass
         ckey, kick, kept = '', 'new', ''
@@ -424,7 +428,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             from .kickdup import HOW_FMT, HOW_SAME
             from .accounts import COPY_DIR
             try:
-                kick, kept, ckey = kicker.check(folder, src, digest)
+                kick, kept, ckey = kicker.check(folder, src, digest, fname, unit or '')
             except Exception as e:
                 tee(f'  [提示] {fname} 查重出错,按新文件存放:{e}')
                 kick = 'new'
@@ -449,7 +453,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         lib.record(folder, unit or '', fname, digest, cat, sub == BUCKET_EMPTY,
                    rel, auto_folder=auto, ckey=ckey)
         if kicker is not None:
-            kicker.added(folder, digest, ckey, rel)
+            kicker.added(folder, digest, ckey, rel, fname, unit or '')
             if kick == 'copy':
                 summary['kicked_copy'] = summary.get('kicked_copy', 0) + 1
                 tee(f'  [重复] {fname} 和「{kept}」内容相同(格式 / 标记不同),放进「{os.path.dirname(rel)}」')
@@ -617,6 +621,19 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             label_of[fp] = _label_unit(unit, os.path.relpath(os.path.dirname(fp), root))
             loose_root[fp] = root
 
+        # 文件名里写得不规整的证号先整理好(带空格、和日期连着、错一位……),后面各步按整理后的名字认;
+        # 存放时仍用原来的文件名
+        known_ids = {i for p in opts.roster.persons for i in p.ids} | set(lib.by_code)
+        known_ids.update(i for _fp, f, _u in all_files for i in find_ids(f))
+        tidy_of = {}
+        for fp, f, _u in all_files:
+            got_id = tidy_name_ids(f, known_ids)
+            if got_id[0] != f or got_id[1]:
+                tidy_of[fp] = got_id
+        if tidy_of:
+            tee(f'有 {len(tidy_of)} 个文件名里的证号写得不规整(带空格、和别的数字连着、错一位……),已按能认出的证号归。')
+        match_files = [(fp, tidy_of[fp][0] if fp in tidy_of else f, u) for fp, f, u in all_files]
+
         # 内容匹配对"名单 + 智能识别 + 证号兜底"都有用,不再要求名单非空
         use_content = opts.content_match
         use_split = opts.split_excel
@@ -633,7 +650,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         # ---- 3.5 智能识别 ----
         imatch = None
         if opts.intelligent:
-            detected = detect_names(all_files,
+            detected = detect_names(match_files,
                                     min_freq=opts.intelligent_min_freq,
                                     exclude=opts.intelligent_exclude,
                                     log=tee)
@@ -645,24 +662,26 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                     known_names.add(a)
             for d in detected:
                 known_names.add(d['name'])
-            n2i, i2n = build_name_id_map(all_files, known_names, log=tee)
+            n2i, i2n = build_name_id_map(match_files, known_names, log=tee)
             detected_only = {d['name'] for d in detected}
             imatch = IntelligentMatcher(opts.roster, n2i, i2n, detected_only)
 
         # ---- 3.6 企业识别:公司名称 ↔ 统一社会信用代码 ----
         cmatch = None
         if opts.auto_company:
-            n2c, c2n = build_company_map(all_files,
+            n2c, c2n = build_company_map(match_files,
                                          exclude=opts.intelligent_exclude,
                                          log=tee)
             cmatch = CompanyMatcher(
                 n2c, c2n, exclude=opts.intelligent_exclude,
-                known_names=known_names_from_files(all_files,
+                known_names=known_names_from_files(match_files,
                                                    opts.intelligent_exclude))
 
         plan = []
+        id_off = 0
         for i, (fp, fname, unit) in enumerate(all_files, 1):
             ck()
+            mname, id_note, odd_id = tidy_of.get(fp, (fname, '', ''))
             progress('classify', i, len(all_files))
 
             # 每个文件的内容文本只提取一次,各级匹配复用
@@ -673,14 +692,16 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                     _text_cache.append(extract_text(fp) if use_content else '')
                 return _text_cache[0]
 
-            persons = opts.roster.match(fname)
+            persons = opts.roster.match(mname)
             via = '文件名'
-            if not persons and len(opts.roster) > 0 and ctx_of.get(fp):
+            # 文件名里写着别人的 18 位证号:按证号归,不再按所在文件夹 / 正文里的姓名猜
+            other_id = not persons and opts.auto_id and (odd_id or any(len(i) == 18 for i in find_ids(mname)))
+            if not persons and not other_id and len(opts.roster) > 0 and ctx_of.get(fp):
                 # 文件名里没人名(如只写「工商银行」):看所在文件夹 / 压缩包名,只认唯一的一个人
                 cp = opts.roster.match(ctx_of[fp])
                 if len(cp) == 1:
                     persons, via = cp, '所在文件夹/压缩包名'
-            if not persons and use_content and len(opts.roster) > 0:
+            if not persons and not other_id and use_content and len(opts.roster) > 0:
                 text = get_text()
                 if text:
                     persons = opts.roster.match(text)
@@ -692,7 +713,9 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                                          [p.folder for p in persons],
                                          persons, via))
                     continue
-                doubt = _roster_doubt(persons, via, fname, opts.copy_to_each)
+                doubt = _roster_doubt(persons, via, mname, opts.copy_to_each)
+                if via == '文件名' and any(i in mname and i not in fname for i in persons[0].ids):
+                    doubt = doubt or id_note
                 if len(persons) > 1 and not opts.copy_to_each:
                     persons = persons[:1]
                 pi = PlanItem(fp, fname, unit, 'place',
@@ -702,13 +725,13 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 continue
             # 智能识别:name↔ID 映射(先按文件名,再按内容兜底)
             if imatch is not None:
-                m = imatch.match(fname)
+                m = imatch.match(mname)
                 if m is None and use_content:
                     m = imatch.match_content(get_text())
                 if m:
                     folder, sm_via = m
                     pi = PlanItem(fp, fname, unit, 'place', [folder], via=sm_via)
-                    pi.doubt = _DOUBT_VIA.get(sm_via, '')
+                    pi.doubt = _DOUBT_VIA.get(sm_via, '') or (id_note if '证' in sm_via else '')
                     plan.append(pi)
                     continue
             # 高级分类规则(名单/智能识别未命中 → 按文件类型/大小/时间/自定义字符/正则)
@@ -720,17 +743,17 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                     continue
             # 文件名里的线索优先于正文:证号 → 企业 → 正文证号 → 正文企业
             if opts.auto_id:
-                ids = find_ids(fname)
+                ids = find_ids(mname) or ([odd_id] if odd_id else [])
                 if ids:
                     pi = PlanItem(fp, fname, unit, 'place', [safe_folder_name(ids[0])], via='身份证号')
-                    pi.doubt = _id_doubt(ids)
+                    pi.doubt = id_note or _id_doubt(ids)
                     plan.append(pi)
                     continue
             if cmatch is not None:
-                m = cmatch.match(fname)
+                m = cmatch.match(mname)
                 if m:
                     pi = PlanItem(fp, fname, unit, 'place', [m[0]], via=m[1])
-                    more = cmatch.others(fname)
+                    more = cmatch.others(mname)
                     if more:
                         pi.doubt = f'文件名里有几家企业,只放到了第一家,另有:{"、".join(more[:3])}'
                     plan.append(pi)
@@ -769,8 +792,14 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 pi.doubt = _DOUBT_VIA['所在文件夹/压缩包名']
                 plan.append(pi)
                 continue
+            if not opts.auto_id and find_ids(mname):
+                id_off += 1
             plan.append(PlanItem(fp, fname, unit, 'place', ['未分类'],
                                  via='未分类'))
+        if id_off:
+            summary['id_off'] = id_off
+            tee(f'[提醒] 未分类里有 {id_off} 个文件名写着身份证号,但「自动识别身份证号」关着,所以没归。'
+                '到「设置」里打开,再点一次「认领未分类」就会放到人。')
 
         # ---- 3.9 疑似空值:小文件且无实质内容 → 此人目录下单独子文件夹 ----
         if opts.empty_detect:
@@ -887,7 +916,8 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 tee('  (按原来的文件夹结构保存;确认新分的没问题后,可手动删除备份文件夹。)')
 
         # ---- 5.5 「未分类」里的开户信息 / 流水 → 按户名证号、账号卡号放到人 ----
-        if opts.auto_claim and opts.unit_mode == 'category' and summary.get('unclassified') and \
+        if opts.auto_claim and opts.unit_mode == 'category' and \
+                (summary.get('unclassified') or (opts.auto_id and _uncls_with_ids(opts.out_dir))) and \
                 os.path.isdir(long_path(os.path.join(opts.out_dir, '未分类'))):
             ck()
             _auto_claim(opts, tee, stats, summary, flow_touched)
@@ -1090,18 +1120,24 @@ def _roster_with_library(roster, lib):
     return Roster(list(roster.persons) + extra), len(extra)
 
 
+def _uncls_with_ids(out_dir):
+    """以前归档留在「未分类」、文件名里写着证号的文件(旧版本认不出的)。"""
+    from . import claim
+    return bool(claim.files_with_ids(out_dir))
+
+
 def _auto_claim(opts, tee, stats, summary, flow_touched):
     """按开户信息把「未分类」里的表格放到人:同一人的开户信息、这家银行和别家银行的流水
     (账号 / 卡号对得上)都进他的「银行流水」。拿不准的(一份里有几个人、同名分不清)留在未分类。"""
     from . import claim
     try:
-        pl = claim.plan(opts.out_dir, log=tee)
+        pl = claim.plan(opts.out_dir, log=tee, by_name=opts.auto_id)
     except Exception as e:
         tee(f'[提示] 未分类里的开户信息 / 流水没能自动认领:{e}')
         return
     if not pl['items']:
         return
-    tee(f'\n「未分类」里认出 {len(pl["items"])} 份开户信息 / 流水的主人,放到对应的人:')
+    tee(f'\n「未分类」里认出 {len(pl["items"])} 份文件的主人,放到对应的人:')
     moved, touched = claim.apply(opts.out_dir, pl, log=tee)
     if not moved:
         return
@@ -1114,8 +1150,10 @@ def _auto_claim(opts, tee, stats, summary, flow_touched):
             stats[it['folder']] = stats.get(it['folder'], 0) + 1
             summary['doubts'].append({
                 'fname': os.path.basename(it['src']), 'unit': '', 'target': it['folder'],
-                'new_name': os.path.basename(it['src']), 'via': '按开户信息认领',
-                'reason': '原本没认出是谁,按' + it['basis'] + '放到这个人', 'category': CAT_FLOW})
+                'new_name': os.path.basename(it['src']),
+                'via': '按文件名证号认领' if it.get('by_name') else '按开户信息认领',
+                'reason': '原本没认出是谁,按' + it['basis'] + '放到这个人',
+                'category': it.get('category') or CAT_FLOW})
     summary['unclassified'] = max(0, summary.get('unclassified', 0) - moved)
     for d in touched:
         flow_touched.add(os.path.basename(d))
@@ -1230,7 +1268,10 @@ def _target_name(fname, unit, folder, opts, label_unit=None):
             who_name, who_code = parse_folder(folder)
             if who_code and len(who_code) == 18 and who_code[:17].isdigit():
                 extra.append(who_code[:6] + who_code[8:17])     # 15 位老证号写法
-        name, date = shorten_name(fname, who_name, who_code, extra)
+        if folder == '未分类' and re.search(r'\d{15}', fname):
+            pass                       # 没认出是谁、又写着长号码:原名照留,免得把证号当文号精简掉
+        else:
+            name, date = shorten_name(fname, who_name, who_code, extra)
     if label and opts.unit_mode in ('category', 'prefix'):
         name = f'【{label}】{name}'
     return name, label, date

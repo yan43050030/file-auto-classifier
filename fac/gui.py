@@ -1208,7 +1208,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             QMessageBox.information(self, '认领未分类', f'归档库里没有「未分类」文件夹:\n{d or "(没填)"}')
             return
         self._begin_job()
-        self.lbl_result.setText('正在读「未分类」里的表格……')
+        self.lbl_result.setText('正在读「未分类」里的文件……')
 
         def work():
             try:
@@ -1230,16 +1230,16 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             self._on_accounts_done(d, idle)
             why = '\n'.join(f'  · {os.path.basename(x["rel"])}:{x["why"]}' for x in pl['left'][:15])
             QMessageBox.information(self, '认领未分类',
-                                    f'「未分类」里看了 {pl["scanned"]} 份表格,没有能认出是谁的。'
+                                    f'「未分类」里看了 {pl["scanned"]} 份文件,没有能认出是谁的。'
                                     + (f'\n\n{why}' if why else ''))
             return
         dlg = self._dialog('认领「未分类」:放到人', 980, 600)
         lay = QVBoxLayout(dlg)
         lay.addWidget(self._hint(
-            f'看了「未分类」里 {pl["scanned"]} 份表格。下面勾选的会移到那个人的「银行流水」里(归档记录跟着更新,'
+            f'看了「未分类」里 {pl["scanned"]} 份文件。下面勾选的会移到那个人的文件夹里(归档记录跟着更新,'
             '整理过的流水原件一起挪),移完给这些人重新清洗(账户汇总表、整理页、透视表)。'
             '开户信息同一人(证号相同,没证号时户名相同)放一个文件夹;流水按账号 / 卡号对上开户信息,'
-            '其次看流水里写的证号、户名。不确定的去掉勾选即可。'))
+            '其次看流水里写的证号、户名;内容认不出的,按文件名里的身份证号。不确定的去掉勾选即可。'))
         t = self._claim_tree = QTreeWidget()
         t.setHeaderLabels(['文件', '类型', '认出是谁', '依据', '放到'])
         t.setRootIsDecorated(False)
@@ -1254,7 +1254,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             t.setColumnWidth(j, w)
         lay.addWidget(t, 1)
         if pl['left']:
-            lay.addWidget(QLabel(f'<b>留在「未分类」的表格({len(pl["left"])} 份)</b>'))
+            lay.addWidget(QLabel(f'<b>留在「未分类」的({len(pl["left"])} 份)</b>'))
             lt = QTreeWidget()
             lt.setHeaderLabels(['文件', '原因'])
             lt.setRootIsDecorated(False)
@@ -1843,7 +1843,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             res = dict(res, tidied=0)
         if res.get('kind') == 'claim':
             msg = (f'从「未分类」移出 {res.get("moved", 0)} 份,放到 {res.get("people", 0)} 个人员/企业;'
-                   f'留在未分类 {len(res.get("left") or [])} 份表格。\n' + msg)
+                   f'留在未分类 {len(res.get("left") or [])} 份。\n' + msg)
         if res['tidied']:
             msg += f',新整理流水 {res["tidied"]} 份(原件在「流水原件」)'
         if res.get('skipped'):
@@ -2249,7 +2249,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                     '<p><b>银行流水清洗</b>(右边可取消勾选):每人的银行流水做账户汇总表,'
                     '并在流水文件里加「整理后流水」「对手透视」和可拖动的「透视表」;理财等反复买进赎回不算收支。</p>'
                     '<p><b>人员信息表</b>(右边可取消勾选):从开户信息、户籍、工商登记、通讯录这类表格里摘出'
-                    '姓名、证件号、手机号、住址、工作单位、职业、性别、出生日期,单位的信用代码、法定代表人、联系人、邮箱;'
+                    '姓名、证件号、手机号、住址、工作单位、职业,单位的信用代码、法定代表人、联系人、邮箱;'
                     '每人一行(手机号、住址去重,注明来源),另有逐条明细和「号码反查」'
                     '(同一个手机号 / 住址登记在几个人名下)。在别人材料里出现的家属、法定代表人等单独列为关联人。</p>'
                     '<p><b>以后</b>:收到新材料,拖进来再点「开始归档」,并进同一个归档库,导入过的自动跳过,'

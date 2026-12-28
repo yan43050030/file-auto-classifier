@@ -22,6 +22,51 @@ _TEXT = ('.txt', '.csv', '.htm', '.html', '.xml', '.json', '.md')
 SUPPORTED = _EXCEL + _XLS + _TEXT + ('.docx', '.pdf')
 
 
+_COPY_MARK = re.compile(r'副本|copy|[(（]\d+[)）]|已核|核查|核实|标注|标记|备份|另存', re.I)
+
+
+def _bank_of(name, unit, who):
+    """文件名(其次来源单位)里写的银行;都没写返回 ''。"""
+    from .flowcore.bankname import canonical_bank
+    for t in (os.path.splitext(name or '')[0], unit or ''):
+        for w in who:
+            t = t.replace(w, ' ')
+        t = re.sub(r'[\d_\-—()（）【】\[\].,，、]+', ' ', t)
+        for piece in t.split():                   # 逐段看,免得把前面的字也算进银行名
+            b = canonical_bank(piece)
+            if b:
+                return b
+    return ''
+
+
+def _same_bank(a, b):
+    return a == b or a.endswith(b) or b.endswith(a)
+
+
+def no_data(path, who=()):
+    """像不像「没数据」的反馈(只有表头、写着查无记录……)。拿不准的算有数据。"""
+    from .emptyfile import empty_reason
+    r = empty_reason(path, max_bytes=200 * 1024, keywords=who)
+    return bool(r) and not r.startswith(('小于', '正文几乎没有'))
+
+
+def same_source(a, b, empty, who=()):
+    """两份内容相同的文件是不是同一家反馈的(是才算重复)。a、b:(文件名, 来源单位)。
+
+    文件名或来源单位写着不同的银行 → 不是;没数据的反馈各家都长一个样,还要文件名相同、来源也对得上才算。"""
+    from .library import unit_key
+    who = [w for w in who if w and len(w) >= 2]
+    ba, bb = _bank_of(*a, who), _bank_of(*b, who)
+    if ba and bb and not _same_bank(ba, bb):
+        return False
+    if not empty:
+        return True
+
+    def norm(n):
+        return re.sub(r'[\s_\-—()（）【】.]+', '', _COPY_MARK.sub('', os.path.splitext(n or '')[0]))
+    return norm(a[0]) == norm(b[0]) and (bool(ba and bb) or unit_key(a[1]) == unit_key(b[1]))
+
+
 def _h(parts):
     h = hashlib.sha1()
     for p in parts:

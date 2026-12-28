@@ -526,10 +526,12 @@ class TasksMixin:
             rows.append(('需要核对', f'<span style="color:#B45309;">{len(summary["doubts"])} 个</span>'
                          '不是靠名单或证号直接认出的(按文件夹名推测、内容里找到的……),清单在反馈核对表第二页', None))
         if summary.get('claimed'):
-            rows.append(('按开户信息认领', f'{summary["claimed"]} 份原本认不出是谁的开户信息 / 流水,按开户信息的'
+            rows.append(('从未分类认领', f'{summary["claimed"]} 份原本认不出是谁的,按文件名里的证号、开户信息的'
                          '户名证号、卡号放进了对应的人(同一人的开户信息和各家银行流水在一起)', None))
         if unc:
-            rows.append(('未分类', f'<span style="color:#DC2626;">{unc} 个</span>认不出是谁',
+            rows.append(('未分类', f'<span style="color:#DC2626;">{unc} 个</span>认不出是谁'
+                         + (f'(其中 {summary["id_off"]} 个文件名有身份证号,但「自动识别身份证号」关着,请到设置里打开)'
+                            if summary.get('id_off') else ''),
                          ('打开 / 认领…', self._unclassified_menu)))
         if summary.get('account_summaries'):
             rows.append(('账户汇总表', f'{len(summary["account_summaries"])} 份:每人「银行流水」里的'

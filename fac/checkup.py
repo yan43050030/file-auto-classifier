@@ -162,7 +162,7 @@ def inspect(path, pw_path='', log=None):
                     files['untidied'].append(f)
     unc = os.path.join(root, UNCLS)
     if (not persons or root == path) and os.path.isdir(long_path(unc)):
-        from .claim import _uncls_files
+        from .claim import _uncls_files, candidates
         tables = _uncls_files(root)
         for f in tables:
             nc = os.path.normcase(f)
@@ -170,7 +170,7 @@ def inspect(path, pw_path='', log=None):
                 files['pending'].append(f)
             elif not _is_tidied_path(f) and _maybe_flow(f, len(tables)):
                 files['unc_tidy'].append(f)
-        files['claim'] = tables
+        files['claim'] = candidates(root)
     files['stale'] = stale
     files['dup_other'] = _ledger_dups(root, [_person_of(root, path)] if root != path else None, set(files['dup']))
     # 同一份流水放进了不同的人的文件夹(交易内容完全相同):只提示,不动 —— 放在谁名下要你定
@@ -245,8 +245,8 @@ def inspect(path, pw_path='', log=None):
         (ex_why or '') + ':重新摘录姓名、证件号、手机号、住址、工作单位,单位的信用代码、法定代表人、联系人……',
         '人员信息表是最新的' if root == path else '只看一个人时不检查')
     add('claim', len(files['claim']), '认领「未分类」',
-        f'「未分类」里有 {len(files["claim"])} 份表格:按开户信息的户名 / 证件号 / 卡号认出是谁,'
-        '放到那个人的「银行流水」 —— 会先列清单给你确认', '「未分类」里没有表格')
+        f'「未分类」里有 {len(files["claim"])} 份文件:按开户信息的户名 / 证件号 / 卡号、文件名里的身份证号认出是谁,'
+        '放到那个人 —— 会先列清单给你确认', '「未分类」里没有能认领的文件')
     if cross:
         tip = ';'.join('、'.join(f'{_person_of(root, f)}/{os.path.basename(f)}' for f in g[:3]) for g in cross[:2])
         out.append({'key': 'dup_cross', 'n': len(cross), 'title': '同一份流水放进了不同的人的文件夹',
@@ -267,6 +267,8 @@ def _ledger_dups(root, only, skip):
     """归档记录里同一人名下内容相同的文件(字节相同,或记过的内容摘要相同):留最早的,其余列出。
     返回 [(路径, 留下的那份相对路径, 判断)]。"""
     from .kickdup import HOW_FMT, HOW_SAME, _in_copy_dir
+    from .library import parse_folder
+    from .samecontent import no_data, same_source
     if not os.path.isfile(os.path.join(root, LEDGER_NAME)):
         return []
     seen, out = {}, []
@@ -277,17 +279,23 @@ def _ledger_dups(root, only, skip):
         full = os.path.join(root, st['path'])
         if not os.path.isfile(long_path(full)) or os.path.normcase(full) in skip:
             continue
+        who = [w for w in parse_folder(st['folder'] or '') if w]
+        me = (st.get('name') or os.path.basename(st['path']), st.get('unit') or '')
+        keys = [(kind, k) for kind, k in (('s', st.get('sha1')), ('c', st.get('ckey'))) if k]
         hit = None
-        for kind, k in (('s', st.get('sha1')), ('c', st.get('ckey'))):
-            if k and (st['folder'], kind, k) in seen:
-                hit = (seen[(st['folder'], kind, k)], HOW_SAME if kind == 's' else HOW_FMT)
-                break
+        for kind, k in keys:
+            cands = seen.get((st['folder'], kind, k))
+            if cands:
+                blank = st['empty'] or no_data(full, who)
+                kept = next((p for p, src in cands if same_source(me, src, blank, who)), None)
+                if kept:
+                    hit = (kept, HOW_SAME if kind == 's' else HOW_FMT)
+                    break
         if hit:
             out.append((full, hit[0], hit[1]))
             continue
-        for kind, k in (('s', st.get('sha1')), ('c', st.get('ckey'))):
-            if k:
-                seen[(st['folder'], kind, k)] = st['path']
+        for kind, k in keys:
+            seen.setdefault((st['folder'], kind, k), []).append((st['path'], me))
     return out
 
 

@@ -100,12 +100,18 @@ def skipped_note(res):
     return ';'.join(parts)
 
 
+def _row_key(v):
+    """行号排序用:一个工作簿有几张流水表时,后面的表行号是「表名!行号」这样的字符串。"""
+    sheet, _, n = str(v if v is not None else '').rpartition('!')
+    return sheet, int(n) if n.isdigit() else 0, n
+
+
 def rows_from_records(res, bank='', raw_cols=()):
     """SP.ParseResult → 透视数据的行(按时间排好)。raw_cols 给了就在后面接上原表行号和原表这些列。"""
     from .flowcore import fund_kinds as FK
     own = {o['account']: o for o in res.meta.get('own_accounts') or []}
     out = []
-    for r in sorted(res.records, key=lambda r: (r['tx_date'], r.get('tx_time') or '', r['row_no'])):
+    for r in sorted(res.records, key=lambda r: (r['tx_date'], r.get('tx_time') or '', _row_key(r.get('row_no')))):
         amt = Decimal(str(r['amount']))
         oa = r.get('own_account') or ''
         o = own.get(oa) or {}

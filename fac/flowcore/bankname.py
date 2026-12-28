@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 from typing import Optional
 
 _BANKS = [
@@ -32,6 +33,7 @@ _LOCAL_BANK = re.compile(r"([一-龥]{2,20}?(?:农村商业银行|农村合作�
                          r"信用合作联社|农村信用社|信用社|村镇银行|商业银行|银行))")
 
 
+@lru_cache(maxsize=50_000)
 def canonical_bank(text: Optional[str]) -> Optional[str]:
     t = unicodedata.normalize("NFKC", str(text or "")).replace(" ", "")
     if not t:

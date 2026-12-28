@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Optional
 
 from . import acct_norm as _acct_norm
@@ -60,7 +61,10 @@ def _wtxt(text: str) -> str:
 
 
 def _has(text: str, kws) -> bool:
-    return any(k in text for k in kws)
+    for k in kws:                      # 每笔流水要判断几十次，直接循环比 any(生成器) 快几倍
+        if k in text:
+            return True
+    return False
 
 
 def _norm_acct(s: Optional[str]) -> str:

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 
 # 币种代码：数字（ISO 4217）或字母；后面可再跟钞汇标志
 _CUR = {"156": "CNY", "CNY": "CNY", "RMB": "CNY",
@@ -37,6 +38,11 @@ def split_suffix(s: str) -> tuple[str, str]:
 
 def norm_acct(s: str) -> str:
     """账号归一：去掉人民币后缀（外币后缀保留，免得和人民币户混成一个）、空格横杠，只留字母数字和打码星号。"""
+    return _norm(s if isinstance(s, str) else str(s or ""))
+
+
+@lru_cache(maxsize=200_000)            # 同一批账号在流水里反复出现，算一次就够
+def _norm(s: str) -> str:
     base, cur = split_suffix(s)
     t = base if cur == "CNY" else unicodedata.normalize("NFKC", str(s or ""))
     return re.sub(r"[^0-9A-Za-z*]", "", t).upper()

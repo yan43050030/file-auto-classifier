@@ -14,7 +14,7 @@ import re
 
 from .accounts import (FLOW_SUB, SUMMARY_PREFIX, UNCLS, _SKIP_DIRS, _is_tidied_path, _read, plan_folder)
 from .company import valid_uscc
-from .idcard import valid_id18
+from .idcard import id15_to_18, valid_id15, valid_id18
 from .library import LEDGER_NAME
 from .util import long_path
 
@@ -329,13 +329,35 @@ def collect(root, log=print, progress=None, cancel=None, notes=None):
         for rec in got:
             if rec['name'] or rec['id'] or rec['phones'] or rec['address']:
                 recs.append(rec)
+    _merge_people(recs)
+    _mark_thin(recs)
     if progress:
         progress('人员信息完成', len(jobs), len(jobs))
     log(f'人员信息表:看了 {len(jobs)} 份表格(银行开户信息 {n_bank} 份,其他登记表 {n_other} 份),'
-        f'摘出 {len(recs)} 条。')
+        f'摘出 {count(recs)} 条。')
     for n in notes:
         log(f'  [提示] {n}')
     return recs
+
+
+_SUBSTANCE = ('bank', 'branch', 'account', 'card', 'phones', 'address', 'work', 'job', 'legal', 'contact', 'email',
+              'open_date', 'status')
+
+
+def _mark_thin(recs):
+    """除了姓名、证件号只摘到性别 / 出生日期的登记(出入境、车辆这类表里很多):不单独占一条(thin)。
+    这个人没有别的登记时留一条;性别、出生日期、出现在谁的材料里照样并进「按人汇总」。"""
+    solid = {_who(r) for r in recs if any(r[k] for k in _SUBSTANCE)}
+    for r in recs:
+        if any(r[k] for k in _SUBSTANCE):
+            continue
+        who = _who(r)
+        r['thin'] = who in solid
+        solid.add(who)
+
+
+def count(recs):
+    return sum(1 for r in recs if not r.get('thin'))
 
 
 def _source_of(path):
@@ -351,6 +373,97 @@ def _clean_addr(v):
 
 
 def _who(rec):
+    return rec.get('who') or _who_raw(rec)
+
+
+def _id18(pid):
+    """有效的身份证号(15 位升成 18 位)或信用代码;打了码的、别的证件返回 ''。"""
+    pid = (pid or '').upper()
+    if valid_id15(pid):
+        return id15_to_18(pid)
+    return pid if valid_id18(pid) or valid_uscc(pid) else ''
+
+
+def _masked_fits(masked, full):
+    """「张*」「1101**********2336」这种打了码的,和完整的对不对得上。"""
+    if '*' not in masked or '*' in full:
+        return False
+    return bool(re.fullmatch('.*'.join(re.escape(x) for x in re.split(r'\*+', masked)), full))
+
+
+def _merge_people(recs):
+    """同一个人在各份文件里登记得不一样(有的没写证号、证号打了码、15 位老号,有的还在「未分类」):并成一个人,
+    写进 rec['who']。证号相同的直接并;证号没写全的,要姓名对得上、而且手机号 / 账号 / 邮箱 / 地址也有相同的才并,
+    只是同名的不并。"""
+    from .address import group as addr_group
+    from .library import parse_folder
+    same = addr_group([r['address'] for r in recs if r['address']], strict=True)
+    info = {}
+    for r in recs:
+        who = _who_raw(r)
+        x = info.setdefault(who, {'ids': set(), 'odd': set(), 'names': set(), 'keys': set(), 'folder': False})
+        name, pid = r['name'], r['id']
+        if who == r['person']:
+            x['folder'] = True
+            fname, fid = parse_folder(who)
+            name, pid = name or fname, pid or fid
+        if pid:
+            (x['ids'] if _id18(pid) else x['odd']).add(_id18(pid) or pid)
+        if name:
+            x['names'].add(re.sub(r'\s', '', name))
+        x['keys'].update(('p', re.sub(r'\D', '', v)) for v in r['phones'])
+        x['keys'].update(('a', a) for a in (r['account'], r['card']) if a)
+        if r['email']:
+            x['keys'].add(('e', r['email'].lower()))
+        if r['address'] and re.search(r'\d', r['address']):
+            x['keys'].add(('d', same[r['address']]))
+    parent = {w: w for w in info}
+
+    def find(w):
+        while parent[w] != w:
+            w = parent[w]
+        return w
+
+    def join(a, b):
+        a, b = find(a), find(b)
+        if a != b:
+            # 有自己文件夹的优先当代表,其次是有完整证号的
+            a, b = sorted((a, b), key=lambda w: (not info[w]['folder'], not info[w]['ids'], '(未分类)' in w, w))
+            parent[b] = a
+            for k in ('ids', 'odd', 'names', 'keys'):
+                info[a][k] |= info[b][k]
+
+    by_id = {}
+    for w, x in list(info.items()):
+        for i in sorted(x['ids']):
+            if i in by_id:
+                join(by_id[i], w)
+            by_id.setdefault(i, w)
+
+    def names_fit(a, b):
+        return bool(a & b) or any(_masked_fits(m, n) or _masked_fits(n, m) for m in a for n in b)
+    by_key = {}
+    for w, x in info.items():
+        for k in x['keys']:
+            by_key.setdefault(k, []).append(w)
+    for ws in by_key.values():
+        ws = sorted({find(w) for w in ws}, key=lambda w: (not info[w]['ids'], w))
+        for w in ws:
+            if info[find(w)]['ids']:
+                continue                       # 有完整证号的不靠姓名并
+            hits = {find(o) for o in ws if find(o) != find(w) and names_fit(info[find(o)]['names'], info[find(w)]['names'])
+                    and all(_masked_fits(m, i) for m in info[find(w)]['odd'] if '*' in m for i in info[find(o)]['ids'])}
+            sure = {h for h in hits if info[h]['ids']}
+            if len(sure) == 1:                 # 对得上几个有证号的人时分不清,不并
+                join(sure.pop(), w)
+            elif not sure:
+                for h in sorted(hits):
+                    join(h, w)
+    for r in recs:
+        r['who'] = find(_who_raw(r))
+
+
+def _who_raw(rec):
     """按人归并的键:记录就是这个文件夹的人 → 文件夹名;是表里出现的别的人(家属、法定代表人……)→ 单独一行。"""
     from .library import parse_folder
     name, pid = rec['name'], rec['id']
@@ -382,13 +495,14 @@ def _src(r):
 
 def summarize(recs):
     """→ (people rows, reverse rows)。"""
+    from .library import parse_folder
     people = {}
     for r in recs:
         who = _who(r)
         p = people.setdefault(who, {'names': [], 'ids': [], 'banks': [], 'accts': [], 'phones': {}, 'address': {},
                                     'work': {}, 'job': {}, 'legal': {}, 'contact': {}, 'email': {}, 'gender': [],
                                     'birth': [], 'n': 0, 'in': [], 'own': False})
-        p['n'] += 1
+        p['n'] += not r.get('thin')
         if r['person'] and who == r['person']:
             p['own'] = True
         elif r['person'] and r['person'] not in p['in']:
@@ -411,6 +525,14 @@ def summarize(recs):
                 if src not in lst:
                     lst.append(src)
 
+    from .address import group as addr_group
+    for p in people.values():                 # 同一个人的地址:写法不同的并成写得最全的那个
+        same, merged = addr_group(p['address']), {}
+        for v, src in p['address'].items():
+            lst = merged.setdefault(same[v], [])
+            lst.extend(s for s in src if s not in lst)
+        p['address'] = merged
+
     def fmt(d):
         # 登记来源多的排前面
         return '\n'.join(f'{v}({"、".join(b)})' for v, b in sorted(d.items(), key=lambda kv: -len(kv[1])))
@@ -421,28 +543,117 @@ def summarize(recs):
         kind = _kind_of(name, pid)
         if not p['own'] and not who.startswith('(未分类)'):
             kind = f'关联{kind or "人"}'
-        rows.append([who, kind, '、'.join(p['names']), '、'.join(p['ids']), fmt(p['phones']), fmt(p['address']),
-                     fmt(p['work']), fmt(p['job']), fmt(p['legal']), fmt(p['contact']), fmt(p['email']),
+        rows.append([who, kind, '、'.join(p['names']), '、'.join(p['ids']), fmt(p['work']), fmt(p['job']),
+                     fmt(p['phones']), fmt(p['address']), fmt(p['legal']), fmt(p['contact']), fmt(p['email']),
                      '、'.join(p['gender']), '、'.join(p['birth']), len(p['banks']), '、'.join(p['banks']),
                      len(p['accts']), p['n'], '、'.join(p['in'])])
     rev = []
     for key, label in (('phones', '手机号 / 电话'), ('address', '地址'), ('email', '邮箱'), ('work', '工作单位')):
         idx = {}
+        same = addr_group([v for p in people.values() for v in p[key]], strict=True) if key == 'address' else {}
         for who, p in people.items():
+            if who == '(未分类)':              # 没写姓名、证号,不知道是谁的,不能算一个人
+                continue
             for v, banks in p[key].items():
+                v = same.get(v, v)
                 k = re.sub(r'[\s-]', '', v)
-                idx.setdefault(k, {'v': v, 'who': {}})['who'].setdefault(who, banks)
+                got = idx.setdefault(k, {'v': v, 'who': {}})['who'].setdefault(who, [])
+                got.extend(b for b in banks if b not in got)
         for k, x in sorted(idx.items()):
             if len(x['who']) >= 2:
-                rev.append([label, x['v'], len(x['who']),
-                            '\n'.join(f'{w}({"、".join(b)})' for w, b in x['who'].items())])
+                rev.append([label, x['v'], len(x['who']), '\n'.join(x['who']),
+                            '\n'.join(f'{parse_folder(w)[0] or w}:{"、".join(b)}' for w, b in x['who'].items())])
     rev.sort(key=lambda r: (r[0], -r[2]))
     return rows, rev
 
 
-HEAD_SUM = ['人员 / 企业', '类型', '姓名 / 名称', '证件号 / 信用代码', '手机号 / 电话(来源)', '地址(来源)',
-            '工作单位(来源)', '职业(来源)', '法定代表人 / 负责人', '联系人', '邮箱', '性别', '出生日期',
+HEAD_SUM = ['人员 / 企业', '类型', '姓名 / 名称', '证件号 / 信用代码', '工作单位(来源)', '职业(来源)',
+            '手机号 / 电话(来源)', '地址(来源)', '法定代表人 / 负责人', '联系人', '邮箱', '性别', '出生日期',
             '银行数', '银行', '账号卡号数', '信息条数', '出现在谁的材料里']
+
+
+HEAD_DETAIL = ['人员 / 企业', '姓名 / 名称', '证件号 / 信用代码', '工作单位', '职业', '来源', '银行', '开户网点',
+               '账号', '卡号', '手机号 / 电话', '地址', '法定代表人 / 负责人', '联系人', '邮箱', '性别', '出生日期',
+               '开户日期', '账户状态', '所在文件夹', '来源文件', '工作表', '行号']
+
+
+def detail_rows(recs):
+    """「逐条明细」页的行(和 HEAD_DETAIL 对应);案件数据包的 登记明细.csv 也用它。"""
+    return [[_who(r), r['name'], r['id'], r['work'], r['job'], r.get('source', ''), r['bank'], r['branch'],
+             r['account'], r['card'], '、'.join(r['phones']), r['address'], r['legal'], r['contact'], r['email'],
+             r['gender'], r['birth'], r['open_date'], r['status'], r['person'] or UNCLS, r['file'],
+             r.get('sheet', ''), r['row']]
+            for r in sorted((r for r in recs if not r.get('thin')),
+                            key=lambda r: (_who(r).startswith('(未分类)'), _who(r), r['bank'], r['open_date']))]
+
+
+def _grid(ws):
+    """整张表(表头和数据,空格子也算)加细表格线。"""
+    from openpyxl.styles import Border, Side
+    line = Side(style='thin', color='A6A6A6')
+    box = Border(top=line, bottom=line, left=line, right=line)
+    for row in ws.iter_rows(min_row=1, max_row=ws.max_row, max_col=ws.max_column):
+        for c in row:
+            c.border = box
+
+
+_NOT_IN_XLSX = ('性别', '出生日期')      # 人员信息表里不列(案件数据包照样有,Case Intel 要用)
+NOTE = '备注'
+
+
+def _trim(head, rows):
+    keep = [j for j, h in enumerate(head) if h not in _NOT_IN_XLSX]
+    return [head[j] for j in keep], [[r[j] for j in keep] for r in rows]
+
+
+def _old_notes(path):
+    """旧表「按人汇总」里填过的备注:{人员 / 企业: 备注}。没有旧表、旧版没有这一列的返回 {}。"""
+    from openpyxl import load_workbook
+    if not os.path.isfile(long_path(path)):
+        return {}
+    try:
+        wb = load_workbook(long_path(path), read_only=True, data_only=True)
+    except Exception:
+        return {}
+    out = {}
+    try:
+        rows = wb['按人汇总'].iter_rows(values_only=True)
+        head = list(next(rows))
+        j = head.index(NOTE)
+        for r in rows:
+            if j < len(r) and r[0] and r[j] not in (None, ''):
+                out[str(r[0])] = str(r[j])
+            elif r[0] and str(r[0]).startswith(_LOST):       # 上次就已经不在表里的人,接着留
+                who, _, note = str(r[0])[len(_LOST):].partition(':')
+                out[who] = note
+    except (KeyError, ValueError, StopIteration):
+        pass
+    finally:
+        wb.close()
+    return out
+
+
+_LOST = '以前填的备注(这个人现在不在表里)— '
+
+
+def _match_notes(notes, whos):
+    """旧备注对到现在的行:先按名称,文件夹改了名的按证号。返回 ({名称: 备注}, 对不上的)。"""
+    from .library import parse_folder
+    by_code = {}
+    for w in whos:
+        code = parse_folder(w)[1]
+        if code:
+            by_code.setdefault(_id18(code) or code, w)
+    got, lost = {}, {}
+    names = set(whos)
+    for who, note in notes.items():
+        code = parse_folder(who)[1]
+        w = who if who in names else by_code.get(_id18(code) or code) if code else None
+        if w is None:
+            lost[who] = note
+        else:
+            got[w] = f'{got[w]}\n{note}' if w in got else note
+    return got, lost
 
 
 def write(root, recs, out_path=None, notes=()):
@@ -451,59 +662,74 @@ def write(root, recs, out_path=None, notes=()):
     from .flowcore import quick_tools as QT
     out_path = out_path or os.path.join(root, OUT_NAME)
     rows, rev = summarize(recs)
+    remarks, lost = _match_notes(_old_notes(out_path), [r[0] for r in rows])
+    head, rows = _trim(HEAD_SUM, rows)
+    head.append(NOTE)
+    rows = [r + [remarks.get(r[0], '')] for r in rows]
     wb = Workbook()
     ws = wb.active
     ws.title = '按人汇总'
-    ws.append(HEAD_SUM)
+    ws.append(head)
     rel_fill = PatternFill('solid', fgColor='F3F4F6')
     for r in rows:
         ws.append(r)
         if str(r[1]).startswith('关联'):
             for c in ws[ws.max_row]:
                 c.fill = rel_fill
-    wrap = {5, 6, 7, 8, 9, 10, 11, 15, 18}
+    wrap = {j for j, h in enumerate(head, 1) if '来源' in h or h in ('法定代表人 / 负责人', '联系人', '邮箱', '银行',
+                                                                '出现在谁的材料里', NOTE)}
     QT._style(ws, text_cols={4}, wrap_cols=wrap, max_width=60)
     for row in ws.iter_rows(min_row=2):
         for c in row:
             c.alignment = Alignment(vertical='top', wrap_text=c.column in wrap)
+    ws.column_dimensions[ws.cell(1, len(head)).column_letter].width = 30
     ws.freeze_panes = 'C2'
+    _grid(ws)
     ws.append([])
     ws.append(['说明:本人 / 本企业在前;灰底的「关联人 / 关联单位」是在他们材料里出现的别的人(家属、法定代表人、联系人等),'
-               '「出现在谁的材料里」写明出处。括号里是信息来源(登记的银行或反馈单位)。'])
+               '「出现在谁的材料里」写明出处。括号里是信息来源(登记的银行或反馈单位)。'
+               '最后一列「备注」给你自己填,重新生成这张表时会带过来;请只在「备注」列填写,别的列会重新生成。'])
     ws.cell(ws.max_row, 1).font = Font(color='666666')
+    for who, note in lost.items():
+        ws.append([f'{_LOST}{who}:{note}'])
     for n in notes:
         ws.append([f'没有摘录的大表:{n}。需要的话请直接打开原文件看'])
         ws.cell(ws.max_row, 1).font = Font(color='B45309')
 
     wd = wb.create_sheet('逐条明细')
-    wd.append(['人员 / 企业', '姓名 / 名称', '证件号 / 信用代码', '来源', '银行', '开户网点', '账号', '卡号',
-               '手机号 / 电话', '地址', '工作单位', '职业', '法定代表人 / 负责人', '联系人', '邮箱', '性别', '出生日期',
-               '开户日期', '账户状态', '所在文件夹', '来源文件', '工作表', '行号'])
-    for r in sorted(recs, key=lambda r: (_who(r).startswith('(未分类)'), _who(r), r['bank'], r['open_date'])):
-        wd.append([_who(r), r['name'], r['id'], r.get('source', ''), r['bank'], r['branch'], r['account'], r['card'],
-                   '、'.join(r['phones']), r['address'], r['work'], r['job'], r['legal'], r['contact'], r['email'],
-                   r['gender'], r['birth'], r['open_date'], r['status'], r['person'] or UNCLS, r['file'],
-                   r.get('sheet', ''), r['row']])
-    QT._style(wd, text_cols={3, 7, 8, 9}, wrap_cols={10}, max_width=50)
+    head, details = _trim(HEAD_DETAIL, detail_rows(recs))
+    wd.append(head)
+    for r in details:
+        wd.append(r)
+    QT._style(wd, text_cols={3, 9, 10, 11}, wrap_cols={4, 12}, max_width=50)
     wd.freeze_panes = 'C2'
+    _grid(wd)
     if rows:
         wd.auto_filter.ref = wd.dimensions
 
     wr = wb.create_sheet('号码反查')
-    wr.append(['类型', '号码 / 地址 / 单位', '出现在几个人名下', '人员(来源)'])
+    wr.append(['类型', '号码 / 地址 / 单位', '出现在几个人名下', '人员 / 企业(一行一个)', '各自登记在哪(银行 / 文件)'])
     for r in rev:
         wr.append(r)
     if not rev:
-        wr.append(['', '没有发现同一个手机号、地址、邮箱或工作单位登记在不同人名下', '', ''])
-    QT._style(wr, text_cols={2}, wrap_cols={4}, max_width=60)
+        wr.append(['', '没有发现同一个手机号、地址、邮箱或工作单位登记在不同人名下', '', '', ''])
+    QT._style(wr, text_cols={2}, wrap_cols={2, 4, 5}, max_width=60)
     for row in wr.iter_rows(min_row=2):
-        row[3].alignment = Alignment(vertical='top', wrap_text=True)
+        for c in row:
+            c.alignment = Alignment(vertical='top', wrap_text=c.column in (2, 4, 5))
+    _grid(wr)
     wr.append([])
-    wr.append(['说明:工作单位相同是常见的(同事),手机号、住址相同更值得注意;以登记时为准,可能已经过时。'])
+    wr.append(['说明:工作单位相同是常见的(同事),手机号、住址相同更值得注意;以登记时为准,可能已经过时。'
+               '同一个人登记在几份文件里只算一个人;省市没写全、「一号楼」和「1号楼」这类写法不同的地址算同一个。'])
     wr.cell(wr.max_row, 1).font = Font(color='666666')
     tmp = out_path + '.tmp'
     wb.save(long_path(tmp))
-    os.replace(long_path(tmp), long_path(out_path))
+    try:
+        os.replace(long_path(tmp), long_path(out_path))
+    except PermissionError:
+        os.remove(long_path(tmp))
+        raise PermissionError(f'{os.path.basename(out_path)} 可能正在 Excel 里打开,这次没有更新;关掉后重做一次即可,'
+                              '填过的备注都还在') from None
     if os.path.dirname(os.path.abspath(out_path)) == os.path.abspath(root):
         for old in OLD_NAMES:
             try:
@@ -545,8 +771,8 @@ def run(root, log=print, progress=None, cancel=None):
         log('没有读到人员信息(姓名、证件号、手机号、地址……),没有生成人员信息表。')
         return {'kind': 'extract', 'out': '', 'people': 0, 'records': 0, 'reverse': 0}
     out, n, nrev = write(root, recs, notes=notes)
-    log(f'已生成人员信息表:{out}({n} 个人员 / 单位,{len(recs)} 条信息,号码反查 {nrev} 条)')
-    return {'kind': 'extract', 'out': out, 'people': n, 'records': len(recs), 'reverse': nrev}
+    log(f'已生成人员信息表:{out}({n} 个人员 / 单位,{count(recs)} 条信息,号码反查 {nrev} 条)')
+    return {'kind': 'extract', 'out': out, 'people': n, 'records': count(recs), 'reverse': nrev}
 
 
 # ---------- 粗筛「生日转账」用:本人和家属 ----------

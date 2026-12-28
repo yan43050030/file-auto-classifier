@@ -36,6 +36,12 @@ MAX_TOTAL = 300 * 1024 * 1024
 # ═══════════════════════════════════════════════════════════
 # 列分类（整理、清洗共用）
 # ═══════════════════════════════════════════════════════════
+def _row_key(n):
+    """原表行号的排序键：多个工作表的文件里，第一张表是数字，其余是「表名!行号」，两种不能直接比大小。"""
+    sheet, _, row = str(n).rpartition("!")
+    return sheet, int(row) if row.isdigit() else 0
+
+
 def _n(h: str) -> str:
     return re.sub(r"[\s_（）()【】\[\]:：/\\\-]+", "", str(h or "")).lower()
 
@@ -214,7 +220,7 @@ def stats_from_parsed(parsed: list[Parsed]) -> dict:
                 nums[SP._norm_acct(n)] = a.key
     rows, tot = [], defaultdict(Decimal)
     for a in accts.values():
-        rs = sorted(a.rows, key=lambda r: (r["tx_date"], r["tx_time"] or "", r["row_no"]))
+        rs = sorted(a.rows, key=lambda r: (r["tx_date"], r["tx_time"] or "", _row_key(r["row_no"])))
         s = defaultdict(Decimal)
         cnt = defaultdict(int)
         rt_kinds = defaultdict(lambda: defaultdict(Decimal))
@@ -443,7 +449,7 @@ def quick_clean(files: list[tuple[str, bytes]]) -> tuple[bytes, dict]:
     cols = [h for h in extra_cols if col_vals[h] and h not in const]
     order = {g: i for i, g in enumerate(_KEEP_GROUPS)}
     cols.sort(key=lambda h: (order.get(group_of(h), 99), extra_cols.index(h)))
-    recs.sort(key=lambda x: (x[0]["tx_date"], x[0]["tx_time"] or "", x[1], x[0]["row_no"]))
+    recs.sort(key=lambda x: (x[0]["tx_date"], x[0]["tx_time"] or "", x[1], _row_key(x[0]["row_no"])))
 
     from openpyxl import Workbook
     wb = Workbook()

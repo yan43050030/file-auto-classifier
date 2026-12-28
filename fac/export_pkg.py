@@ -9,6 +9,8 @@
   交易.csv           每人全部交易,已跨文件去重(和账户汇总、流水查看同一口径),附来源文件和行号
   可疑交易.csv       粗筛结果(和账户汇总表「可疑交易」页同一套规则、同样的门槛)
   文件情况.csv       每份文件的识别情况:笔数、余额对得上几笔、收支方向从哪来、认列来源、重复情况
+  登记明细.csv       每条登记一行(和《人员信息表.xlsx》「逐条明细」同一套,前面加了人员文件夹)
+  归档文件.csv       归档库里每份材料一行:归档编号、sha1、来源单位、资料类型、有没有计入流水
   疑似重复.csv       模糊去重判为同一笔、只算了一次的交易,两边的文件和行号
 只读归档库,不改动任何文件。数据包里有流水和身份信息,请和归档库一样保管。
 """
@@ -30,6 +32,65 @@ def _w(path, head, rows):
         for r in rows:
             w.writerow(['' if v is None else str(v) for v in r])
     return len(rows)
+
+
+FILE_HEAD = ['人员文件夹', '归档编号', 'sha1', '来源单位', '资料类型', '文件名', '归档路径', '情况', '说明']
+
+
+def _norm(rel):
+    return os.path.normcase(os.path.normpath(rel))
+
+
+def _file_rows(lib, recs, used):
+    """归档文件.csv:归档记录里还在的文件,加上手动放进来、没有记录的(编号留空)。"""
+    from .accounts import COPY_DIR, DUP_KIND, FLOW_SUB, is_generated
+    from .doctype import CAT_OTHER
+    from .emptyfile import BUCKET_EMPTY
+    from .library import Library, SPECIAL_FOLDERS, UNCLS_DIR
+    from .util import long_path, sha1_of
+    opened = {_norm(r['file']) for r in recs if r.get('source') == '银行开户信息'}
+    L = Library(lib)
+    items, seen = [], set()
+    for rid, st in L.current_files().items():
+        rel = _norm(st['path'])
+        if st['gone'] or rel in seen or (st['folder'] in SPECIAL_FOLDERS and st['folder'] != UNCLS_DIR) \
+                or not os.path.isfile(long_path(os.path.join(lib, st['path']))):
+            continue
+        seen.add(rel)
+        items.append((st['folder'], rid, st.get('sha1') or '', st['unit'], st['name'], st['path']))
+    for folder in sorted(L.existing) + [UNCLS_DIR]:
+        for root, dirs, files in os.walk(long_path(os.path.join(lib, folder))):
+            dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
+            for f in sorted(files):
+                rel = os.path.relpath(os.path.join(root, f), long_path(lib))
+                if f.startswith(('~$', '.')) or is_generated(rel) or _norm(rel) in seen:
+                    continue
+                try:
+                    items.append((folder, '', sha1_of(os.path.join(root, f)), '', f, rel))
+                except OSError:
+                    continue
+    out = []
+    for folder, rid, sha, unit, name, path in items:
+        parts = path.replace('\\', '/').split('/')
+        kind = next((k for k in (FLOW_SUB, BUCKET_EMPTY) if k in parts[1:-1]), CAT_OTHER)
+        fi = used.get(_norm(path))
+        why = ''
+        fkind = (fi or {}).get('kind', '')
+        if COPY_DIR in parts[1:-1] or fkind == DUP_KIND:
+            state = '重复副本'
+        elif kind == BUCKET_EMPTY:
+            state = '疑似空值'
+        elif fkind == '交易流水' and fi.get('ok') and fi.get('rows'):
+            state = '已计入流水'
+        elif fkind == '开户信息' or _norm(path) in opened:
+            state = '开户信息'
+        elif kind == FLOW_SUB:
+            state = '未计入'
+            why = ((fi or {}).get('error') or ';'.join((fi or {}).get('warnings') or [])) or '没有认出交易'
+        else:
+            state = '其他资料'
+        out.append([folder, rid, sha, unit, kind, name, '/'.join(parts), state, why])
+    return out
 
 
 def export(lib, out_dir=None, log=print, progress=None, cancel=None):
@@ -54,6 +115,10 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
     people_rows, _rev = IE.summarize(recs) if recs else ([], [])
     n_people = _w(os.path.join(out, '人员.csv'), IE.HEAD_SUM, people_rows)
 
+    det_head = ['人员文件夹'] + IE.HEAD_DETAIL
+    j = IE.HEAD_DETAIL.index('所在文件夹')
+    n_detail = _w(os.path.join(out, '登记明细.csv'), det_head, [[r[j]] + r for r in IE.detail_rows(recs)])
+
     # 2. 每人的账户、交易、可疑交易、文件情况
     acc_head = ['人员文件夹', '银行', '户名', '账号', '卡号', '币种', '情况', '起始日期', '截止日期', '笔数',
                 '收入', '支出', '当前余额', '余额日期', '来源文件']
@@ -68,6 +133,7 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
                '推断不出方向笔数', '认列', '与其他文件重叠(未重复计算)', '其中模糊判定', '文件内完全相同行组数', '说明']
     fz_head = ['人员文件夹', '留下的文件', '行号', '没算的文件', '行号', '本方账号', '日期', '时间(两边)', '金额',
                '对方户名', '对方账号', '余额(两边)']
+    used = {}                 # 归档库里的相对位置 → 这份流水文件的识别情况
     acc_rows, tx_rows, sus_rows, fq_rows, fz_rows = [], [], [], [], []
     try:
         folders = sorted(f for f in Library(lib).existing if f not in SPECIAL_FOLDERS)
@@ -105,7 +171,10 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
         for s in d['suspicious']:
             sus_rows.append([f, s['kind'], s['date'], s['time'], s['own'], s['dir'], f"{s['amount']:.2f}",
                              s['counterpart'], s['cp_account'], s['remark'], s['why'], s['file'], s['row']])
+        paths = {os.path.basename(p): p for p in A.flow_files(os.path.join(lib, f, A.FLOW_SUB))}
         for fi in d['files']:
+            if paths.get(fi['file']):
+                used[_norm(os.path.relpath(paths[fi['file']], lib))] = fi
             q = fi.get('quality') or {}
             fq_rows.append([f, fi['file'], fi.get('kind', ''), '计入' if fi.get('ok') else '未计入',
                             fi.get('rows', ''), q.get('balance_ok', ''), q.get('balance_checked', ''),
@@ -116,8 +185,11 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
             fz_rows.append([f, z['kept_file'], z['kept_row'], z['file'], z['row'], z['account'], z['date'],
                             z['time'], z['amount'], z['counterpart'], z['cp_account'], z['balance']])
 
+    file_rows = _file_rows(lib, recs, used)
     counts = {
         '人员.csv': n_people,
+        '登记明细.csv': n_detail,
+        '归档文件.csv': _w(os.path.join(out, '归档文件.csv'), FILE_HEAD, file_rows),
         '账户.csv': _w(os.path.join(out, '账户.csv'), acc_head, acc_rows),
         '交易.csv': _w(os.path.join(out, '交易.csv'), tx_head, tx_rows),
         '可疑交易.csv': _w(os.path.join(out, '可疑交易.csv'), sus_head, sus_rows),
@@ -136,7 +208,7 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
                   '可疑交易只是粗筛,不下结论。',
                   '交易.csv 后几列(交易类型(原)……原表各列(JSON))是识别结果的原样字段,'
                   'Case Intel「从归档库导入 → 导入案件数据包」直接用它们入库,不用再解析原始流水。'],
-        'columns': {'人员.csv': IE.HEAD_SUM, '账户.csv': acc_head, '交易.csv': tx_head, '可疑交易.csv': sus_head,
+        'columns': {'人员.csv': IE.HEAD_SUM, '登记明细.csv': det_head, '归档文件.csv': FILE_HEAD, '账户.csv': acc_head, '交易.csv': tx_head, '可疑交易.csv': sus_head,
                     '文件情况.csv': fq_head, '疑似重复.csv': fz_head},
     }
     with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8') as fp:
