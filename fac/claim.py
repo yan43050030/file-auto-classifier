@@ -5,6 +5,8 @@
 - 开户信息:取户名、证件号码,同一人(证号相同;没证号时户名相同)归到一个文件夹;
 - 银行流水:本方账号 / 卡号对得上某人的开户信息(未分类里的或归档库里已有的)→ 放到那个人;
   对不上账号的,流水里写了证件号按证号,只写了户名的按户名(户名在归档库里唯一才并入);
+- 文件名里写着身份证号的(任何格式,包括图片、PDF):内容里认不出是谁的,按文件名里的证号放到那个人,
+  再分 银行流水 / 其他数据 / 疑似空值;文件名里有几个人证号的不动;
 - 一份文件里有几个人的(开户信息列了好几个人、流水里几个账户分属不同的人)不动,列出原因;
 - 先出清单(plan),确认后再移动(apply):归档记录跟到新位置,整理过的流水原件一起挪走。
 """
@@ -40,13 +42,45 @@ def _good_id(s):
     return s if re.fullmatch(r'\d{17}[\dX]|\d{15}|[0-9A-Z]{18}', s) else ''
 
 
-def _uncls_files(root):
+def files_with_ids(root):
+    """「未分类」里文件名写着证号的文件(任何格式):[(路径, 证号, 要核对的原因)]。几个不同证号的不算。"""
+    from .idcard import find_ids, id15_to_18, tidy_name_ids
+    files = _uncls_files(root, any_type=True)
+    if not files:
+        return []
+    lib = Library(root)
+    # 存放时文件名可能精简过:以归档记录里的原文件名为准
+    orig = {os.path.normcase(os.path.normpath(st['path'])): st['name']
+            for st in lib.current_files().values() if not st['gone'] and st['name']}
+    names = {p: orig.get(os.path.normcase(os.path.relpath(p, long_path(root)))) or os.path.basename(p) for p in files}
+    known = set(lib.by_code) | {i for n in names.values() for i in find_ids(n)}
+    out = []
+    for p in files:
+        name, note, odd = tidy_name_ids(names[p], known)
+        ids = find_ids(name)
+        if len({id15_to_18(i) if len(i) == 15 else i for i in ids}) == 1:
+            if all(len(i) == 15 for i in ids):
+                note = '文件名里是 15 位号码,也可能是账号、单据号'
+            out.append((p, next((i for i in ids if len(i) == 18), ids[0]), note))
+        elif odd and not ids:
+            out.append((p, odd, note))
+    return out
+
+
+def candidates(root):
+    """可以试着认领的文件:表格,加上文件名里写着证号的其他文件。"""
+    tables = _uncls_files(root)
+    have = set(tables)
+    return tables + [p for p, _i, _n in files_with_ids(root) if p not in have]
+
+
+def _uncls_files(root, any_type=False):
     unc = os.path.join(root, UNCLS)
     out = []
     for r, dirs, files in os.walk(long_path(unc)):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith('.'))
         for f in sorted(files):
-            if f.startswith(('~$', '.', SUMMARY_PREFIX)) or not f.lower().endswith(SHEET_EXTS):
+            if f.startswith(('~$', '.', SUMMARY_PREFIX)) or not (any_type or f.lower().endswith(SHEET_EXTS)):
                 continue
             out.append(os.path.join(r, f))
     return out
@@ -79,8 +113,9 @@ def _library_accounts(root, log):
     return acc
 
 
-def plan(root, log=print):
-    """返回 {'items': [...], 'left': [...], 'people': {...}}。
+def plan(root, log=print, by_name=True):
+    """by_name:内容认不出的,按文件名里的证号认。
+    返回 {'items': [...], 'left': [...], 'people': {...}}。
     item:{'src', 'rel', 'kind'(银行流水 / 开户信息), 'name', 'id', 'basis', 'folder', 'dest'}
     left:{'rel', 'why'} —— 看过但留在未分类的表格(认不出、或一份里有几个人)。"""
     files = _uncls_files(root)
@@ -147,8 +182,8 @@ def plan(root, log=print):
 
     lib = Library(root)
     lib_acct = _library_accounts(root, log)
-    layout_cat = any(os.path.isdir(long_path(os.path.join(root, n, FLOW_SUB)))
-                     for n in lib.existing)
+    layout_cat = any(os.path.isdir(long_path(os.path.join(root, n, sub)))
+                     for n in lib.existing for sub in (FLOW_SUB, '其他数据', '疑似空值'))
     if not lib.existing:
         layout_cat = True
     folder_of = {}
@@ -228,8 +263,41 @@ def plan(root, log=print):
         why = '流水里没写户名 / 证号,账号也对不上任何开户信息' if not names else \
             f'流水里有几个户名({"、".join(sorted(names))}),没动'
         left.append({'rel': rel, 'why': why})
+    n_seen = len(files)
+    if by_name:
+        named = files_with_ids(root)
+        done = {it['src'] for it in items}
+        n_seen = len(set(files) | {p for p, _i, _n in named})
+        got = set()
+        for path, pid, note in named:
+            if path in done:
+                continue
+            fold = lib.resolve(pid)
+            cat, sub = _bucket(path, fold)
+            nm = parse_folder(fold)[0] if fold != pid else ''
+            rel = os.path.relpath(path, root)
+            items.append({'src': path, 'rel': rel, 'kind': cat, 'name': nm, 'id': pid, 'folder': fold,
+                          'basis': '文件名里的证号' + (f'({note})' if note else ''), 'by_name': True, 'category': sub,
+                          'dest_dir': os.path.join(root, fold, sub) if layout_cat else os.path.join(root, fold)})
+            got.add(rel)
+        left = [x for x in left if x['rel'] not in got]
     items.sort(key=lambda x: (x['folder'], x['kind'] != '开户信息', x['rel']))
-    return {'items': items, 'left': left, 'lib': lib, 'scanned': len(files)}
+    return {'items': items, 'left': left, 'lib': lib, 'scanned': n_seen}
+
+
+def _bucket(path, folder):
+    """按文件名证号认领的放哪:(资料类型, 子文件夹)。和归档时同一套判断。"""
+    from .doctype import detect_category, is_bank_flow, is_pboc
+    from .emptyfile import BUCKET_EMPTY, empty_reason
+    name = os.path.basename(path)
+    m = re.match(r'【([^】]+)】', name)
+    unit = m.group(1) if m else ''
+    cat = detect_category(path, name, unit)
+    if cat == FLOW_SUB and not is_pboc(name, unit):
+        kws = [x for x in re.split(r'[_\\/]', folder) if len(x) >= 2]
+        if is_bank_flow(path, name, unit, kws) and empty_reason(path, keywords=kws):
+            return cat, BUCKET_EMPTY
+    return cat, cat
 
 
 def apply(root, the_plan, only=None, log=print):
@@ -259,7 +327,7 @@ def apply(root, the_plan, only=None, log=print):
         rid = by_path.get(os.path.normcase(os.path.normpath(it['rel'])))
         if rid:
             lib._append({'type': 'move', 'id': rid, 'path': rel_new, 'folder': it['folder'],
-                         'claimed': it['basis']})
+                         'claimed': it['basis'], 'category': it.get('category') or FLOW_SUB})
         # 整理过的流水:原件留底跟着挪(未分类/流水原件/… → 这个人/银行流水/流水原件/…)
         unc = os.path.join(root, UNCLS)
         orig_rel = os.path.relpath(src, unc)
@@ -293,7 +361,7 @@ def run(root, summary=True, tidy=True, log=print, progress=None, cancel=None, mo
     moved, touched = apply(root, pl, only, log)
     res = {'moved': moved, 'people': len(touched), 'left': pl['left'], 'summaries': [], 'tidied': 0,
            'no_flow': [], 'failed': [], 'cancelled': False, 'kind': 'claim', 'skipped': []}
-    log(f'认领未分类:移入 {moved} 份,涉及 {len(touched)} 个人员/企业;留在未分类 {len(pl["left"])} 份表格。')
+    log(f'认领未分类:移入 {moved} 份,涉及 {len(touched)} 个人员/企业;留在未分类 {len(pl["left"])} 份。')
     if touched and (summary or tidy) and accounts._available():
         items = [(p, FLOW_SUB, True) for p in touched if os.path.isdir(long_path(os.path.join(p, FLOW_SUB)))]
         try:

@@ -507,7 +507,7 @@ class ViewerMixin:
                 recs = IE.collect(lib, log=lambda *_a: None)
                 rows, _rev = IE.summarize(recs)
                 by = {}
-                for r in recs:
+                for r in (r for r in recs if not r.get('thin')):
                     by.setdefault(IE._who(r), []).append(r)
                 err = ''
             except Exception as e:  # noqa: BLE001

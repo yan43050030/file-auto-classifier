@@ -21,7 +21,8 @@ from .accounts import is_generated
 LEDGER_NAME = '归档记录.jsonl'
 # 这些是工具自己的功能文件夹,不是人员/企业
 OVER_DIR = '解压超限'
-SPECIAL_FOLDERS = {'未分类', '解压失败', '暂未解压', OVER_DIR, '原始反馈'}
+UNCLS_DIR = '未分类'
+SPECIAL_FOLDERS = {UNCLS_DIR, '解压失败', '暂未解压', OVER_DIR, '原始反馈'}
 # 结果目录顶层的工具自身文件(不是归档的材料)
 _TOOL_FILES = ('反馈核对表', '文件名对照表', '分类日志_', '整理台账_', '整理报告', '整理历史',
                '人员往来_', '待整理流水', '涉案信息摘录', '人员信息表.xlsx', '重复资料清单')
@@ -93,10 +94,12 @@ class Library:
         # 已导入文件:(对象键, 单位键, 原文件名, sha1)。对象键优先用证号/信用代码,
         # 这样用户给人员文件夹改了名(加备注)也认得出是同一人的旧文件
         self._imported = set()
+        self._paths = {}             # 记录里写着的存放位置 → (原文件名, 来源单位)
         recs = list(self._read_ledger())
         renames = {r.get('from'): r.get('to') for r in recs if r.get('type') == 'rename'}
         for rec in recs:
             if rec.get('type') == 'file':
+                self._paths[self._norm_rel(rec.get('path') or '')] = (rec.get('name') or '', rec.get('unit') or '')
                 f = rec.get('folder')
                 seen = set()
                 while f in renames and f not in seen:
@@ -107,6 +110,10 @@ class Library:
                 if rec.get('auto'):
                     # 预览里手动改归过:按"自动分类结果"也记一份,重新导入时认得出
                     self._imported.add((self._who(rec['auto']),) + k)
+
+    @staticmethod
+    def _norm_rel(rel):
+        return os.path.normcase(os.path.normpath(rel.replace('\\', '/')))
 
     @staticmethod
     def _who(folder):
@@ -206,7 +213,13 @@ class Library:
                 if os.path.getsize(long_path(dst_candidate)) == \
                         os.path.getsize(long_path(src)) and \
                         sha1_of(dst_candidate) == digest:
-                    return True, digest
+                    old = self._paths.get(self._norm_rel(os.path.relpath(dst_candidate, self.out_dir)))
+                    if old is None:
+                        return True, digest
+                    # 那个位置登记的是别家的反馈(精简后重名、内容又都是「查无记录」)→ 不算导入过
+                    from .samecontent import no_data, same_source
+                    who = [w for w in parse_folder(folder) if w]
+                    return same_source((name, unit), old, no_data(src, who), who), digest
             except OSError:
                 pass
         return False, digest
@@ -238,6 +251,7 @@ class Library:
                auto_folder='', ckey=''):
         k = (unit_key(unit), name, digest)
         self._imported.add((self._who(folder),) + k)
+        self._paths[self._norm_rel(rel_path)] = (name, unit or '')
         self._seq = getattr(self, '_seq', 0) + 1
         rec = {'type': 'file', 'id': f'{datetime.datetime.now():%Y%m%d%H%M%S%f}-{self._seq}',
                'folder': folder, 'unit': unit,
@@ -288,6 +302,9 @@ class Library:
                 if st:
                     st['path'] = rec.get('path') or st['path']
                     st['folder'] = rec.get('folder') or st['folder']
+                    if rec.get('category'):            # 认领时定了资料类型
+                        st['category'] = rec['category']
+                        st['empty'] = rec['category'] == '疑似空值'
                     st['gone'] = False
             elif t == 'gone':
                 st = state.get(rec.get('id'))

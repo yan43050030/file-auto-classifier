@@ -329,13 +329,34 @@ def collect(root, log=print, progress=None, cancel=None, notes=None):
         for rec in got:
             if rec['name'] or rec['id'] or rec['phones'] or rec['address']:
                 recs.append(rec)
+    _mark_thin(recs)
     if progress:
         progress('人员信息完成', len(jobs), len(jobs))
     log(f'人员信息表:看了 {len(jobs)} 份表格(银行开户信息 {n_bank} 份,其他登记表 {n_other} 份),'
-        f'摘出 {len(recs)} 条。')
+        f'摘出 {count(recs)} 条。')
     for n in notes:
         log(f'  [提示] {n}')
     return recs
+
+
+_SUBSTANCE = ('bank', 'branch', 'account', 'card', 'phones', 'address', 'work', 'job', 'legal', 'contact', 'email',
+              'open_date', 'status')
+
+
+def _mark_thin(recs):
+    """除了姓名、证件号只摘到性别 / 出生日期的登记(出入境、车辆这类表里很多):不单独占一条(thin)。
+    这个人没有别的登记时留一条;性别、出生日期、出现在谁的材料里照样并进「按人汇总」。"""
+    solid = {_who(r) for r in recs if any(r[k] for k in _SUBSTANCE)}
+    for r in recs:
+        if any(r[k] for k in _SUBSTANCE):
+            continue
+        who = _who(r)
+        r['thin'] = who in solid
+        solid.add(who)
+
+
+def count(recs):
+    return sum(1 for r in recs if not r.get('thin'))
 
 
 def _source_of(path):
@@ -388,7 +409,7 @@ def summarize(recs):
         p = people.setdefault(who, {'names': [], 'ids': [], 'banks': [], 'accts': [], 'phones': {}, 'address': {},
                                     'work': {}, 'job': {}, 'legal': {}, 'contact': {}, 'email': {}, 'gender': [],
                                     'birth': [], 'n': 0, 'in': [], 'own': False})
-        p['n'] += 1
+        p['n'] += not r.get('thin')
         if r['person'] and who == r['person']:
             p['own'] = True
         elif r['person'] and r['person'] not in p['in']:
@@ -421,8 +442,8 @@ def summarize(recs):
         kind = _kind_of(name, pid)
         if not p['own'] and not who.startswith('(未分类)'):
             kind = f'关联{kind or "人"}'
-        rows.append([who, kind, '、'.join(p['names']), '、'.join(p['ids']), fmt(p['phones']), fmt(p['address']),
-                     fmt(p['work']), fmt(p['job']), fmt(p['legal']), fmt(p['contact']), fmt(p['email']),
+        rows.append([who, kind, '、'.join(p['names']), '、'.join(p['ids']), fmt(p['work']), fmt(p['job']),
+                     fmt(p['phones']), fmt(p['address']), fmt(p['legal']), fmt(p['contact']), fmt(p['email']),
                      '、'.join(p['gender']), '、'.join(p['birth']), len(p['banks']), '、'.join(p['banks']),
                      len(p['accts']), p['n'], '、'.join(p['in'])])
     rev = []
@@ -440,9 +461,34 @@ def summarize(recs):
     return rows, rev
 
 
-HEAD_SUM = ['人员 / 企业', '类型', '姓名 / 名称', '证件号 / 信用代码', '手机号 / 电话(来源)', '地址(来源)',
-            '工作单位(来源)', '职业(来源)', '法定代表人 / 负责人', '联系人', '邮箱', '性别', '出生日期',
+HEAD_SUM = ['人员 / 企业', '类型', '姓名 / 名称', '证件号 / 信用代码', '工作单位(来源)', '职业(来源)',
+            '手机号 / 电话(来源)', '地址(来源)', '法定代表人 / 负责人', '联系人', '邮箱', '性别', '出生日期',
             '银行数', '银行', '账号卡号数', '信息条数', '出现在谁的材料里']
+
+
+HEAD_DETAIL = ['人员 / 企业', '姓名 / 名称', '证件号 / 信用代码', '工作单位', '职业', '来源', '银行', '开户网点',
+               '账号', '卡号', '手机号 / 电话', '地址', '法定代表人 / 负责人', '联系人', '邮箱', '性别', '出生日期',
+               '开户日期', '账户状态', '所在文件夹', '来源文件', '工作表', '行号']
+
+
+def detail_rows(recs):
+    """「逐条明细」页的行(和 HEAD_DETAIL 对应);案件数据包的 登记明细.csv 也用它。"""
+    return [[_who(r), r['name'], r['id'], r['work'], r['job'], r.get('source', ''), r['bank'], r['branch'],
+             r['account'], r['card'], '、'.join(r['phones']), r['address'], r['legal'], r['contact'], r['email'],
+             r['gender'], r['birth'], r['open_date'], r['status'], r['person'] or UNCLS, r['file'],
+             r.get('sheet', ''), r['row']]
+            for r in sorted((r for r in recs if not r.get('thin')),
+                            key=lambda r: (_who(r).startswith('(未分类)'), _who(r), r['bank'], r['open_date']))]
+
+
+def _grid(ws):
+    """整张表(表头和数据,空格子也算)加细表格线。"""
+    from openpyxl.styles import Border, Side
+    line = Side(style='thin', color='A6A6A6')
+    box = Border(top=line, bottom=line, left=line, right=line)
+    for row in ws.iter_rows(min_row=1, max_row=ws.max_row, max_col=ws.max_column):
+        for c in row:
+            c.border = box
 
 
 def write(root, recs, out_path=None, notes=()):
@@ -467,6 +513,7 @@ def write(root, recs, out_path=None, notes=()):
         for c in row:
             c.alignment = Alignment(vertical='top', wrap_text=c.column in wrap)
     ws.freeze_panes = 'C2'
+    _grid(ws)
     ws.append([])
     ws.append(['说明:本人 / 本企业在前;灰底的「关联人 / 关联单位」是在他们材料里出现的别的人(家属、法定代表人、联系人等),'
                '「出现在谁的材料里」写明出处。括号里是信息来源(登记的银行或反馈单位)。'])
@@ -476,16 +523,12 @@ def write(root, recs, out_path=None, notes=()):
         ws.cell(ws.max_row, 1).font = Font(color='B45309')
 
     wd = wb.create_sheet('逐条明细')
-    wd.append(['人员 / 企业', '姓名 / 名称', '证件号 / 信用代码', '来源', '银行', '开户网点', '账号', '卡号',
-               '手机号 / 电话', '地址', '工作单位', '职业', '法定代表人 / 负责人', '联系人', '邮箱', '性别', '出生日期',
-               '开户日期', '账户状态', '所在文件夹', '来源文件', '工作表', '行号'])
-    for r in sorted(recs, key=lambda r: (_who(r).startswith('(未分类)'), _who(r), r['bank'], r['open_date'])):
-        wd.append([_who(r), r['name'], r['id'], r.get('source', ''), r['bank'], r['branch'], r['account'], r['card'],
-                   '、'.join(r['phones']), r['address'], r['work'], r['job'], r['legal'], r['contact'], r['email'],
-                   r['gender'], r['birth'], r['open_date'], r['status'], r['person'] or UNCLS, r['file'],
-                   r.get('sheet', ''), r['row']])
-    QT._style(wd, text_cols={3, 7, 8, 9}, wrap_cols={10}, max_width=50)
+    wd.append(HEAD_DETAIL)
+    for r in detail_rows(recs):
+        wd.append(r)
+    QT._style(wd, text_cols={3, 9, 10, 11}, wrap_cols={4, 12}, max_width=50)
     wd.freeze_panes = 'C2'
+    _grid(wd)
     if rows:
         wd.auto_filter.ref = wd.dimensions
 
@@ -498,6 +541,7 @@ def write(root, recs, out_path=None, notes=()):
     QT._style(wr, text_cols={2}, wrap_cols={4}, max_width=60)
     for row in wr.iter_rows(min_row=2):
         row[3].alignment = Alignment(vertical='top', wrap_text=True)
+    _grid(wr)
     wr.append([])
     wr.append(['说明:工作单位相同是常见的(同事),手机号、住址相同更值得注意;以登记时为准,可能已经过时。'])
     wr.cell(wr.max_row, 1).font = Font(color='666666')
@@ -545,8 +589,8 @@ def run(root, log=print, progress=None, cancel=None):
         log('没有读到人员信息(姓名、证件号、手机号、地址……),没有生成人员信息表。')
         return {'kind': 'extract', 'out': '', 'people': 0, 'records': 0, 'reverse': 0}
     out, n, nrev = write(root, recs, notes=notes)
-    log(f'已生成人员信息表:{out}({n} 个人员 / 单位,{len(recs)} 条信息,号码反查 {nrev} 条)')
-    return {'kind': 'extract', 'out': out, 'people': n, 'records': len(recs), 'reverse': nrev}
+    log(f'已生成人员信息表:{out}({n} 个人员 / 单位,{count(recs)} 条信息,号码反查 {nrev} 条)')
+    return {'kind': 'extract', 'out': out, 'people': n, 'records': count(recs), 'reverse': nrev}
 
 
 # ---------- 粗筛「生日转账」用:本人和家属 ----------

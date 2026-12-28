@@ -55,10 +55,21 @@ def test_extract(tmp_path):
     rows = list(wb['按人汇总'].iter_rows(min_row=2, values_only=True))
     zs = next(r for r in rows if r[0].startswith('张三'))
     assert zs[1] == '个人' and zs[3] == '110101199001012336'
-    ph = zs[4].split('\n')
+    ph = zs[6].split('\n')
     assert ph[0].startswith('13800000001(') and set(ph[0][12:-1].split('、')) == {'中国建设银行', '中国工商银行'}
     assert ph[1:] == ['13900000002(中国工商银行)']
     assert zs[13] == 2 and zs[15] == 5 and zs[16] == 3
+    # 工作单位、职业紧跟在证件号后面;三页都有表格线(空格子也有,最下面的说明没有)
+    for name, i in (('按人汇总', 4), ('逐条明细', 3)):
+        head = [c.value for c in wb[name][1]]
+        assert head[i - 1].startswith('证件号') and head[i].startswith('工作单位') and head[i + 1].startswith('职业')
+    assert zs[4].startswith('某某公司(')
+    for name in ('按人汇总', '逐条明细', '号码反查'):
+        for row in wb[name].iter_rows(min_row=1, max_row=3):
+            assert all(c.border.left.style and c.border.right.style and c.border.top.style and c.border.bottom.style
+                       for c in row), name
+    ws = wb['按人汇总']
+    assert ws.cell(ws.max_row, 1).value.startswith('说明') and not ws.cell(ws.max_row, 1).border.left.style
     rev = list(wb['号码反查'].iter_rows(min_row=2, max_row=3, values_only=True))
     assert {r[1] for r in rev} == {'13900000002', '杭州市西湖区某街2号'} and all(r[2] == 2 for r in rev)
     assert len(list(wb['逐条明细'].iter_rows(min_row=2))) == 4
@@ -109,14 +120,36 @@ def test_generic_tables_company_and_related(tmp_path):
     rows = {r[0]: r for r in wb['按人汇总'].iter_rows(min_row=2, values_only=True) if r[0]}
     c = rows['某某科技有限公司_91110000MA01ABCD1X']
     assert c[1] == '单位' and c[8].startswith('张三(市场监管局)') and c[9].startswith('王五') and c[10].startswith('a@b.cn')
-    assert '010-62345678' in c[4] and '海淀区' in c[5]
+    assert '010-62345678' in c[6] and '海淀区' in c[7]
     z = rows['张三_110101199001012336']
-    assert z[1] == '个人' and z[11] == '男' and z[12] == '1990-01-01' and '13800000001(公安局)' in z[4]
+    assert z[1] == '个人' and z[11] == '男' and z[12] == '1990-01-01' and '13800000001(公安局)' in z[6]
     w = rows['王芳_110101199105054321']
     assert w[1] == '关联个人' and w[17] == '张三_110101199001012336'
     rev = list(wb['号码反查'].iter_rows(min_row=2, values_only=True))
     assert any(r[1] == '北京市朝阳区某路1号' and r[2] == 2 for r in rev)
     assert IE.is_stale(str(lib))[0] is False
+
+
+def test_gender_birth_only_not_listed(tmp_path):
+    """只摘到性别、出生日期的登记不单独占一条;性别、出生日期仍进「按人汇总」,没有别的登记的人留一条。"""
+    lib = tmp_path / 'lib'
+    d = lib / '张三_110101199001012336' / '其他数据'
+    d.mkdir(parents=True)
+    (lib / LEDGER_NAME).write_text('', encoding='utf-8')
+    (d / '【移民局】出入境.xlsx').write_bytes(_xlsx(
+        ['姓名', '证件号码', '性别', '出生日期'],
+        [('张三', '110101199001012336', '男', '1990-01-01')] * 3
+        + [('王芳', '110101199105054321', '女', '1991-05-05')] * 2))
+    (d / '【电信】登记.xlsx').write_bytes(_xlsx(
+        ['姓名', '证件号码', '联系电话'], [('张三', '110101199001012336', '13800000001')]))
+    res = IE.run(str(lib), log=Q)
+    from openpyxl import load_workbook
+    wb = load_workbook(res['out'])
+    det = [r for r in wb['逐条明细'].iter_rows(min_row=2, values_only=True)]
+    assert [(r[1], r[5]) for r in det] == [('张三', '电信'), ('王芳', '移民局')] and res['records'] == 2
+    rows = {r[2]: r for r in wb['按人汇总'].iter_rows(min_row=2, values_only=True) if r[2]}
+    assert rows['张三'][11:13] == ('男', '1990-01-01') and rows['张三'][16] == 1
+    assert rows['王芳'][17] == '张三_110101199001012336'
 
 
 def test_flow_like_table_not_extracted(tmp_path):
