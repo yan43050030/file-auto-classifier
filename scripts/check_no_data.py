@@ -13,7 +13,7 @@ DATA_EXT = re.compile(r'\.(xlsx|xlsm|xls|et|csv|zip|rar|7z|tar|gz|tgz|pdf|docx|d
                       re.I)
 # 本工具 / 办案中产生、可能含个人信息的文件名
 DATA_NAME = re.compile(r'名单|密码|归档记录|分类日志_|整理台账_|整理报告|整理历史|反馈核对表|文件名对照表|'
-                       r'账户汇总_|人员往来_|原文件备份_|流水原件')
+                       r'账户汇总_|流水总表_|共同对手\.|补充调取线索\.|流水组合\.json|人员往来_|原文件备份_|流水原件')
 ALLOW = ('/e2e/fixtures/', 'tests/fixtures/', 'backend/services/identity_lookup/data/')
 
 

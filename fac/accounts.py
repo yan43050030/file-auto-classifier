@@ -28,6 +28,8 @@ from decimal import Decimal, InvalidOperation
 from .util import long_path
 
 SUMMARY_PREFIX = '账户汇总_'
+BOOK_PREFIX = '流水总表_'            # 见 flow_book
+MADE = (SUMMARY_PREFIX, BOOK_PREFIX)  # 本工具在「银行流水」里生成的表,不当流水读
 TIDY_DIR = '流水整理版'          # V5.1 的整理版文件夹(旧结果,照样不读)
 TIDY_SUFFIX = '_整理'
 ORIG_DIR = '流水原件'            # 流水整理前的原件留底
@@ -47,7 +49,7 @@ _MAX_BYTES = 200 * 1024 * 1024
 def is_generated(rel_path):
     """归档库里本工具生成 / 留底的文件(账户汇总表、流水整理版、流水原件)。"""
     parts = re.split(r'[\\/]+', os.path.normpath(rel_path))
-    return any(d in parts[:-1] for d in _SKIP_DIRS) or parts[-1].startswith(SUMMARY_PREFIX)
+    return any(d in parts[:-1] for d in _SKIP_DIRS) or parts[-1].startswith(MADE)
 
 
 def _available():
@@ -64,7 +66,7 @@ def flow_files(flow_dir):
     for root, dirs, files in os.walk(long_path(flow_dir)):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith('.'))
         for f in sorted(files):
-            if f.startswith(('~$', '.', SUMMARY_PREFIX)):
+            if f.startswith(('~$', '.', *MADE)):
                 continue
             if f.lower().endswith(FLOW_EXTS):
                 out.append(os.path.join(root, f))
@@ -97,17 +99,40 @@ def _tidied_sheets(b):
         return []
 
 
-def without_pivots(b):
+def _sheet_parts(z, names):
+    """这些工作表在压缩包里的文件(xl/worksheets/sheetN.xml)。"""
+    import posixpath
+    from xml.etree import ElementTree as ET
+    ns = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id'
+    rel = {r.get('Id'): r.get('Target') or '' for r in ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))}
+    out = set()
+    for e in ET.fromstring(z.read('xl/workbook.xml')).iter():
+        if e.tag.endswith('}sheet') and e.get('name') in names and rel.get(e.get(ns)):
+            t = rel[e.get(ns)]
+            out.add(t.lstrip('/') if t.startswith('/') else posixpath.normpath(posixpath.join('xl', t)))
+    return out
+
+
+_EMPTY_SHEET = b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>'
+
+
+def without_pivots(b, empty=()):
     """去掉工作簿里的透视表定义再读:透视表带着一份全部数据的缓存,openpyxl 读它比读正文还慢。
-    只用在反正要去掉透视表的地方(只读流水内容,或透视表要重做)。"""
+    只用在反正要去掉透视表的地方(只读流水内容,或透视表要重做)。
+    empty:这些工作表反正要删,内容换成空的,省得读一遍。"""
     import io
     import zipfile
     out = io.BytesIO()
     try:
         with zipfile.ZipFile(io.BytesIO(b)) as src, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as dst:
+            blank = _sheet_parts(src, set(empty)) if empty else set()
+            rels = {n.replace('worksheets/', 'worksheets/_rels/') + '.rels' for n in blank}
             for info in src.infolist():
                 n = info.filename
-                if n.startswith(('xl/pivotTables/', 'xl/pivotCache/')):
+                if n.startswith(('xl/pivotTables/', 'xl/pivotCache/')) or n in rels:
+                    continue
+                if n in blank:
+                    dst.writestr(n, _EMPTY_SHEET)
                     continue
                 x = src.read(n)
                 if n == 'xl/workbook.xml':
@@ -129,7 +154,7 @@ def _strip_generated(b):
         return b
     import io
     import openpyxl
-    wb = openpyxl.load_workbook(io.BytesIO(without_pivots(b)))
+    wb = openpyxl.load_workbook(io.BytesIO(without_pivots(b, gen)))
     for n in gen:
         del wb[n]
     buf = io.BytesIO()
@@ -610,12 +635,34 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
     except Exception as e:          # 粗筛出错不影响汇总表本身
         if log:
             log(f'  [提示] 可疑交易粗筛出错,已跳过:{e}')
-    return {'accounts': accts, 'total': t, 'files': files, 'flow_paths': flow_paths, 'fuzzy_dups': fuzzy,
+    by_month, by_cp = _month_and_cp(parsed, accts, who_name, facts, log)
+    return {'accounts': accts, 'total': t, 'files': files, 'by_month': by_month, 'by_cp': by_cp, 'flow_paths': flow_paths, 'fuzzy_dups': fuzzy,
             'suspicious': sus, 'suspicious_counts': sus_counts,
             'parsed_by_path': by_path, 'facts': facts, 'opened': [recs for _n, recs in opened],
             'dup_paths': dup_paths, 'dup_groups': dup_groups,
             'tidy_paths': [p_ for p_ in flow_paths + dup_paths if os.path.basename(p_) not in copy_of],
             'between': r.get('between') or []}
+
+
+def _month_and_cp(parsed, accts, who_name, facts, log=None):
+    """此人全部流水(已去重)按月收支、按对手合计。"""
+    from . import flow_tags as FT
+    from .fillin import view
+    try:
+        label, recs = {}, []
+        for a in accts:
+            for n in (a['account'], a['card']):
+                if n:
+                    label.setdefault(FT.norm(n), f'{a["bank"]} {a["card"] or a["account"]}'.strip())
+        for p in parsed:
+            recs += [FT.of_record(r) for r in view(p.res, facts)[0].records if r.get('amount') is not None]
+        recs.sort(key=lambda x: (x['date'], x['time']))
+        FT.annotate(recs, [n for a in accts for n in (a['account'], a['card'])], [who_name] + [a['name'] for a in accts])
+        return FT.by_month(recs), FT.by_counterpart(recs, lambda x: label.get(FT.norm(x['own'])) or x['own'])
+    except Exception as e:          # 不影响汇总表本身
+        if log:
+            log(f'  [提示] 按月收支、对手合计没算出来:{e}')
+        return [], []
 
 
 def _dup_groups(paths, by_path, same_bytes, log=None):
@@ -684,6 +731,23 @@ COLS = [('status', '情况'), ('name', '户名'), ('bank', '银行'), ('account'
 _MONEY = {'in', 'out', 'volume', 'net', 'balance', 'open_balance', 'opening', 'max_balance',
           'min_balance', 'cash_in', 'cash_out', 'in_ext', 'out_ext', 'rt_in', 'rt_out',
           'raw_in', 'raw_out'}
+
+
+def _table_sheet(wb, title, head, rows, money, note):
+    from openpyxl.styles import Font
+    from .flowcore import quick_tools as QT
+    ws = wb.create_sheet(title)
+    ws.append(head)
+    for r in rows:
+        ws.append([QT._num(v) if j in money and v is not None else v for j, v in enumerate(r)])
+    ref = f'A1:{ws.cell(1, len(head)).column_letter}{ws.max_row}'
+    QT._style(ws, money_cols={j + 1 for j in money}, text_cols={head.index('对方账号') + 1} if '对方账号' in head else set(),
+              max_width=40)
+    ws.auto_filter.ref = ref
+    ws.append([])
+    ws.append([note])
+    ws.cell(ws.max_row, 1).font = Font(color='808080')
+    return ws
 
 
 def write_xlsx(r, path, who=''):
@@ -758,6 +822,14 @@ def write_xlsx(r, path, who=''):
     if r.get('suspicious_counts'):
         from . import suspicious
         suspicious.write_sheet(wb, r.get('suspicious') or [], r['suspicious_counts'], r['accounts'])
+
+    from . import flow_tags as FT
+    note = ('收入、支出不含理财证券定期的买进赎回和本人账户之间互转;几家银行、几个文件合在一起算,重叠的交易只算一次。')
+    for title, head, rows, money, more in (
+            ('按月收支', FT.MONTH_HEAD, r.get('by_month'), FT.MONTH_MONEY, '月末余额合计 = 各账户到这个月为止最后一笔的余额相加。'),
+            ('对手合计', FT.CP_HEAD, r.get('by_cp'), FT.CP_MONEY, '同名的合在一起,不一定是同一个人,请看对方账号。')):
+        if rows:
+            _table_sheet(wb, title, head, rows, money, note + more)
 
     if r.get('between'):
         bw = wb.create_sheet('账户之间往来')
@@ -942,7 +1014,7 @@ def tidy_file(path, flow_dir, log=None, parsed=None, pairs=None, facts=None):
         return _upgrade_in_place(path, b, flow, name, parsed, pairs, log, facts)
     facts = facts or FI.Facts()
     seen = FI.view(parsed, facts)[0] if parsed is not None else None
-    pivot_book, pv = PV.hook(b, name, _bank_of(name), parsed=seen)
+    pivot_book, pv = PV.hook(b, name, _bank_of(name), parsed=seen, own_info=_own_info(pairs))
     st = {}
 
     def on_book(wb):
@@ -993,6 +1065,10 @@ def tidy_file(path, flow_dir, log=None, parsed=None, pairs=None, facts=None):
     return 'new', dst
 
 
+def _own_info(pairs):
+    return [n for p in pairs or () for n in p[1:3] if n], [p[3] for p in pairs or () if p[3]]
+
+
 def _upgrade_in_place(path, b, flow, name, parsed, pairs, log=None, facts=None):
     """已经整理过(有「整理后流水」)的流水:整理页补本方账号、卡号,透视表补上或换成新版,其余不动。
     原件早在第一次整理时留底在 流水原件/ 里。"""
@@ -1007,7 +1083,8 @@ def _upgrade_in_place(path, b, flow, name, parsed, pairs, log=None, facts=None):
         OA.mark(wb, OA.has_unknown(seen))
     try:
         redo = not OA.is_current(b) or OA.can_fill_more(b, parsed, facts)
-        body = PV.add_pivot_to_bytes(b, flow, name, _bank_of(name), res=seen, before=add_own if redo else None)
+        body = PV.add_pivot_to_bytes(b, flow, name, _bank_of(name), res=seen, before=add_own if redo else None,
+                                     own_info=_own_info(pairs))
     except Exception as e:
         if log:
             log(f'  [提示] {name} 升级整理页 / 透视表没做成: {e}')
@@ -1186,7 +1263,7 @@ def _job_summary(person_dir, flow_sub, fill_name, summary):
     pv = r.get('parsed_by_path', {})
     jobs = [(fp, len(pv[fp].records) if fp in pv else 0, _fsize(fp))
             for fp in r['tidy_paths']]
-    light = {k: r[k] for k in ('accounts', 'total', 'files', 'between', 'flow_paths', 'fuzzy_dups', 'dup_groups')
+    light = {k: r[k] for k in ('accounts', 'total', 'files', 'between', 'flow_paths', 'fuzzy_dups', 'dup_groups', 'by_month', 'by_cp')
              if k in r}
     light['facts'] = r['facts'].data
     return out, light, jobs, logs

@@ -53,6 +53,11 @@ def main(ci: Path) -> None:
     assert "backend." not in an
     (DST / "acct_norm.py").write_text(HEADER + an, "utf-8")
 
+    ki = (svc / "known_info.py").read_text("utf-8")
+    ki = ki.replace("from backend.services.acct_norm import", "from .acct_norm import")
+    assert "backend." not in ki, "known_info 里还有未替换的 backend 依赖"
+    (DST / "known_info.py").write_text(HEADER + ki, "utf-8")
+
     bl = (svc / "branch_lib.py").read_text("utf-8")
     part = _extract(bl, r"^_BANKS = \[", r"^def norm_name")
     (DST / "bankname.py").write_text(
@@ -98,11 +103,14 @@ def main(ci: Path) -> None:
                     "from . import statement_parser as SP")
     qt = qt.replace("from backend.services import fund_kinds as FK",
                     "from . import fund_kinds as FK")
+    qt = qt.replace("from backend.services.acct_norm import", "from .acct_norm import")
+    qt = qt.replace("from backend.services.known_info import", "from .known_info import")
     # tidy_one 保存前留一个钩子:本工具在同一个工作簿里加数据透视表,省一次读写
-    t = "def tidy_one(fname: str, b: bytes, drop_mode: str = \"delete\", sort_time: bool = False) -> "
+    t = ("def tidy_one(fname: str, b: bytes, drop_mode: str = \"delete\", sort_time: bool = False,\n"
+         "             known: Optional[Known] = None) -> ")
     assert t in qt, "quick_tools.tidy_one 的签名变了,请更新 sync_flowcore.py"
-    qt = qt.replace(t, "def tidy_one(fname: str, b: bytes, drop_mode: str = \"delete\", sort_time: bool = False, "
-                       "on_book: Optional[Callable] = None, on_tables: Optional[Callable] = None) -> ")
+    qt = qt.replace(t, "def tidy_one(fname: str, b: bytes, drop_mode: str = \"delete\", sort_time: bool = False,\n"
+                       "             known: Optional[Known] = None, on_book: Optional[Callable] = None, on_tables: Optional[Callable] = None) -> ")
     i = qt.index("def tidy_one(")
     j = qt.index("    return _save(wb), report\n", i)
     qt = qt[:j] + "    if on_book is not None:\n        on_book(wb)\n" + qt[j:]
@@ -110,6 +118,13 @@ def main(ci: Path) -> None:
     a = "    if not tables:\n        return None, [{"
     k = qt.index(a, i)
     qt = qt[:k] + "    if on_tables is not None:\n        tables = on_tables(tables)\n" + qt[k:]
+    # 钩子已经挑出流水表、补好了列(跨文件的依据更全),Case Intel 自带的挑表和补全就不再做一遍
+    for a, b in (("        if r.records and not any(_n(h) in _NOT_FLOW for h in t[2]):\n",
+                  "        if r.records and (on_tables is not None or not any(_n(h) in _NOT_FLOW for h in t[2])):\n"),
+                 ("    tables = _fill_known(_with_own(tables, b, fname), parsed, known)\n",
+                  "    if on_tables is None:\n        tables = _fill_known(_with_own(tables, b, fname), parsed, known)\n")):
+        assert qt.count(a) == 1, "quick_tools.tidy_one 的写法变了,请更新 sync_flowcore.py"
+        qt = qt.replace(a, b)
     # 拆出 stats_from_parsed:本工具自己读文件、跨文件去重后再统计
     a = ("def account_stats(files: list[tuple[str, bytes]]) -> dict:\n"
          "    parsed = parse_all(files)\n")

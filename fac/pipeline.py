@@ -233,7 +233,7 @@ def _collect_inputs(inputs, auto_pw_txt, log, out_dir=None):
                 unit = _unit_from_path(parts, root_name)
                 ctx = ' '.join(parts + [root_name])
                 for f in sorted(files):
-                    if f.startswith('账户汇总_'):
+                    if f.startswith(('账户汇总_', '流水总表_')):
                         continue
                     if _is_junk(f):
                         res.junk.append((os.path.join(root, f), root_abs))

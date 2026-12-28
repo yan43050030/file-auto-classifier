@@ -226,6 +226,7 @@ def plan_tables(flow_bytes, name, tables, bank='', parsed=None, pairs=(), facts=
     """每张表 → (表名, 上方的行, 表头, 数据, 每行要补的, 识别结果);不是流水的表(账户信息、查封措施、共有权……)
     识别结果是 None。补的格子先不填进数据,升级旧文件时要按原来的样子对行。"""
     from . import fillin as FI
+    from . import flow_tags as FT
     from .flowcore import statement_parser as SP
     facts = facts or FI.Facts()
     out = []
@@ -240,6 +241,7 @@ def plan_tables(flow_bytes, name, tables, bank='', parsed=None, pairs=(), facts=
             fill_own(res, name, parsed)
             f = Finder(name, bank, pairs)
             accts, cards, why = f.columns(headers, data, res, parsed)
+            was = data
             data, fills, notes, extra = FI.plan(headers, data, res.meta.get('mapping') or {}, facts, accts, cards)
             holder_why = {}
 
@@ -256,6 +258,9 @@ def plan_tables(flow_bytes, name, tables, bank='', parsed=None, pairs=(), facts=
                         notes[i] = f'{notes[i]}、{NAME}({holder_why[k]})' if notes[i] else f'补:{NAME}({holder_why[k]})'
             if any(notes):
                 extra.append((FI.NOTE, notes))
+            side, tips = FT.side_and_tips(FI.view(res, facts)[0], headers, above, was, [n for p in pairs for n in p[1:3]],
+                                          [p[3] for p in pairs])
+            extra += [(t, v) for t, v in ((FT.SIDE, side), (FT.TIPS, tips)) if any(v) and t not in headers]
             headers = list(headers) + [t for t, _v in extra]
             data = [r + [v[i] for _t, v in extra] for i, r in enumerate(data)]
         except Exception:                 # 补不出来不影响整理
@@ -290,9 +295,18 @@ def finish_book(wb, tables, facts):
         for t in (TIDY, f'{TIDY}{suffix}'[:31]):
             if t in wb.sheetnames:
                 FI.paint(wb[t])
+                _color(wb[t])
                 break
         if res is not None:
             _redo_counterparts(wb, (f'{CPS}{suffix}'[:31], f'{CPS}-{sname}'[:31]), res, facts)
+
+
+def _color(ws):
+    from . import fillin as FI
+    from . import flow_tags as FT
+    head = {str(c.value): c.column for c in ws[1] if c.value}
+    if FT.SIDE in head:
+        FT.color(ws, head[FT.SIDE], [j for h, j in head.items() if FI.group_of(h) == '金额'], head.get(FT.TIPS))
 
 
 def _redo_counterparts(wb, titles, res, facts):
@@ -321,7 +335,7 @@ def _redo_counterparts(wb, titles, res, facts):
 
 TIDY, CPS = '整理后流水', '对手透视'
 MARK = 'FAC本方账号'                          # 写在工作簿自定义属性里:这份已经补过
-_VER = '2'                                    # 1:本方户名、账号、卡号;2:清洗账号后缀、补全、只整理流水表
+_VER = '3'                                    # 1:本方户名、账号、卡号;2:清洗账号后缀、补全、只整理流水表;3:收付、提示
 _OPEN = _VER + '?'                            # 还有写了账号没写户名的,以后知道了再补
 
 
@@ -376,7 +390,9 @@ def add_to_book(wb, flow_bytes, name, bank='', parsed=None, pairs=(), facts=None
     from collections import defaultdict, deque
     from openpyxl import Workbook
     from . import fillin as FI
+    from . import flow_tags as FT
     from .flowcore import quick_tools as QT
+    live = (FI.NOTE, FT.SIDE, FT.TIPS)           # 每次重算的列
     old = QT._tables(flow_bytes, name)
     new = plan_tables(flow_bytes, name, old, bank, parsed, pairs, facts)
     flows = [t for t in new if t[5] is not None]
@@ -422,7 +438,7 @@ def add_to_book(wb, flow_bytes, name, bank='', parsed=None, pairs=(), facts=None
             if h in head:                       # 上次就有的列:只更新说明,补空着的
                 for i, v in enumerate(vals, 2):
                     c = ws.cell(i, head.index(h) + 1)
-                    if v and v[0] and (h == FI.NOTE or FI.blank(c.value)):
+                    if v and (h in live or (v[0] and FI.blank(c.value))):
                         c.value = v[0]
                 continue
             before = [x for x in full[:j] if x in head]

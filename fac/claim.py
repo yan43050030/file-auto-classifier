@@ -15,7 +15,7 @@ import os
 import re
 import shutil
 
-from .accounts import FLOW_SUB, ORIG_DIR, UNCLS, _SKIP_DIRS, SUMMARY_PREFIX, _read, _strip_generated
+from .accounts import FLOW_SUB, ORIG_DIR, UNCLS, _SKIP_DIRS, SUMMARY_PREFIX, MADE, _read, _strip_generated
 from .library import LEDGER_NAME, Library, parse_folder
 from .util import long_path, unique_path
 
@@ -80,7 +80,7 @@ def _uncls_files(root, any_type=False):
     for r, dirs, files in os.walk(long_path(unc)):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith('.'))
         for f in sorted(files):
-            if f.startswith(('~$', '.', SUMMARY_PREFIX)) or not (any_type or f.lower().endswith(SHEET_EXTS)):
+            if f.startswith(('~$', '.', *MADE)) or not (any_type or f.lower().endswith(SHEET_EXTS)):
                 continue
             out.append(os.path.join(r, f))
     return out

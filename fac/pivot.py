@@ -20,10 +20,16 @@ PIVOT_SHEET = '透视表'
 # (列名, 类型) —— 's' 文本(可拖到行 / 列 / 筛选),'n' 数值(拖到值)
 FIELDS = [('交易日期', 's'), ('年月', 's'), ('年', 's'), ('本方户名', 's'), ('本方账户', 's'),
           ('收付', 's'), ('金额', 'n'), ('收入', 'n'), ('支出', 'n'), ('净额(收-支)', 'n'),
-          ('对手', 's'), ('对方户名', 's'), ('对方账号', 's'), ('摘要', 's'), ('交易类型', 's'), ('资金性质', 's')]
+          ('对手', 's'), ('对方户名', 's'), ('对方账号', 's'), ('摘要', 's'), ('交易类型', 's'), ('资金性质', 's'),
+          ('对手类型', 's'), ('时段', 's'), ('金额档', 's'), ('提示', 's')]
 
+# 透视表上方的筛选
+PAGES = ('资金性质', '本方账户', '对手类型', '时段', '金额档')
+TOP = len(PAGES) + 2                # 透视表表头所在的行
 
-PT_NAME = '对手资金透视'          # 透视表名;旧版(只有收付求和)叫「资金透视」,遇到就换成新版
+PT_NAME = '对手资金透视表'        # 透视表名;旧版叫「资金透视」「对手资金透视」,遇到就换成新版
+OLD_PT = ('对手资金透视', '资金透视')
+VIEW_SHEET = PIVOT_SHEET + '-概览'
 
 
 def cp_label(r):
@@ -70,7 +76,7 @@ def raw_columns(res):
     return order
 
 
-def table(res, bank=''):
+def table(res, bank='', own_info=None):
     """透视数据的 (字段, 行):前面是整理好的字段,后面是「原表行号」和原表全部列(原样,文字)。"""
     raw_cols = raw_columns(res)
     mine = {f for f, _ in FIELDS} | {'原表行号'}
@@ -84,7 +90,7 @@ def table(res, bank=''):
             n = f'{h}(原表{k})'
         used.add(n)
         fields.append((n, 's'))
-    rows = rows_from_records(res, bank, raw_cols)
+    rows = rows_from_records(res, bank, raw_cols, own_info)
     return fields, rows
 
 
@@ -106,12 +112,23 @@ def _row_key(v):
     return sheet, int(n) if n.isdigit() else 0, n
 
 
-def rows_from_records(res, bank='', raw_cols=()):
+def tagged(res, recs, own_info=None):
+    """识别结果 → 分好类的流水(flow_tags),和 recs 一一对应。own_info:这个人已知的 (账号卡号, 户名)。"""
+    from . import flow_tags as FT
+    nums, names = own_info or ((), ())
+    own = res.meta.get('own_accounts') or []
+    return FT.annotate([FT.of_record(r) for r in recs],
+                       list(nums) + [o.get(k) for o in own for k in ('account', 'card')],
+                       list(names) + [o.get('name') for o in own])
+
+
+def rows_from_records(res, bank='', raw_cols=(), own_info=None):
     """SP.ParseResult → 透视数据的行(按时间排好)。raw_cols 给了就在后面接上原表行号和原表这些列。"""
     from .flowcore import fund_kinds as FK
     own = {o['account']: o for o in res.meta.get('own_accounts') or []}
     out = []
-    for r in sorted(res.records, key=lambda r: (r['tx_date'], r.get('tx_time') or '', _row_key(r.get('row_no')))):
+    recs = sorted(res.records, key=lambda r: (r['tx_date'], r.get('tx_time') or '', _row_key(r.get('row_no'))))
+    for r, tag in zip(recs, tagged(res, recs, own_info)):
         amt = Decimal(str(r['amount']))
         oa = r.get('own_account') or ''
         o = own.get(oa) or {}
@@ -126,14 +143,15 @@ def rows_from_records(res, bank='', raw_cols=()):
                     '收' if amt > 0 else '付', float(abs(amt)), float(amt) if amt > 0 else None,
                     float(-amt) if amt < 0 else None, float(amt),
                     cp_label(r), cp or '（无对方户名）', (r.get('counterpart_account') or '').strip(),
-                    memo, (r.get('tx_type') or '').strip(), FK.NAMES[kind] + '往返' if kind else '一般收支']
+                    memo, (r.get('tx_type') or '').strip(), FK.NAMES[kind] + '往返' if kind else '一般收支',
+                    tag['cptype'], tag['period'], tag['band'], '、'.join(tag['tags']) or '(无)']
                    + ([str(r.get('row_no', ''))] + [_clean_text(raw.get(h, '')) for h in raw_cols] if raw_cols else []))
     return out
 
 
 _WIDTH = {'交易日期': 12, '年月': 9, '年': 6, '本方户名': 12, '本方账户': 28, '收付': 6, '金额': 15,
           '收入': 15, '支出': 15, '净额(收-支)': 15, '对方户名': 28, '对方账号': 24, '摘要': 24,
-          '交易类型': 12, '资金性质': 16}
+          '交易类型': 12, '资金性质': 16, '对手类型': 11, '时段': 14, '金额档': 13, '提示': 20}
 
 
 def _light_style(ws, n, fields=FIELDS):
@@ -224,7 +242,7 @@ def add_pivot(wb, rows, title_suffix='', cp_rows=0, fields=FIELDS, skipped=''):
 
     # ---- 透视表:行 = 对手(按往来金额从大到小),值 = 收入笔数 / 金额、支出笔数 / 金额、差额、合计笔数 ----
     names = [f for f, _ in fields]
-    f_row, f_page = names.index('对手'), names.index('资金性质')   # 筛选「一般收支」= 账户汇总口径
+    f_row, f_pages = names.index('对手'), [names.index(n) for n in PAGES]   # 资金性质选「一般收支」= 账户汇总口径
     f_amt, f_in, f_out, f_net = (names.index(k) for k in ('金额', '收入', '支出', '净额(收-支)'))
     # (名称, 字段, 汇总方式, 数字格式 id, 本地算法)
     VALS = [('收入笔数', f_in, 'count', 3), ('收入金额', f_in, 'sum', 4),
@@ -239,7 +257,7 @@ def add_pivot(wb, rows, title_suffix='', cp_rows=0, fields=FIELDS, skipped=''):
         if j == f_row:
             items = [FieldItem(x=idx[j][v]) for v in row_order] + [FieldItem(t='default')]
             pfs.append(PivotField(axis='axisRow', showAll=False, items=items))
-        elif j == f_page:
+        elif j in f_pages:
             items = [FieldItem(x=idx[j][v]) for v in sorted(idx[j])] + [FieldItem(t='default')]
             pfs.append(PivotField(axis='axisPage', showAll=False, items=items))
         elif j in (f_amt, f_in, f_out, f_net):
@@ -247,8 +265,8 @@ def add_pivot(wb, rows, title_suffix='', cp_rows=0, fields=FIELDS, skipped=''):
         else:
             pfs.append(PivotField(showAll=False))
     n_rows, n_vals = len(row_order), len(VALS)
-    loc = Location(ref=f'A3:{_col(1 + n_vals)}{3 + n_rows + 1}',
-                   firstHeaderRow=0, firstDataRow=1, firstDataCol=1, rowPageCount=1, colPageCount=1)
+    loc = Location(ref=f'A{TOP}:{_col(1 + n_vals)}{TOP + n_rows + 1}',
+                   firstHeaderRow=0, firstDataRow=1, firstDataCol=1, rowPageCount=len(PAGES), colPageCount=1)
     pt = TableDefinition(
         name=PT_NAME, cacheId=len(getattr(wb, '_pivots', [])) + 1, dataCaption='值',
         grandTotalCaption='总计',
@@ -260,7 +278,7 @@ def add_pivot(wb, rows, title_suffix='', cp_rows=0, fields=FIELDS, skipped=''):
         itemPrintTitles=True, indent=0, outline=True, outlineData=True, multipleFieldFilters=False,
         rowHeaderCaption='对手',
         location=loc, pivotFields=pfs,
-        pageFields=[PageField(fld=f_page, hier=-1)],
+        pageFields=[PageField(fld=f, hier=-1) for f in f_pages],
         rowFields=[RowColField(x=f_row)],
         colFields=[RowColField(x=-2)],
         dataFields=[DataField(name=n, fld=f, subtotal=sub, baseField=0, baseItem=0, numFmtId=fmt)
@@ -271,10 +289,12 @@ def add_pivot(wb, rows, title_suffix='', cp_rows=0, fields=FIELDS, skipped=''):
     pt.cache = cache
 
     ps = wb.create_sheet(pname)
-    ps['A1'] = '资金性质'
-    ps['B1'] = '(全部)'
+    for i, n in enumerate(PAGES, 1):
+        ps.cell(i, 1, n)
+        ps.cell(i, 2, '(全部)')
     note = ('数据透视表:筛选「资金性质」选「一般收支」= 不含理财等往返(与账户汇总口径一致);'
-            '可把右侧字段(年月、本方账户、对方账号、摘要……)拖到行、列、筛选;'
+            '「对手类型」分个人、单位、支付平台、本人账户……;'
+            '可把右侧字段(年月、提示、对方账号、摘要……)拖到行、列、筛选;'
             '数据在「' + dname + '」页。没显示字段列表时,点一下表格里任意单元格。')
     if cp_rows and cp_rows != n_rows:
         note += (f'本表 {n_rows} 个对手按户名合并;「对手透视」页 {cp_rows} 行是按户名 + 账号分开列的,'
@@ -287,9 +307,9 @@ def add_pivot(wb, rows, title_suffix='', cp_rows=0, fields=FIELDS, skipped=''):
     ps['D1'] = note
     ps['D1'].font = Font(color='808080')
     # 先把透视结果写进单元格(不开 Excel 也能看;Excel 打开时会按缓存刷新)
-    ps.cell(3, 1, '对手')
+    ps.cell(TOP, 1, '对手')
     for k, (n, *_rest) in enumerate(VALS):
-        ps.cell(3, 2 + k, n)
+        ps.cell(TOP, 2 + k, n)
     agg = defaultdict(lambda: [0.0] * n_vals)
 
     def put(acc, r):
@@ -315,13 +335,80 @@ def add_pivot(wb, rows, title_suffix='', cp_rows=0, fields=FIELDS, skipped=''):
                 c = ps.cell(i, 2 + k, round(v, 2))
                 c.number_format = '#,##0.00'
     for i, rv in enumerate(row_order):
-        line(4 + i, rv, agg[rv])
-    line(4 + n_rows, '总计', total)
+        line(TOP + 1 + i, rv, agg[rv])
+    line(TOP + 1 + n_rows, '总计', total)
     ps.column_dimensions['A'].width = 36
     for k in range(n_vals):
         ps.column_dimensions[_col(2 + k)].width = 10 if VALS[k][2] == 'count' else 16
     ps.add_pivot(pt)
     return dname, pname
+
+
+# ---------- 概览:按月收支、主要对手、金额最大的交易,打开就能看 ----------
+
+def add_overview(wb, res, own_info=None):
+    from openpyxl.chart import BarChart, Reference
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from . import flow_tags as FT
+    from .flowcore import quick_tools as QT
+    recs = tagged(res, sorted(res.records, key=lambda r: (r['tx_date'], r.get('tx_time') or '', _row_key(r.get('row_no')))), own_info)
+    if not recs:
+        return None
+    for x in recs:
+        x['remark'] = _clean_text(x['remark'])
+    if VIEW_SHEET in wb.sheetnames:
+        wb.remove(wb[VIEW_SHEET])
+    at = next((i for i, n in enumerate(wb.sheetnames) if n.startswith((DATA_SHEET, PIVOT_SHEET))), len(wb.sheetnames))
+    ws = wb.create_sheet(VIEW_SHEET, at)
+    head_fill, bold, gray = PatternFill('solid', fgColor='DCE6F1'), Font(bold=True), Font(color='808080')
+
+    def block(title, head, rows, money):
+        ws.append([title])
+        ws.cell(ws.max_row, 1).font = Font(bold=True, size=12)
+        ws.append(head)
+        hr = ws.max_row
+        for c in ws[hr]:
+            c.font, c.fill, c.alignment = bold, head_fill, Alignment(horizontal='center')
+        for r in rows:
+            ws.append([QT._num(v) if j in money and v is not None else v for j, v in enumerate(r)])
+            for j in money:
+                ws.cell(ws.max_row, j + 1).number_format = '#,##0.00'
+        ws.append([])
+        return hr
+    days = [x['date'][:10] for x in recs]
+    out = [x for x in recs if FT.outside(x)]
+    inc = sum((x['amount'] for x in out if x['amount'] > 0), Decimal(0))
+    exp = -sum((x['amount'] for x in out if x['amount'] < 0), Decimal(0))
+    fx = {x['fx'] for x in recs}
+    ws.append([f'{min(days)} 至 {max(days)},共 {len(recs):,} 笔'
+               + (f';收入 {inc:,.2f},支出 {exp:,.2f},净额 {inc - exp:,.2f}' if len(fx) == 1 else ';有几种币种,金额分开列')])
+    ws['A1'].font = bold
+    ws.append(['收入、支出不含理财证券定期的买进赎回和本人账户互转,这部分在「不算收支」两列。「提示」只是帮着先看哪几笔,不下结论。'])
+    ws['A2'].font = gray
+    ws.append([])
+    months = FT.by_month(recs)
+    hr = block('按月收支', FT.MONTH_HEAD, months, FT.MONTH_MONEY)
+    if len(fx) == 1 and 2 <= len(months) <= 60:
+        ch = BarChart()
+        ch.type, ch.title, ch.height, ch.width = 'col', '每月收入、支出', 8, 22
+        for j, rgb in ((4, '2E8B57'), (6, 'C0504D')):
+            ch.add_data(Reference(ws, min_col=j, min_row=hr, max_row=hr + len(months)), titles_from_data=True)
+            ch.series[-1].graphicalProperties.solidFill = rgb
+        ch.set_categories(Reference(ws, min_col=2, min_row=hr + 1, max_row=hr + len(months)))
+        ch.x_axis.delete = ch.y_axis.delete = False
+        ch.y_axis.numFmt = '#,##0'
+        ch.legend.position = 'b'
+        ws.add_chart(ch, f'O{hr}')
+    cps = FT.by_counterpart(recs)
+    block(f'主要对手(往来金额前 {min(20, len(cps))} 名,共 {len(cps)} 个)', FT.CP_HEAD, cps[:20], FT.CP_MONEY)
+    top = sorted(out, key=lambda x: -abs(x['amount']))[:30]
+    block(f'金额最大的 {len(top)} 笔(不含理财往返、本人互转)', ['日期', '时间', '收付', '金额', '余额', '对方户名', '对方类型', '对方账号', '摘要', '提示'],
+          [[x['date'][:10], x['time'], '收' if x['amount'] > 0 else '付', abs(x['amount']),
+            QT.as_decimal(str(x['balance'])) if x['balance'] not in (None, '') else None, x['counterpart'], x['cptype'], x['cp_account'],
+            x['remark'], '、'.join(x['tags'])] for x in top], (3, 4))
+    for j, w in enumerate((24, 11, 11, 16, 14, 18, 16, 20, 18, 16, 30, 26, 14), 1):
+        ws.column_dimensions[_col(j)].width = w
+    return VIEW_SHEET
 
 
 # ---------- 写出后整理 XML,与 Excel / LibreOffice 自己写的透视表一致 ----------
@@ -425,7 +512,7 @@ def _only_ours(book_bytes):
     try:
         with zipfile.ZipFile(io.BytesIO(book_bytes)) as z:
             pts = [n for n in z.namelist() if n.startswith('xl/pivotTables/') and n.endswith('.xml')]
-            return len(pts) == 1 and f'name="{PT_NAME}"'.encode() in z.read(pts[0])
+            return len(pts) == 1 and any(f'name="{n}"'.encode() in z.read(pts[0]) for n in (PT_NAME, *OLD_PT))
     except Exception:
         return False
 
@@ -436,7 +523,7 @@ def _drop_old(wb):
             wb.remove(wb[n])
 
 
-def hook(flow_bytes, fname, bank='', parsed=None):
+def hook(flow_bytes, fname, bank='', parsed=None, own_info=None):
     """给 quick_tools.tidy_one(on_book=…) 用:在整理结果保存之前把透视表加进同一个工作簿。
     返回 (钩子, 状态);状态['added'] 为 True 表示加上了(之后要过一遍 clean_package)。"""
     state = {'added': False, 'error': ''}
@@ -445,9 +532,10 @@ def hook(flow_bytes, fname, bank='', parsed=None):
         try:
             from .flowcore import statement_parser as SP
             res = parsed if parsed is not None else SP.parse_statement(flow_bytes, fname)
-            fields, rows = table(res, bank)
+            fields, rows = table(res, bank, own_info)
             if rows and not has_pivot(wb):
                 add_pivot(wb, rows, cp_rows=cp_sheet_rows(res), fields=fields, skipped=skipped_note(res))
+                add_overview(wb, res, own_info)
                 state['added'] = True
                 state['records'] = wb._fac_records
         except Exception as e:          # 透视表做不出来不影响整理
@@ -455,7 +543,7 @@ def hook(flow_bytes, fname, bank='', parsed=None):
     return on_book, state
 
 
-def add_pivot_to_bytes(book_bytes, flow_bytes, fname, bank='', res=None, before=None):
+def add_pivot_to_bytes(book_bytes, flow_bytes, fname, bank='', res=None, before=None, own_info=None):
     """book_bytes:要加透视表的工作簿(整理后的流水文件);flow_bytes:用来认流水的内容
     (不含本工具加的工作表)。旧版透视表(只有收付求和)换成新版。
     before(wb):同时要对工作簿做的其他升级;给了就连透视表一起重做(本方账户可能也补上了)。
@@ -467,7 +555,7 @@ def add_pivot_to_bytes(book_bytes, flow_bytes, fname, bank='', res=None, before=
         res = res if res is not None else SP.parse_statement(flow_bytes, fname)
     except Exception:
         return None
-    fields, rows = table(res, bank)
+    fields, rows = table(res, bank, own_info)
     if not rows:
         return None
     if before is not None and _only_ours(book_bytes):         # 反正要重做:旧透视表的缓存不用读(大流水省一半时间)
@@ -482,6 +570,7 @@ def add_pivot_to_bytes(book_bytes, flow_bytes, fname, bank='', res=None, before=
     if before is not None:
         before(wb)
     add_pivot(wb, rows, cp_rows=cp_sheet_rows(res), fields=fields, skipped=skipped_note(res))
+    add_overview(wb, res, own_info)
     wb.active = wb.sheetnames.index(active) if active in wb.sheetnames else 0
     buf = io.BytesIO()
     wb.save(buf)

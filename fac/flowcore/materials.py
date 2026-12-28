@@ -489,6 +489,10 @@ def _moment(*vals) -> str:
     for v in vals:
         if not v:
             continue
+        hm = re.fullmatch(r"([01]?\d|2[0-3])([0-5]\d)", v)      # 时刻写成 0830、930
+        if day and hm:
+            tm = f"{int(hm[1]):02d}:{hm[2]}"
+            continue
         d, t = SP.parse_datetime(v)
         day, tm = day or d or "", tm or t or ""
     return f"{day} {tm[:5]}".strip() or next((v for v in vals if v), "")
