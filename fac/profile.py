@@ -10,7 +10,7 @@ from . import assets
 from .flow_tags import norm, plain_name
 
 # 每类资料挑几列放进概况;别的类型给条数
-COLUMNS = ('关联人', '财产', '出行', '信贷', '纳税和发票')
+COLUMNS = ('关联人', '财产', '出行', '寄递外卖', '信贷', '纳税和发票')
 
 
 def _add(out, who, col, text):
@@ -34,15 +34,33 @@ def briefs(items, facts):
     """→ {人员 / 企业: {COLUMNS 里的列: 文字}}。"""
     who = _whos()
     out = {}
-    for x in facts['relations']:
-        _add(out, who(x['person'], x['name'], x['id_no']), '关联人', f'{x["other"]}({x["relation"]})')
+    for p, text in _ties(facts, who):
+        _add(out, p, '关联人', text)
     for a in facts['assets']:
         kind = assets.KINDS.get(a['kind'], a['kind'])
         _add(out, who(a['person'], a['owner'], a['owner_id']), '财产',
              f'{kind}:{a["title"]}' + (f' {a["amount"]}' if a['amount'] else '') + ('(有抵押或查封)' if a['limit'] else ''))
-    for t in sorted(facts['trips'], key=lambda t: str(t['start']), reverse=True):
+    fines = Counter((who(t['person'], t['name'], t['id_no']), t['no']) for t in facts['trips'] if t['kind'] == '交通违章')
+    for (p, plate), n in fines.most_common():
+        _add(out, p, '出行', f'{plate} 交通违章 {n} 条'.strip())
+    for t in sorted(assets.merged_trips(facts), key=lambda t: str(t['start']), reverse=True):
+        off = next((s for s in ('订票取消', '已退票', '未成行') if s in t['status'] and '已成行' not in t['status']), '')
+        way = f'{t["from"]}→{t["to"]}' if t['from'] or t['to'] else ''
         _add(out, who(t['person'], t['name'], t['id_no']), '出行',
-             ' '.join(str(v) for v in (str(t['start'])[:10], t['no'], f'{t["from"]}→{t["to"]}' if t['from'] or t['to'] else '') if v))
+             ' '.join(str(v) for v in (str(t['start'])[:10], *(('住宿', t['to']) if t['kind'] == '住宿' else (t['no'], way)),
+                                       off and f'({off})') if v))
+    boxes = {}
+    for x in facts.get('sends', ()):
+        p = who(x['person'], x['name'], x['id_no'])
+        boxes.setdefault(p, Counter())[x['kind']] += 1
+        if x['to']['address']:
+            boxes[p]['收件地址:' + x['to']['address']] += 1
+    for p, c in boxes.items():
+        for kind in ('寄递', '外卖'):
+            if c.pop(kind, 0):
+                _add(out, p, '寄递外卖', f'{kind} {sum(1 for x in facts.get("sends", ()) if x["kind"] == kind and who(x["person"], x["name"], x["id_no"]) == p)} 单')
+        for a, n in c.most_common(5):
+            _add(out, p, '寄递外卖', f'{a}({n} 单)')
     credit = {}
     for it in items:
         for r in it.records:
@@ -61,8 +79,26 @@ def briefs(items, facts):
     for p, c in credit.items():
         for name, n in c.most_common():
             _add(out, p, '信贷', f'{name} {n} 条')
-    limit = {'关联人': 15, '财产': 12, '出行': 6, '信贷': 6, '纳税和发票': 8}
+    limit = {'关联人': 15, '财产': 12, '出行': 7, '寄递外卖': 7, '信贷': 6, '纳税和发票': 8}
     return {p: {c: _join(v, limit[c]) for c, v in cols.items()} for p, cols in out.items()}
+
+
+def _ties(facts, who):
+    """[(人员, '某某(配偶、铁路同行 ×3、评分 86)')]:同一个关联人的几种关系并成一项,几种资料里都有的、评分高的在前。"""
+    got = {}
+    for x in facts['relations']:
+        p, other = who(x['person'], x['name'], x['id_no']), x['other']
+        if x['relation'] == '寄递' and p != x['person'] and x['person']:      # 别人寄给他的,也算他的往来
+            if plain_name(other) != plain_name(assets.name_of(x['person'])):
+                continue
+            p, other = x['person'], x['name']
+        d = got.setdefault(p, {}).setdefault(other, {'rel': Counter(), 'score': -1.0})
+        d['rel'][x['relation']] += 1
+        d['score'] = max(d['score'], assets.score_of(x['note']))
+    for p, others in got.items():
+        for other, d in sorted(others.items(), key=lambda t: (-len(t[1]['rel']), t[1]['score'] >= 0, -t[1]['score'])):
+            said = [f'{k} ×{n}' if n > 1 else k for k, n in d['rel'].items()] + ([f'评分 {d["score"]:g}'] if d['score'] >= 0 else [])
+            yield p, f'{other}({"、".join(said)})'
 
 
 class Index:
@@ -80,6 +116,17 @@ class Index:
                     if k and len(k) >= 2:
                         for d in (self.by.setdefault(x['person'], {}), self.all):
                             d.setdefault(k, OrderedDict())[said] = None
+
+        for x in facts.get('sends', ()):
+            sides = (('from', '寄件人'), ('to', '收件人')) if x['kind'] == '寄递' else (('to', '外卖收货人'),)
+            for side, said in sides:
+                name = plain_name(x[side]['name'])
+                if name == plain_name(x['name']) or '*' in name:
+                    name = ''
+                for k in (name, *re.findall(r'\d{7,}', str(x[side]['phone'] or ''))):
+                    if len(k) >= 2 and (name or side == 'to'):
+                        for d in (self.by.setdefault(x['person'], {}), self.all):
+                            d.setdefault(k, OrderedDict())[f'{x["name"] or x["person"]}的{said}'] = None
 
     def look(self, folder, x):
         """x:一笔流水。→ '同行人、王某的配偶'(没有就是空的)。"""
@@ -104,7 +151,9 @@ def sections(items, facts, folder):
     for title, head, rows, col in (('财产', assets.HEAD, assets.asset_rows(facts), 17),
                                    ('抵押查封', assets.HEAD_LIMIT, assets.limit_rows(facts), None),
                                    ('关联人', assets.HEAD_REL, assets.relation_rows(facts), 8),
-                                   ('行程', assets.HEAD_TRIP, assets.trip_rows(facts), 11)):
+                                   ('行程', assets.HEAD_TRIP, assets.trip_rows(facts), 11),
+                                   ('交通违章', assets.HEAD_FINE, assets.fine_rows(facts), 7),
+                                   ('寄递外卖', assets.HEAD_SEND, assets.send_rows(facts), 15)):
         mine = [r for r in rows if (r[col] if col is not None else r[0]) == folder]
         if mine:
             keep = [j for j in range(len(head)) if any(str(r[j] or '').strip() for r in mine) and head[j] != '在谁的材料里']

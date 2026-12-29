@@ -502,6 +502,10 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
         if p.res:
             own_from_header(p)
             parsed.append(p)
+            lost = {k: v for k, v in (p.res.skipped or {}).items() if k in ('no_date', 'no_amount') and v}
+            if lost and log:                 # 日期、金额写坏的行没算进去:说清楚是哪几行
+                from .pivot import skipped_note
+                log(f'  [提示] {name} 有 {sum(map(len, lost.values()))} 行没算进流水:{skipped_note(_ParsedView({}, [], lost))}。请看原表')
             flow_paths.append(path)
             # 跨文件去重会删掉这份里与别的文件重叠的交易;透视表要这份文件自己的全部交易,先留一份
             flow_digest[h] = by_path[path] = _ParsedView(p.res.meta, list(p.res.records), p.res.skipped)

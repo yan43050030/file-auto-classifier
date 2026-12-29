@@ -39,7 +39,7 @@ import unicodedata
 from datetime import date as _date
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 import pandas as pd
 
@@ -157,7 +157,7 @@ def _norm(s: Any) -> str:
     """表头归一：全角转半角、去空白、去单位括号、英文小写。"""
     t = unicodedata.normalize("NFKC", str(s or "")).strip()
     t = re.sub(r"\s+", "", t)
-    t = re.sub(r"[\(\[（【](元|人民币|rmb|cny|万元)[\)\]）】]$", "", t, flags=re.I)
+    t = re.sub(r"[\(\[（【](元|人民币|rmb|cny|万元|分)[\)\]）】]$", "", t, flags=re.I)
     return t.lower()
 
 
@@ -604,6 +604,52 @@ def parse_time(v: str) -> Optional[str]:
 def _norm_acct(s: str) -> str:
     """见 acct_norm：去掉"_156"这类人民币后缀，只留字母数字和打码星号。"""
     return _acct_norm.norm_acct(s)
+
+
+# ── 财付通（微信支付）调取的流水 ────────────────────────────────────────
+# 和银行流水差别很大：金额、余额的单位是分，多数文件的表头不写；对手写在「对手侧账户名称 / 对手方ID」；
+# 用银行卡直接付的（快捷支付）不经过零钱，余额不变。
+_TENPAY_NEED = ("用户侧账号名称", "借贷类型", "交易金额", "对手侧账户名称")
+_TENPAY_MAP = {"交易时间": "tx_date", "交易金额": "amount", "账户余额": "balance_after", "借贷类型": "direction",
+               "交易用途类型": "tx_type", "交易业务类型": "channel", "用户ID": "own_account", "用户侧账号名称": "own_name",
+               "对手侧账户名称": "counterpart", "对手方ID": "counterpart_account", "对手侧银行名称": "cp_bank", "备注1": "remark"}
+_INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+
+
+def is_tenpay(headers: Iterable[Any]) -> bool:
+    hs = {_norm(h) for h in headers}
+    return all(_norm(x) in hs for x in _TENPAY_NEED)
+
+
+def _tenpay_map(headers: list[str]) -> dict[str, str]:
+    want = {_norm(k): f for k, f in _TENPAY_MAP.items()}
+    out: dict[str, str] = {}
+    for h in headers:
+        f = want.pop(_norm(h), None)            # 「第三方账户名称」「网联/银联」会出现两次，只认第一次
+        if f:
+            out[h] = f
+    return out
+
+
+def _tenpay_row(rec: dict) -> None:
+    """把财付通一行里的对手、渠道、备注整理成和银行流水一样的意思。原值都在原始数据里。"""
+    raw = {_norm(k): _INVISIBLE.sub("", str(v)).strip() for k, v in rec["raw"].items()}
+    kind, use = raw.get("交易业务类型", ""), raw.get("交易用途类型", "")
+    card = _norm_acct(raw.get("用户银行卡号", ""))
+    name, cid = raw.get("对手侧账户名称", ""), raw.get(_norm("对手方ID"), "")
+    m = re.fullmatch(r"(\d{12,21})([\u4e00-\u9fa5·]{2,})", name)      # 银行卡转入：卡号和户名连在一起写
+    if m:
+        cid, name = m.group(1), m.group(2)
+    elif use == "提现" and rec["amount"] < 0 and raw.get("对手方银行卡号"):
+        cid = raw["对手方银行卡号"]
+    elif re.search(r"[\u4e00-\u9fa5]", cid):                         # 商户：「名称(商户号)」，不是账户
+        cid = ""
+    by_card = bool(card) or (rec["amount"] < 0 and kind == "快捷支付")
+    rec["counterpart"], rec["counterpart_account"] = name, cid
+    rec["channel"] = (f"银行卡({card[-4:]})" if card else "银行卡") if by_card else "零钱"
+    rec["remark"] = "；".join(dict.fromkeys(x for x in (raw.get("备注1", ""), raw.get("备注2", "")) if x)) or use
+    if by_card:
+        rec["balance_after"] = None                                  # 钱没经过零钱，这一行的余额不能拿来核对
 
 
 # ── 主流程 ────────────────────────────────────────────────────────────
@@ -1084,7 +1130,8 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
     # 2. 列映射：手动 > 模板 > 自动
     body = df.iloc[hr + 1:]
     filled = {h: int((body[i] != "").sum()) if i in body.columns else 0 for i, h in enumerate(headers)}
-    auto = auto_mapping(headers, filled)
+    tenpay = is_tenpay(headers)
+    auto = _tenpay_map(headers) if tenpay else auto_mapping(headers, filled)
     tpl = (templates or {}).get(sig)
     mapping = dict(auto)
     source = "auto"
@@ -1104,7 +1151,7 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
                         mapping.pop(other)
                 mapping[h] = f
         source = "manual"
-    if source == "auto":
+    if source == "auto" and not tenpay:
         _prefer_split_amounts(mapping, headers, body_parts)
     bad = {f for f in mapping.values() if f not in FIELDS}
     if bad:
@@ -1148,6 +1195,18 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
     if scale:
         res.warnings.append("金额单位是「万元」（" + "、".join(str(headers[col_of[f]]) for f in scale)
                             + "），已乘以 10000 换算成元")
+    fen = {f for f in ("amount", "amount_in", "amount_out", "balance_after")
+           if f in col_of and re.search(r"[（(]分[)）]$", str(headers[col_of[f]]).strip())}
+    if tenpay and not fen and not scale:
+        # 财付通给的都是分；有小数的是别人已经换算成元的，不再动
+        vals = [str(x).strip() for _, part in body_parts for f in ("amount", "balance_after") if f in col_of and col_of[f] in part.columns
+                for x in part[col_of[f]] if str(x).strip()]
+        if vals and all(re.fullmatch(r"-?\d+(\.0+)?", v) for v in vals):
+            fen = {f for f in ("amount", "balance_after") if f in col_of}
+    if fen:
+        scale.update({f: Decimal("0.01") for f in fen})
+        res.warnings.append("金额单位是「分」" + ("（财付通调取的流水，表里没写单位，金额全是整数）" if tenpay else "")
+                            + "，已除以 100 换算成元。请抽一两笔核对")
     party_flip = 0
     for part_name, part in body_parts:
         for idx, row in part.iterrows():
@@ -1287,6 +1346,8 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
                 # 旧版指纹用的原始字符串，重复导入同一文件时也能认出来
                 "legacy_date": g("tx_date")[:32], "legacy_time": g("tx_time")[:16],
             })
+            if tenpay:
+                _tenpay_row(res.records[-1])
     coded = _coded_direction(res, " ".join([filename, name, *headers, *(str(x) for x in df.iloc[:hr].values.ravel())]))
     unknown_dir -= coded
     _merge_lost_precision(res, own)
@@ -1740,6 +1801,8 @@ def name_from_filename(filename: str) -> str:
 
 
 def detect_source(headers: list[str], header_rows: Optional[pd.DataFrame] = None) -> str:
+    if is_tenpay(headers):
+        return "微信支付账单"
     text = " ".join(headers)
     if header_rows is not None and not header_rows.empty:
         text += " " + " ".join(str(x) for x in header_rows.values.ravel())

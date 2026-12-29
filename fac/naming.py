@@ -83,6 +83,8 @@ def shorten_name(fname, who_name='', who_code='', extra_tokens=()):
     stem, ext = os.path.splitext(fname)
     text, date = _strip_noise(stem)
     if who_name or who_code:
+        if len(who_code) == 18:                     # 「云搜-综合分析-张三-1101…12」:证号后面粘着的导出序号
+            text = re.sub(re.escape(who_code) + r'\d{1,5}(?!\d)', who_code, text, flags=re.IGNORECASE)
         for tok in [who_code, *extra_tokens, who_name]:
             text = _remove_token(text, tok)
     info = _SEP.sub('_', text).strip('_ ')

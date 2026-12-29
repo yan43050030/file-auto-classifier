@@ -8,6 +8,7 @@ import os
 import re
 import collections
 
+from .naming import _DOCNO
 from .idcard import find_ids, valid_id18, valid_id15, id15_to_18
 from .util import safe_folder_name
 
@@ -174,7 +175,7 @@ def detect_names(files, min_freq=10, exclude=None, log=None):
 
     for item in files:
         _fp, fname = item[0], item[1]    # 兼容 (fp,fname) 或 (fp,fname,unit)
-        for tok in set(_tokenize_name(fname)):     # 同一文件内出现多次只计 1 次
+        for tok in set(_tokenize_name(_DOCNO.sub(' ', fname))):     # 「某监查【2026】第1号」里的不是人名;同一文件内出现多次只计 1 次
             if tok in exclude_set or not is_probable_person_name(tok):
                 rejected[tok] += 1
                 continue
