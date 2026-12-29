@@ -6,13 +6,14 @@ import os
 from decimal import Decimal
 
 from . import accounts as A
+from . import acctmerge as AM
 
 
 SEEN = '对方在资料里出现过'
 
 
 class _P:
-    """给 accounts._dedupe 用的最小识别结果。"""
+    """一份流水文件的识别结果。"""
     __slots__ = ('filename', 'res', 'path')
 
     def __init__(self, filename, view, path):
@@ -46,15 +47,8 @@ def load_person(person_dir, cancel=None, step=None):
                 'files': [], 'total': {}, 'facts': {}}
     mine = in_place(os.path.dirname(os.path.normpath(person_dir))) or in_place(person_dir)
     r = A.summarize(paths, who_name=holder_name(person_dir) if mine else who, step=step, cancel=cancel, person_dir=person_dir)
-    views = []
-    for path in r['flow_paths']:
-        v = r['parsed_by_path'].get(path)
-        if v is None:
-            continue
-        res = A._ParsedView(v.meta, list(v.records), v.skipped)
-        views.append(_P(os.path.basename(path), res, path))
-    A._unify_own(views, r.get('opened') or [])
-    A._dedupe(views)
+    path_of = {os.path.basename(p): p for p in r['flow_paths']}
+    views = [_P(p.filename, p.res, path_of.get(p.filename, '')) for p in r['merged'] if p.res]       # 已经合并过的
     names = {}
     for a in r['accounts']:
         for n in (a.get('account'), a.get('card')):
@@ -95,7 +89,8 @@ def load_person(person_dir, cancel=None, step=None):
     for d in recs:
         d['fx'] = d['_src'].get('_fx') or ''
     FT.annotate(recs, [a.get(k) for a in r['accounts'] for k in ('account', 'card')], [who] + [a.get('name') for a in r['accounts']])
-    return {'name': who, 'records': recs, 'accounts': r['accounts'], 'suspicious': r.get('suspicious') or [],
+    AM.mark(recs)
+    return {'name': who, 'records': recs, 'accounts': r['accounts'], 'likely': r['likely'], 'decided': r['decided'], 'inside': r['inside'], 'maybe_dups': r['maybe_dups'], 'suspicious': r.get('suspicious') or [],
             'sus_counts': r.get('suspicious_counts') or {}, 'files': r['files'], 'total': r['total'],
             'fuzzy_dups': r.get('fuzzy_dups') or [], 'facts': r['facts']}
 

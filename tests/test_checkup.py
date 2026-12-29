@@ -125,7 +125,7 @@ def test_regroup_unit_subfolders(tmp_path):
     res = CK.run(scan, on, log=Q, workers=1)
     assert {d.name for d in person.iterdir()} == {'银行流水', '其他数据'}
     flow = person / '银行流水'
-    assert any(f.name.startswith('【建设银行反馈】') for f in flow.glob('*.xlsx'))
+    assert any(f.name.startswith('【建设银行】') for f in flow.glob('*.xlsx'))
     assert (person / '其他数据' / '【公安局】张三_110101199001012336_户籍.pdf').is_file() or \
         list((person / '其他数据').glob('【公安局】*户籍*.pdf'))
     assert res['tidied'] == 1 and list(flow.glob('账户汇总_*.xlsx'))

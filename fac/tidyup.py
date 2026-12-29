@@ -20,7 +20,7 @@ from . import layout
 from .library import LEDGER_NAME, SPECIAL_FOLDERS, UNCLS_DIR, Library, parse_folder
 from .util import long_path, safe_folder_name, sha1_of, unique_path
 
-RULES = 2                               # 识别规则的版次:归档记录里记着这个库按哪一版整理过
+RULES = 3                               # 识别规则的版次:归档记录里记着这个库按哪一版整理过
 BACKUP = '原文件备份_整理前_'
 LOG = '整理记录.jsonl'
 RAW = '原始反馈'
@@ -140,7 +140,8 @@ def plan(root, log=print, progress=None, cancel=None, roster=None, everything=No
 
     → {'items', 'left', 'scanned', 'lib', 'renames', 'old'}
     item:{'rel','src','kind','name','id','basis','folder','category','action','on','why'}
-    action:move 挪到这个人 / split 按人拆开。rename 的单列在 'renames':[(旧文件夹名, 新文件夹名)]。"""
+    action:move 挪到这个人 / split 按人拆开 / name 只改文件名。newname:文件名前面写的是压缩包名的,改成什么。
+    rename 的单列在 'renames':[(旧文件夹名, 新文件夹名)]。"""
     from . import claim
     from .accounts import FLOW_SUB
     root = os.path.normpath(root)
@@ -230,6 +231,33 @@ def plan(root, log=print, progress=None, cancel=None, roster=None, everything=No
     # 两份规则都想补名的,以归档计划为准;只列真的会改的
     renames = [(a, b) for a, b in lib.renames.items()
                if os.path.isdir(long_path(os.path.join(root, a))) and not os.path.exists(long_path(os.path.join(root, b)))]
+    # 旧规则当成重复挪开的流水,其实比留下的那份多出字段的:放回去,合并时互相补
+    if everything:
+        from .dupfiles import wrong_copies
+        for folder in lib.existing:
+            for p in wrong_copies(os.path.join(root, folder)):
+                rel = os.path.relpath(p, root)
+                rid, st = by_rel.get(_n(rel), ('', None))
+                items.append({'rel': rel, 'src': p, 'raw': p, 'rid': rid, 'unit': st['unit'] if st else '', 'orig': st['name'] if st else '',
+                              'action': 'move', 'kind': '银行流水', 'name': parse_folder(folder)[0], 'id': '', 'folder': folder, 'category': FLOW_SUB,
+                              'from': folder, 'on': True, 'why': '', 'basis': '不是重复:有留下的那份没有的内容'})
+    # 文件名前面的【】是压缩包名的:改成认得出的来源,认不出就去掉
+    from .unitlabel import relabel
+    todo = {_n(x['rel']): x for x in items}
+    for rid, st in state.items():
+        base = os.path.basename(st['path'])
+        got = None if rid in hand else relabel(base, st['unit'])
+        if not got:
+            continue
+        it = todo.get(_n(st['path']))
+        if it is not None:
+            it['newname'] = got[0]
+            continue
+        path = os.path.join(root, st['path'])
+        items.append({'rel': os.path.normpath(st['path']), 'src': path, 'raw': _raw_of(root, path), 'rid': rid, 'unit': st['unit'], 'orig': st['name'],
+                      'action': 'name', 'newname': got[0], 'kind': '改文件名', 'name': '', 'id': '', 'folder': st['folder'],
+                      'category': st['category'], 'from': st['path'].replace('\\', '/').split('/')[0], 'on': not got[1],
+                      'basis': '文件名前面写的是压缩包名', 'why': '像是单位名,是来源就不用勾' if got[1] else ''})
     items.sort(key=lambda x: (x['from'] != UNCLS_DIR, not x['on'], x['folder'], x['rel']))
     return {'items': items, 'left': left, 'scanned': len(files), 'lib': lib, 'renames': renames, 'old': old and everything}
 
@@ -457,9 +485,19 @@ def apply(root, the_plan, only=None, keeper=None, log=print):
             if it['action'] == 'split':
                 n += _split(root, it, src, raw, lib, keeper, put, touch, was, cat0, log)
                 continue
+            if it['action'] == 'name':
+                d = os.path.dirname(src)
+                dst = put(src, d, it['newname'], it.get('rid'), was, it['category'], was, cat0, it['basis'])
+                if raw != src and os.path.isfile(long_path(raw)):      # 留底的原件跟着改名
+                    put(raw, os.path.dirname(raw), os.path.splitext(os.path.basename(dst))[0] + os.path.splitext(raw)[1], '', '', '', '', '', '')
+                log(f'  {it["rel"]} → {os.path.basename(dst)}({it["basis"]})')
+                if was not in SPECIAL_FOLDERS:
+                    touch(was)
+                n += 1
+                continue
             folder = new_name.get(it['folder'], it['folder'])
             cat = it['category']
-            dst = put(src, os.path.join(root, folder, cat), os.path.basename(src), it.get('rid'), folder, cat, was, cat0, it['basis'])
+            dst = put(src, os.path.join(root, folder, cat), it.get('newname') or os.path.basename(src), it.get('rid'), folder, cat, was, cat0, it['basis'])
             if raw != src and os.path.isfile(long_path(raw)):          # 留底的原件跟着走
                 if cat == FLOW_SUB:
                     od = os.path.join(root, folder, cat, ORIG_DIR)
@@ -496,9 +534,10 @@ def apply(root, the_plan, only=None, keeper=None, log=print):
 def _split(root, it, src, raw, lib, keeper, put, touch, was, cat0, log):
     """几个人的汇总表按人拆开,原表放「原始反馈」。"""
     from .doctype import detect_category
-    from .pipeline import JobOptions, _label_unit, _target_name
+    from .pipeline import JobOptions, _target_name
     from .roster import Roster
     from .subject import split
+    from .unitlabel import from_archive
     tmp = tempfile.mkdtemp(prefix='.分类tmp_', dir=long_path(root))
     try:
         parts, lost = split(raw, tmp)
@@ -508,7 +547,7 @@ def _split(root, it, src, raw, lib, keeper, put, touch, was, cat0, log):
         opts = JobOptions([], root, Roster([]), unit_mode='category', short_names=True)
         for folder, path in parts.items():
             folder = lib.resolve(folder)
-            name = _target_name(it['orig'] or os.path.basename(path), it['unit'], folder, opts, _label_unit(it['unit']))[0]
+            name = _target_name(it['orig'] or os.path.basename(path), it['unit'], folder, opts, from_archive(it['unit']))[0]
             name = os.path.splitext(name)[0] + '.xlsx'
             cat = detect_category(path, name, it['unit'])
             d = os.path.join(root, folder, cat)
@@ -561,7 +600,14 @@ def run(root, keys, the_plan=None, only=None, summary=True, log=print, progress=
         moved, touched = apply(top, the_plan, only, keeper, log)
         log(f'重新识别:处理 {moved} 份,补全文件夹名 {len(the_plan["renames"])} 个,涉及 {len(touched)} 个人员/企业;'
             f'留在「未分类」{len(the_plan["left"])} 份。')
+        table = os.path.join(top, '文件名对照表.xlsx')
+        if moved and os.path.isfile(long_path(table)):        # 对照表里写现在的名字和位置
+            from .report import write_name_map
+            keeper.save(table)
+            write_name_map(top, Library(top).file_records(), log)
         scan = checkup.inspect(scan.get('input') or top) if not scan.get('only_person') else checkup.inspect(top)
+        if the_plan['old'] and summary:             # 流水合并的规则变了:每个人的账户汇总都重算一次
+            touched = touched + [d for d in layout.people(top) if d not in touched and os.path.isdir(long_path(layout.flow_dir(d)))]
         if touched:
             keys |= {'stale', 'extract', 'package'} | ({'untidied', 'pivot'} if tidy else set())
             scan['files']['extract'] = scan['files']['package'] = 1

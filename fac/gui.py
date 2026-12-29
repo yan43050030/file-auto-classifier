@@ -1268,7 +1268,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         n_on = sum(1 for it in pl['items'] if it['on'])
         lay.addWidget(self._hint(
             f'重新看了 {pl["scanned"]} 份文件,有 {len(pl["items"])} 份和现在放的不一样,默认勾了 {n_on} 份。勾选的会挪到新位置'
-            '(归档记录和流水原件跟着走),几个人的汇总表按人拆开、原表放「原始反馈」,接着给涉及的人重新清洗流水、更新各种表。'
+            '(归档记录和流水原件跟着走),几个人的汇总表按人拆开、原表放「原始反馈」,文件名前面写着压缩包名的去掉,接着给涉及的人重新清洗流水、更新各种表。'
             '「要核对」里写了原因的请看一眼;不确定的去掉勾选。做完不满意,可以在体检窗口「↩ 退回上次整理」。'))
         if pl['renames']:
             t = '、'.join(f'「{a}」改为「{b}」' for a, b in pl['renames'][:6])
@@ -1279,12 +1279,12 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         t.setHeaderLabels(['文件', '现在在', '放到', '类型', '依据', '要核对'])
         t.setRootIsDecorated(False)
         for it in pl['items']:
-            row = QTreeWidgetItem(t, [os.path.basename(it['rel']), it['from'], ('拆给 ' if it['action'] == 'split' else '') + it['folder'],
+            row = QTreeWidgetItem(t, [os.path.basename(it['rel']), it['from'], ('改名为 ' + it['newname']) if it['action'] == 'name' else ('拆给 ' if it['action'] == 'split' else '') + it['folder'],
                                       it['kind'], it['basis'], it['why']])
             row.setCheckState(0, Qt.Checked if it['on'] else Qt.Unchecked)
             row.setData(0, Qt.UserRole, it['rel'])
             row.setToolTip(0, it['rel'])
-            row.setToolTip(2, it['folder'])
+            row.setToolTip(2, row.text(2))
             row.setToolTip(5, it['why'])
         for j, w in enumerate((250, 130, 210, 90, 150, 230)):
             t.setColumnWidth(j, w)
@@ -1875,6 +1875,9 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                     '或结果栏的「整理跳过的大流水」,只整理这几份。')
         elif res.get('kind') == 'pending':
             msg += '\n\n待整理清单已清空。'
+        if res.get('ask'):
+            msg += (f'\n\n有 {res["ask"]} 对账号、卡号不全的账户可能是同一个,没有合并。到「流水查看」页选这个人,点黄色的'
+                    '「🔗 是不是同一账户」确认。')
         if res['no_flow']:
             msg += f'\n{len(res["no_flow"])} 个没有认出流水(可能是 PDF / 扫描件 / 回函)。'
         if res['failed']:
@@ -2254,7 +2257,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                     '<p><b>怎么认人</b>:文件名或所在文件夹里的身份证号、统一社会信用代码、公司名称,'
                     '名单里的姓名 / 曾用名,归档库里已有的人,同一姓名出现在很多文件里的人。'
                     '都认不出的放「未分类」,不会丢。</p>'
-                    '<p><b>怎么放</b>(来源单位 = 压缩包名,写在文件名前面):</p><pre>'
+                    '<p><b>怎么放</b>(认得出的银行、单位写在文件名前面,压缩包名不写):</p><pre>'
                     '分类结果/                         ← 归档库\n'
                     '  张三_110101…851X/\n'
                     '    银行流水/                     ← 银行、支付机构的全部反馈\n'
@@ -2889,6 +2892,8 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         if summary.get('doubts'):
             # 不是靠名单 / 证号直接认出来的:核对表「本次需要核对」页有清单
             chips.append(self._chip(len(summary['doubts']), '需要核对(见核对表)', '#B45309'))
+        if summary.get('same_ask'):
+            chips.append(self._chip(summary['same_ask'], '对账户要确认是不是同一个(见流水查看)', '#B45309'))
         if summary.get('account_summaries'):
             chips.append(self._chip(len(summary['account_summaries']), '份账户汇总'))
         if summary.get('tidied'):

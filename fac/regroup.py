@@ -42,7 +42,9 @@ def _walk_files(d):
 
 
 def _named(fname, unit):
-    return fname if not unit or fname.startswith('【') else f'【{unit}】{fname}'
+    from .unitlabel import from_folder
+    label = from_folder(unit)                 # 子文件夹名多半是当初的压缩包名,认得出是哪家才写
+    return fname if not label or fname.startswith('【') else f'【{label}】{fname}'
 
 
 def plan(root, persons=None):

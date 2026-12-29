@@ -144,11 +144,9 @@ def test_empty_only_for_bank_feedback(tmp_path):
             ask_password=lambda n, a: None)
     empties = sorted(os.listdir(out / '张三' / BUCKET_EMPTY))
     # 「张三_查询结果.xlsx」除通用词外没别的说明 → 按交易流水对待(只有表头 → 疑似空值)
-    assert empties == ['【协查反馈】张三_协查结果.xlsx', '【协查反馈】张三_查询结果.xlsx',
-                       '【建行】张三_回函.txt']
+    assert empties == ['【建设银行】张三_回函.txt', '张三_协查结果.xlsx', '张三_查询结果.xlsx']
     others = sorted(os.listdir(out / '张三' / '其他数据'))
-    assert others == ['【出入境】张三_出入境记录.txt', '【车管所】张三_机动车登记信息.xlsx',
-                      '【车管所】张三_驾驶证信息.xlsx']
+    assert others == ['张三_出入境记录.txt', '张三_机动车登记信息.xlsx', '张三_驾驶证信息.xlsx']
 
 
 def test_is_bank_related(tmp_path):
@@ -212,9 +210,9 @@ def test_bank_name_only_files_are_flows(tmp_path):
             ask_password=lambda n, a: None)
     person = out / f'张三_{ID}'
     assert sorted(os.listdir(person / BUCKET_EMPTY)) == [
-        '【协查反馈】工商银行.xlsx', f'【协查反馈】张三_{ID}_建设银行查询结果.xlsx', '【招商银行】张三.xlsx']
+        '【招商银行】张三.xlsx', '工商银行.xlsx', f'张三_{ID}_建设银行查询结果.xlsx']
     assert sorted(os.listdir(person / '银行流水')) == [
-        '【协查反馈】张三_交通银行余额证明.xlsx', '【协查反馈】张三_农业银行开户信息.xlsx']
+        '张三_交通银行余额证明.xlsx', '张三_农业银行开户信息.xlsx']
     t = tmp_path / 'x.txt'; t.write_text('x', encoding='utf-8')
     assert is_bank_flow(str(t), '中国工商银行股份有限公司北京朝阳支行_张三.xlsx', keywords=['张三'])
     assert is_bank_flow(str(t), '【某某查【2026】第1号】张三_农行.xlsx', keywords=['张三'])

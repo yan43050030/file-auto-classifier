@@ -16,7 +16,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QLineEdit, QPushButton,
                                QTableView, QCheckBox, QDateEdit, QFrame, QSplitter, QListWidget, QListWidgetItem,
                                QAbstractItemView, QHeaderView, QTextBrowser, QScrollArea,
-                               QTabWidget)
+                               QTabWidget, QTableWidget, QTableWidgetItem, QDialog, QDialogButtonBox)
 
 from . import layout
 from .gui_style import TEXT_SEC, CARD_BG, BORDER
@@ -32,7 +32,7 @@ def _money(v):
         return str(v)
 
 
-HOT = ('大额', '当天大额进出', '深夜', '存现', '取现')
+HOT = ('两份不一致', '可能是同一笔', '大额', '当天大额进出', '深夜', '存现', '取现')
 
 
 GROUP = 'group:'                 # 「人员 / 企业」下拉里组合的标记
@@ -43,7 +43,7 @@ class RecordModel(QAbstractTableModel):
     COLS = [('date', '日期'), ('time', '时间'), ('bank', '银行'), ('own', '本方账号 / 卡号'), ('dir', '收付'),
             ('amount', '金额'), ('balance', '余额'), ('counterpart', '对方户名'), ('cptype', '对方类型'), ('cp_account', '对方账号'),
             ('remark', '摘要 / 类型'), ('tags', '提示'), ('seen', '资料对照'), ('flag', '粗筛提示'), ('person', '人员'),
-            ('file', '来源文件'), ('row', '行号')]
+            ('files', '来源文件'), ('row', '行号'), ('merged', '合并说明'), ('clash', '两份不一致')]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -88,12 +88,14 @@ class RecordModel(QAbstractTableModel):
                 return QColor('#FEF3C7')
             if key == 'seen' and d.get('seen'):
                 return QColor('#DBEAFE')
+            if key == 'clash' and d.get('clash'):
+                return QColor('#FEE2E2')
             if key == 'tags' and any(t in HOT for t in d.get('tags') or ()):
                 return QColor('#FFEDD5')
         if role == Qt.ToolTipRole:
             if d.get('why'):
                 return f'{d["flag"]}:{d["why"]}'
-            if key == 'file':
+            if key == 'files':
                 return d.get('path') or ''
             if key == 'seen' and d.get('seen'):
                 return d['seen'] + '\n(按姓名、证件号、电话对上的;只凭姓名的不一定是同一个人)'
@@ -186,12 +188,13 @@ class ViewerMixin:
         r.setSpacing(6)
         from . import flow_tags as FT
         from .flow_view import SEEN
+        from . import acctmerge as AM
         self.cmb_fv_cp, self.cmb_fv_period, self.cmb_fv_tag = QComboBox(), QComboBox(), QComboBox()
         for c, first, items, tip in (
                 (self.cmb_fv_cp, '全部对手类型', (FT.PERSON, FT.ORG, FT.PAY, FT.BANK, FT.SELF, FT.OTHER, FT.NUM, FT.NONE),
                  '只看和个人的、和单位的、走支付平台的……'),
                 (self.cmb_fv_period, '全部时段', FT.PERIODS, '只看某个时段的交易'),
-                (self.cmb_fv_tag, '全部提示', ('大额', '当天大额进出', '存现', '取现', '深夜', '整万', SEEN),
+                (self.cmb_fv_tag, '全部提示', ('大额', '当天大额进出', '存现', '取现', '深夜', '整万', SEEN, AM.CLASH_TAG, AM.MAYBE_TAG),
                  '只看带某种提示的;「对方在资料里出现过」指对方是同行人、亲属、股东这类,或与归档库里别的人同名')):
             c.addItem(first, '')
             for t in items:
@@ -208,6 +211,12 @@ class ViewerMixin:
         b.clicked.connect(self._fv_clear)
         r.addWidget(b)
         lay.addLayout(r)
+        self.btn_fv_same = QPushButton('')
+        self.btn_fv_same.setStyleSheet('text-align:left;background:#FEF3C7;border:1px solid #F59E0B;border-radius:6px;padding:4px 8px;')
+        self.btn_fv_same.setToolTip('账号、卡号不全的几份流水,先各算各的。你确认是同一账户的才合并;确认过的以后不再问,也可以在这里改')
+        self.btn_fv_same.clicked.connect(self._fv_same)
+        self.btn_fv_same.setVisible(False)
+        lay.addWidget(self.btn_fv_same)
         self.lbl_fv_sum = QLabel('')
         self.lbl_fv_sum.setTextFormat(Qt.RichText)
         self.lbl_fv_sum.setWordWrap(True)
@@ -395,6 +404,12 @@ class ViewerMixin:
             self.lbl_fv_sum.setText(f'<span style="color:#B91C1C;">读取失败:{err}</span>')
             return
         self._fv_data = data
+        n_ask, n_done = len(data.get('likely') or ()), len(data.get('decided') or ())
+        self.btn_fv_same.setText(f'🔗 是不是同一账户:有 {n_ask} 对账号、卡号不全的账户等你确认,现在分开算。点这里看依据、确认' if n_ask
+                                 else f'🔗 是不是同一账户:你确认过 {n_done} 对。点这里查看、更改')
+        self.btn_fv_same.setStyleSheet('text-align:left;border-radius:6px;padding:4px 8px;'
+                                       + ('background:#FEF3C7;border:1px solid #F59E0B;' if n_ask else ''))
+        self.btn_fv_same.setVisible(bool(n_ask or n_done))
         self.cmb_fv_acct.blockSignals(True)
         self.cmb_fv_acct.clear()
         self.cmb_fv_acct.addItem('全部账户', '')
@@ -660,6 +675,10 @@ class ViewerMixin:
             inner = f' · 其中组内互转 {len(a):,} 笔,转出 {_money(-sum((x["amount"] for x in a if x["amount"] < 0), Decimal(0)))}'
             if data.get('lost'):
                 inner += f'<span style="color:#B45309;"> · 找不到 {"、".join(data["lost"])},没算进来</span>'
+        from . import acctmerge as AM
+        dup = AM.maybe_text(AM.maybe_total(rows, fx=lambda x: x.get('fx') or ''))
+        if dup:
+            inner += f'<span style="color:#B45309;"> · {dup}(在「全部提示」里选「可能是同一笔」核对)</span>'
         self.lbl_fv_sum.setText(
             f'<b>{data["name"]}</b> · {t["n"]:,} 笔{flt} · '
             f'<span style="color:#15803D;">收入 {t["n_in"]:,} 笔 {_money(t["in"])}</span> · '
@@ -728,9 +747,58 @@ class ViewerMixin:
             elif self.cmb_fv_person.currentData():
                 self._fv_load()
 
-    def _fv_rebuild(self, person):
+    def _fv_same(self):
+        """账号、卡号不全的:一对一对列出依据,确认了才合并。"""
+        from . import acctmerge as AM
+        d, data = self.cmb_fv_person.currentData() or '', self._fv_data
+        pairs = [dict(x, now=0) for x in (data or {}).get('likely') or ()] + \
+                [dict(x, now=1 if x['same'] else 2) for x in (data or {}).get('decided') or ()]
+        if not pairs or d.startswith(GROUP):
+            return
+        dlg = self._dialog('是不是同一账户', 1080, 460)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(self._hint('下面每一对,账号或卡号不全,光看号码确定不了。软件按时间重叠部分的流水核对过,依据写在最右边。'
+                                 '选「是」的合成一份,同一笔只算一次;选「不是」的分开算。都会记住,以后不再问;确认过的也在这里,可以改回来。选「先不定」的分开算。原件不改动。'))
+        t = QTableWidget(len(pairs), 6)
+        t.setHorizontalHeaderLabels(['是不是', '户名 / 银行', '账号甲', '账号乙', '对上几笔', '依据'])
+        t.verticalHeader().setVisible(False)
+        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        t.setWordWrap(True)
+        picks = []
+        for i, x in enumerate(pairs):
+            c = QComboBox()
+            c.addItems(['先不定', '是同一账户', '不是'])
+            c.setCurrentIndex(x['now'])
+            t.setCellWidget(i, 0, c)
+            picks.append(c)
+            for j, v in enumerate((f'{x["name"]}\n{x["bank"]}' if not x['now'] else '(确认过的)', f'{x["a"] or "(没写)"}\n{x["fa"]}', f'{x["b"] or "(没写)"}\n{x["fb"]}', str(x.get('matched') or ''), x['why']), 1):
+                it = QTableWidgetItem(v)
+                it.setToolTip(v)
+                t.setItem(i, j, it)
+        for j, w in enumerate((110, 100, 190, 190, 70, 380)):
+            t.setColumnWidth(j, w)
+        t.horizontalHeader().setStretchLastSection(True)
+        t.resizeRowsToContents()
+        lay.addWidget(t, 1)
+        box = QDialogButtonBox()
+        box.addButton('确定', QDialogButtonBox.AcceptRole)
+        box.addButton('取消', QDialogButtonBox.RejectRole)
+        box.accepted.connect(dlg.accept)
+        box.rejected.connect(dlg.reject)
+        lay.addWidget(box)
+        self._fv_same_picks = picks
+        if dlg.exec() != QDialog.Accepted:
+            return
+        lib = self._fv_lib or os.path.dirname(os.path.normpath(d))
+        got = [{'folder': x.get('folder') or layout.label(d), 'same': {0: None, 1: True, 2: False}[c.currentIndex()], **{k: x[k] for k in ('a', 'fa', 'b', 'fb', 'why')}}
+               for c, x in zip(picks, pairs) if c.currentIndex() != x['now']]
+        if got:
+            AM.save(lib, got)
+            self._fv_rebuild(d, '按你的确认')
+
+    def _fv_rebuild(self, person, why='按新认法'):
         from . import accounts as A
-        self.lbl_fv_sum.setText(f'正在按新认法重新汇总「{os.path.basename(person)}」……')
+        self.lbl_fv_sum.setText(f'正在{why}重新汇总「{os.path.basename(person)}」……')
 
         def work():
             try:
@@ -738,6 +806,9 @@ class ViewerMixin:
             except Exception as e:  # noqa: BLE001
                 self._log(f'重新汇总失败:{e}')
             self._ui_call(self._fv_load)
+            if why != '按新认法' and self._fv_lib:              # 流水总表、案件数据包跟着更新
+                from . import export_pkg as EP
+                EP.refresh(self._fv_lib, log=self._log)
 
         threading.Thread(target=work, daemon=True).start()
 
