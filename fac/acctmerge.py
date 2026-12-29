@@ -189,8 +189,8 @@ def unite(parsed, decided=(), who='', links=(), auto_out=None):
                 boss[id(top(u))] = top(v)
             elif r['likely']:
                 ask.append((x, u, v))
-            elif same_no and u.bank and u.bank == v.bank and '没有重叠' in r['why']:
-                weak.append((dict(x, weak=True, why='写法、户主、银行都相同，但两份流水的时间没有重叠，比不出来，请你判断'), u, v))
+            elif same_no and u.bank and u.bank == v.bank and r['apart']:
+                weak.append((dict(x, weak=True), u, v))
     ask = _once(ask, weak, top)
     teams = {}
     for u in units:

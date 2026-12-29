@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from datetime import date as _date
 from functools import lru_cache
 from typing import Iterable, Optional
 
@@ -441,11 +442,11 @@ def _part_fit(a: str, b: str) -> bool:
 def same_account(a: dict, b: dict, xs: list[dict], ys: list[dict], links: Iterable[tuple[str, str]] = ()) -> dict:
     """两份流水是不是同一个账户。a、b = {account, card, name, bank, currency, sub}，links = 资料里写明的 (卡号, 账号)。
 
-    → {auto: 可以自动合并, likely: 很可能是（要人确认）, matched: 对上几笔, unmatched: 时间重叠部分里对不上几笔,
+    → {auto: 可以自动合并, likely: 很可能是（要人确认）, apart: 写法、户主、银行都相同，但时间没有重叠、比不出来（要人自己定），gap: 相隔几天, matched: 对上几笔, unmatched: 时间重叠部分里对不上几笔,
        conflicts: 时刻金额都相同、余额却不同的笔数, why: 依据}
     只有号码写全且一致、或资料写明卡号对应账号，才自动合并。姓名、银行、尾号相同不算依据。
     """
-    no = {"auto": False, "likely": False, "matched": 0, "unmatched": 0, "conflicts": 0}
+    no = {"auto": False, "likely": False, "apart": False, "gap": 0, "matched": 0, "unmatched": 0, "conflicts": 0}
     if (a.get("currency") or "CNY") != (b.get("currency") or "CNY"):
         return {**no, "why": "币种不同"}
     if canon(a.get("sub")) != canon(b.get("sub")):
@@ -472,7 +473,23 @@ def same_account(a: dict, b: dict, xs: list[dict], ys: list[dict], links: Iterab
     day = lambda r: (r.get("tx_date") or "")[:10]            # noqa: E731
     dx, dy = sorted(d for r in xs if (d := day(r))), sorted(d for r in ys if (d := day(r)))
     if not dx or not dy or max(dx[0], dy[0]) > min(dx[-1], dy[-1]):
-        return {**no, "why": "两份流水的时间没有重叠，比不出来"}
+        out = {**no, "why": "两份流水的时间没有重叠，比不出来"}
+        if not dx or not dy or canon(a.get("account")) != canon(b.get("account")) or not canon(a.get("account")) \
+                or not canon(a.get("bank")) or not canon(b.get("bank")):
+            return out
+        early, late = (xs, ys) if dx[-1] < dy[0] else (ys, xs)
+        d1, d2 = min(dx[-1], dy[-1]), max(dx[0], dy[0])
+        # 前一份最后一天的某个余额，加上后一份第一天某一笔，正好是那一笔的余额
+        ends = {_cents(r.get("balance_after")) for r in early if day(r) == d1} - {None}
+        seam = any(_cents(r.get("balance_after")) is not None and _cents(r["balance_after"]) - _cents(r["amount"]) in ends
+                   for r in late if day(r) == d2)
+        try:
+            gap = (_date.fromisoformat(d2) - _date.fromisoformat(d1)).days
+        except ValueError:
+            gap = 9999
+        return {**out, "apart": True, "gap": gap,
+                "why": f"号码写法、户主、银行都相同，但两份流水的时间没有重叠（一份到 {d1}，一份从 {d2} 起），"
+                       + ("前后余额接得上" if seam else "前后余额接不上") + "，不能确定是同一张卡，请核对"}
     lo, hi = max(dx[0], dy[0]), min(dx[-1], dy[-1])
     xs, ys = ([r for r in z if lo <= day(r) <= hi] for z in (xs, ys))
     pairs, _ = match(xs, ys)
@@ -489,6 +506,6 @@ def same_account(a: dict, b: dict, xs: list[dict], ys: list[dict], links: Iterab
                 and (day(r), _secs(r["tx_time"])[0], _cents(r["amount"])) in at)
     un = len(xs) + len(ys) - 2 * len(good)
     likely = kinds >= 3 and not clash and len(good) * 2 >= min(len(xs), len(ys))
-    return {"auto": False, "likely": likely, "matched": len(good), "unmatched": un, "conflicts": clash,
+    return {**no, "likely": likely, "matched": len(good), "unmatched": un, "conflicts": clash,
             "why": f"户主相同，{lo} 至 {hi} 两份都有流水：{len(good)} 笔的时间、金额、余额对得上，{un} 笔只在一份里有"
                    + (f"，{clash} 笔时刻和金额相同但余额不同" if clash else "")}
