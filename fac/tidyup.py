@@ -231,6 +231,16 @@ def plan(root, log=print, progress=None, cancel=None, roster=None, everything=No
     # 两份规则都想补名的,以归档计划为准;只列真的会改的
     renames = [(a, b) for a, b in lib.renames.items()
                if os.path.isdir(long_path(os.path.join(root, a))) and not os.path.exists(long_path(os.path.join(root, b)))]
+    # 旧规则当成重复挪开的流水,其实比留下的那份多出字段的:放回去,合并时互相补
+    if everything:
+        from .dupfiles import wrong_copies
+        for folder in lib.existing:
+            for p in wrong_copies(os.path.join(root, folder)):
+                rel = os.path.relpath(p, root)
+                rid, st = by_rel.get(_n(rel), ('', None))
+                items.append({'rel': rel, 'src': p, 'raw': p, 'rid': rid, 'unit': st['unit'] if st else '', 'orig': st['name'] if st else '',
+                              'action': 'move', 'kind': '银行流水', 'name': parse_folder(folder)[0], 'id': '', 'folder': folder, 'category': FLOW_SUB,
+                              'from': folder, 'on': True, 'why': '', 'basis': '不是重复:有留下的那份没有的内容'})
     # 文件名前面的【】是压缩包名的:改成认得出的来源,认不出就去掉
     from .unitlabel import relabel
     todo = {_n(x['rel']): x for x in items}
@@ -596,6 +606,8 @@ def run(root, keys, the_plan=None, only=None, summary=True, log=print, progress=
             keeper.save(table)
             write_name_map(top, Library(top).file_records(), log)
         scan = checkup.inspect(scan.get('input') or top) if not scan.get('only_person') else checkup.inspect(top)
+        if the_plan['old'] and summary:             # 流水合并的规则变了:每个人的账户汇总都重算一次
+            touched = touched + [d for d in layout.people(top) if d not in touched and os.path.isdir(long_path(layout.flow_dir(d)))]
         if touched:
             keys |= {'stale', 'extract', 'package'} | ({'untidied', 'pivot'} if tidy else set())
             scan['files']['extract'] = scan['files']['package'] = 1

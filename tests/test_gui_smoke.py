@@ -1271,3 +1271,32 @@ def test_flow_page_filters_group_and_profile(win, app, tmp_path):
     _wait(app, lambda: win.lst_ip.count() > 0 and '人身和财产资料(' in win.ip_tabs.tabText(1))
     assert win._ip_current()[0].startswith('王小芳') and '太阳小区' in win.txt_ip_info.toPlainText()
     assert win.cmb_ip_sec.count() >= 2 and win.ip_sec_model.rowCount() == 1
+
+
+def test_viewer_asks_same_account(win, tmp_path, monkeypatch):
+    """流水查看:账号不全、很可能是同一账户的列出来,选「是」才合并,记进归档库。"""
+    import time
+    from PySide6.QtWidgets import QApplication, QDialog
+    from fac import acctmerge as AM
+    from test_acctmerge import _a, _b, _lib, _tx
+    lib, person, _f = _lib(tmp_path, 平台甲工行=_a(_tx()), 平台乙工行=_b(_tx(), acct='5678'))
+    win.txt_lib.setText(str(lib))
+
+    def wait(cond):
+        for _ in range(400):
+            QApplication.processEvents()
+            if cond():
+                return True
+            time.sleep(0.02)
+        return False
+    win._fv_people(reload=True)
+    assert wait(lambda: win._fv_data and len(win._fv_data['records']) == 16)
+    assert not win.btn_fv_same.isHidden() and '1 对' in win.btn_fv_same.text()
+
+    def yes(dlg):
+        win._fv_same_picks[0].setCurrentIndex(1)
+        return QDialog.Accepted
+    monkeypatch.setattr(QDialog, 'exec', yes)
+    win._fv_same()
+    assert wait(lambda: win._fv_data and len(win._fv_data['records']) == 8)
+    assert win.btn_fv_same.isHidden() and AM.load(str(lib))[0]['same']

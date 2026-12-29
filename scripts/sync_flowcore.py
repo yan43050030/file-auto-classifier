@@ -53,6 +53,11 @@ def main(ci: Path) -> None:
     assert "backend." not in an
     (DST / "acct_norm.py").write_text(HEADER + an, "utf-8")
 
+    tm = (svc / "tx_merge.py").read_text("utf-8")
+    tm = tm.replace("from backend.services.acct_norm import", "from .acct_norm import")
+    assert "backend." not in tm, "tx_merge 里还有未替换的 backend 依赖"
+    (DST / "tx_merge.py").write_text(HEADER + tm, "utf-8")
+
     ki = (svc / "known_info.py").read_text("utf-8")
     ki = ki.replace("from backend.services.acct_norm import", "from .acct_norm import")
     assert "backend." not in ki, "known_info 里还有未替换的 backend 依赖"

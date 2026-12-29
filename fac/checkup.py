@@ -553,6 +553,7 @@ def _run(scan, keys, summary=True, log=print, progress=None, cancel=None, monito
     res['pending'] = A.record_pending(root, items, got)
     for g in got.values():
         res['tidied'] += g['tidied']
+        res['ask'] = res.get('ask', 0) + len((g['r'] or {}).get('likely') or ())
         res['skipped'].extend(fp for fp, *_ in g['skipped'])
         if g['out']:
             res['summaries'].append(g['out'])

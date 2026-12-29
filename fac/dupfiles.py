@@ -2,8 +2,9 @@
 """重复流水文件:同一份流水存了几份(改了名、加了标记、另存了格式、筛选后另存一部分),在文件这一层认出来。
 
 不看文件名,看内容:每份流水认出的每一笔取「账号 + 日期 + 金额 + 余额 + 对方」做指纹,两两比重合多少。
-  - 两份几乎全部重合(98% 以上)→ 同一份流水的副本;
-  - 一份几乎全部包含在另一份里、笔数少得多 → 节选(筛选后另存的,或先调的一段);
+  - 每一笔、每个字段都一样 → 同一份流水的副本(核查时自己加的「标注」「核查结果」这类列不算);
+  - 笔数少、每一笔每个字段都在另一份里 → 节选(筛选后另存的,或先调的一段);
+  - 同一账户两个平台各反馈一份、字段不一样的(哪怕只多出一个备注)→ 不是重复,都留着,流水合并时互相补;
   - 只是时间段部分重叠 → 分次调取,不算重复(交易层面的去重照旧)。
 每组挑一份当原件:笔数最全、没做过标记、按时间排列、已经整理过的、文件名没有「副本」字样、文件时间早的优先。
 其余的写明是副本 / 节选,以及看出了哪些标记(多出的列、涂色、批注、顺序打乱……)。
@@ -17,8 +18,8 @@ from decimal import Decimal
 from .accounts import COPY_DIR, DUP_KIND  # noqa: F401
 from .util import long_path
 
-SAME = 0.98                  # 重合比例到这个数就算同一份
 MIN_ROWS = 3                 # 笔数太少的不比(几笔碰巧一样很常见)
+_MARK_COL = re.compile(r'核查|核实|复核|已核|标注|标记|批注|疑点|重点')
 _STYLE_MAX = 10 * 1024 * 1024
 _STYLE_ROWS = 5000
 _NAME_HINT = re.compile(r'副本|copy|[(（]\d+[)）]|标注|标记|已核|核查|核实|修改|筛选|节选|备份|另存', re.I)
@@ -115,17 +116,48 @@ def _colored(color, plain):
     return False
 
 
-def _relation(fa, fb):
-    """(两份重合的笔数, 关系):'副本' / 'a⊃b' / 'b⊃a' / None。"""
-    na, nb = sum(fa.values()), sum(fb.values())
+def _plain(records):
+    """核查时自己加的列(核查结果、标注……)不算流水本身的内容。"""
+    out = []
+    for r in records:
+        raw = r.get('raw')
+        if isinstance(raw, dict) and any(_MARK_COL.search(str(k)) for k in raw):
+            r = dict(r, raw={k: v for k, v in raw.items() if not _MARK_COL.search(str(k))})
+        out.append(r)
+    return out
+
+
+def _covers(a, b):
+    """b 的每一笔、每个字段都在 a 里(多出一个备注就不算)。a、b 是 find_groups 里的一份文件。"""
+    from .flowcore import tx_merge as TM
+    if a['light'] & b['light'] != b['light']:
+        return False
+    if a['records'] is b['records']:
+        return True
+
+    def by_acct(x):
+        out = {}
+        for r in _plain(x['records']):
+            out.setdefault(fingerprint(r)[:2], []).append(r)
+        return out
+    fa, fb = by_acct(a), by_acct(b)
+    return all(k in fa and TM.contains(fa[k], rows)[0] for k, rows in fb.items())
+
+
+def _relation(a, b):
+    """(两份重合的笔数, 关系):'副本' / 'a⊃b' / 'b⊃a' / None。
+
+    内容完全一样才是副本;笔数少、每一笔每个字段都在另一份里的是节选。
+    两份笔数一样、一份多出备注之类的:是两个平台各反馈的一份,都留着,流水合并时互相补。"""
+    na, nb = a['rows'], b['rows']
     if min(na, nb) < MIN_ROWS:
         return 0, None
-    inter = sum((fa & fb).values())
-    if inter >= SAME * max(na, nb):
-        return inter, '副本'
-    if inter >= SAME * min(na, nb):
-        return inter, 'a⊃b' if na > nb else 'b⊃a'
-    return inter, None
+    inter = sum((a['light'] & b['light']).values())
+    if na == nb:
+        return inter, '副本' if _covers(a, b) and _covers(b, a) else None
+    if na > nb:
+        return inter, 'a⊃b' if _covers(a, b) else None
+    return inter, 'b⊃a' if _covers(b, a) else None
 
 
 def find_groups(files):
@@ -136,7 +168,7 @@ def find_groups(files):
     for f in files:
         fp = fingerprints(f['records'])
         ds = [k[2] for k in fp if k[2]]
-        info.append(dict(f, fp=fp, rows=sum(fp.values()), accts={k[0] for k in fp}, mtime=_mtime(f['path']),
+        info.append(dict(f, fp=fp, light=Counter(k[:5] for k in fp.elements()), rows=sum(fp.values()), accts={k[0] for k in fp}, mtime=_mtime(f['path']),
                          span=(min(ds), max(ds)) if ds else ('', '')))
     n = len(info)
     parent = list(range(n))
@@ -153,7 +185,7 @@ def find_groups(files):
             (a0, a1), (b0, b1) = info[i]['span'], info[j]['span']
             if a0 and b0 and (a1 < b0 or b1 < a0):          # 时间段不挨着,不可能是同一份
                 continue
-            _, rel = _relation(info[i]['fp'], info[j]['fp'])
+            _, rel = _relation(info[i], info[j])
             if rel:
                 parent[find(i)] = find(j)
     groups = {}
@@ -169,7 +201,7 @@ def find_groups(files):
         orig = g[0]
         members = []
         for x in g[1:]:
-            inter, rel = _relation(orig['fp'], x['fp'])
+            inter, rel = _relation(orig, x)
             if (x.get('same_bytes_as') or x['path']) == (orig.get('same_bytes_as') or orig['path']):
                 kind = '副本(文件内容完全相同)'
             elif rel == '副本':
@@ -249,8 +281,8 @@ def write_sheet(wb, groups):
         for m in g['members']:
             ws.append([i, m['name'], m['relation'], m['rows'], m['same'], ';'.join(m['marks'])])
     ws.append([])
-    ws.append(['按交易内容比对(账号 + 日期 + 金额 + 余额 + 对方),不看文件名:几乎全部相同的是副本,'
-               '全部包含在另一份里的是节选。金额本来就不会重复计算;副本 / 节选不再单独整理。'])
+    ws.append(['按交易内容比对(账号 + 日期 + 金额 + 余额 + 对方),不看文件名:每一笔、每个字段都相同的是副本,'
+               '全部包含在另一份里的是节选;多出一个备注都不算,两份都留着、流水合并时互相补。金额本来就不会重复计算;副本 / 节选不再单独整理。'])
     ws.append(['原件按笔数最全、没做标记、按时间排列、已整理过、文件时间早挑出;判断不对的,'
                '把你要的那份留在「银行流水」、其余挪走即可。体检里可以一键把副本挪进「重复副本」子文件夹(不删除)。'])
     QT._style(ws, text_cols={2}, wrap_cols={2, 6}, max_width=70)
@@ -282,3 +314,29 @@ def move_copies(root, paths, log=print):
     if n:
         log(f'重复的流水文件:{n} 份挪进了各自「银行流水/{COPY_DIR}」(没删除,要用时从那里拿)。')
     return n
+
+
+def wrong_copies(person_dir):
+    """以前按旧规则(98% 一样就算)挪进「重复副本」、其实多出字段或交易的流水 → [路径]。这些该放回去,合并时互相补。"""
+    from . import accounts as A, parse_cache
+    from .layout import flow_dir
+    fd = os.path.join(flow_dir(person_dir))
+    top = os.path.join(fd, COPY_DIR)
+    if not os.path.isdir(long_path(top)):
+        return []
+    copies = [os.path.join(top, f) for f in sorted(os.listdir(long_path(top)))
+              if f.lower().endswith(A.FLOW_EXTS) and not f.startswith(('~$', '.', *A.MADE))]
+    files, seen = [], {}
+    for p in A.flow_files(fd) + copies if copies else ():
+        b = A._read(p)
+        x = parse_cache.parse_flow(os.path.basename(p), b) if b is not None else None
+        if x is None or not x.res or not x.res.records:
+            continue
+        h = hashlib.sha1(b).hexdigest()
+        files.append({'path': p, 'name': os.path.basename(p), 'records': x.res.records, 'meta': x.res.meta, 'tidied': A._is_tidied_path(p),
+                      'same_bytes_as': seen.get(h)})
+        seen.setdefault(h, p)
+    if not files:
+        return []
+    fine = {m['path'] for g in find_groups(files) for m in g['members'] + [g['original']]}
+    return [f['path'] for f in files if f['path'] in copies and f['path'] not in fine and len(f['records']) >= MIN_ROWS]

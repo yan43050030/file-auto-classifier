@@ -228,139 +228,9 @@ def _unify_own(parsed, opened):
         p.res.meta, p.res.records = dict(p.res.meta, own_accounts=new), recs
 
 
-def _cp_agree(a, b):
-    """对方的写法不矛盾:都写了账号的要一样;都写了名字的要一样(「张*」和「张三」算一样)。"""
-    x, y = _norm_acct(a.get('counterpart_account')), _norm_acct(b.get('counterpart_account'))
-    if x and y and '*' not in x + y:
-        return x == y
-    from .fillin import _merge
-    m, n = (re.sub(r'\s+', '', r.get('counterpart') or '') for r in (a, b))
-    return not (m and n) or m == n or bool(_merge([m, n]))
-
-
-def _bal_key(r):
-    k, b = _fz_key(r), r.get('balance_after')
-    if k is None or b is None or b == '':
-        return None
-    try:
-        return k[:4] + (Decimal(str(b)).normalize(),)
-    except InvalidOperation:
-        return None
-
-
-def _dedupe(parsed, fuzzy_out=None):
-    """同一账户的流水分几次调取、时间段有重叠时,重叠部分只算一次。
-    同一文件里完全相同的几笔照常保留(可能真有),后面的文件只去掉前面已经有过的。
-
-    两道:
-      1. 完全相同(账号、日期、时间、金额、余额、对方都一样)→ 后面文件里的去掉;
-      2. 模糊:账号、日期、金额、对方相同,时间 / 余额一边空着或写法不同但不矛盾(比如一份时间到秒、
-         一份只有日期;一份有余额列、一份没有)→ 也是同一笔,后面文件里的去掉,并记进 fuzzy_out
-         (账户汇总「疑似重复」页逐笔列出两边的文件和行号,方便核对)。
-         账号、日期、金额、交易后余额都一样,只是一份写了对方账号、一份只写了对方名字或没写的,也算。
-    返回 {文件名: (去掉的笔数, 原笔数)}。"""
-    seen = Counter()
-    orig = {id(p): len(p.res.records) for p in parsed if p.res}
-    for p in parsed:
-        if not p.res:
-            continue
-        c = Counter()
-        keep = []
-        for r in p.res.records:
-            if not r.get('own_account'):
-                keep.append(r)
-                continue
-            k = _rec_key(r)
-            c[k] += 1
-            if c[k] > seen[k]:
-                keep.append(r)
-        for k, v in c.items():
-            seen[k] = max(seen[k], v)
-        p.res.records = keep
-
-    # 第二道:模糊比对(只在不同文件之间;前面文件里每一笔最多抵掉后面文件里的一笔)
-    pool = {}                               # 模糊键 → [(文件名, 记录, 已抵掉?)]
-    by_bal = {}                             # (账号、日期、金额、余额) → 同上
-    for p in parsed:
-        if not p.res:
-            continue
-        keep, mine = [], []
-        for r in p.res.records:
-            k = _fz_key(r)
-            if k is None:
-                keep.append(r)
-                continue
-            hit = None
-            for cand in pool.get(k, ()):
-                if not cand[2] and cand[0] != p.filename and _fz_compatible(cand[1], r):
-                    hit = cand
-                    break
-            if hit is None:
-                hit = next((x for x in by_bal.get(_bal_key(r), ()) if not x[2] and x[0] != p.filename
-                            and _fz_compatible(x[1], r) and _cp_agree(x[1], r)), None)
-            if hit is None:
-                keep.append(r)
-                mine.append((k, r))
-                continue
-            hit[2] = True
-            if fuzzy_out is not None:
-                fuzzy_out.append({'kept_file': hit[0], 'kept_row': hit[1].get('row_no') or '',
-                                  'file': p.filename, 'row': r.get('row_no') or '',
-                                  'account': r.get('own_account') or '', 'date': r['tx_date'],
-                                  'time': f"{hit[1].get('tx_time') or '-'} / {r.get('tx_time') or '-'}",
-                                  'amount': r['amount'], 'counterpart': r.get('counterpart') or '',
-                                  'cp_account': r.get('counterpart_account') or '',
-                                  'balance': f"{_bal_s(hit[1])} / {_bal_s(r)}"})
-        for k, r in mine:
-            entry = [p.filename, r, False]
-            pool.setdefault(k, []).append(entry)
-            if _bal_key(r):
-                by_bal.setdefault(_bal_key(r), []).append(entry)
-        p.res.records = keep
-    dropped = {}
-    for p in parsed:
-        if p.res and len(p.res.records) < orig[id(p)]:
-            dropped[p.filename] = (orig[id(p)] - len(p.res.records), orig[id(p)])
-    return dropped
-
-
 def _norm_acct(a):
     from .flowcore import statement_parser as SP
     return SP._norm_acct(a or '')
-
-
-def _fz_key(r):
-    own = _norm_acct(r.get('own_account'))
-    if not own:
-        return None
-    cp = _norm_acct(r.get('counterpart_account')) or re.sub(r'\s+', '', r.get('counterpart') or '')
-    try:
-        amt = Decimal(str(r['amount'])).normalize()
-    except Exception:
-        amt = str(r['amount'])
-    return (own, r.get('_fx') or '', r['tx_date'], amt, cp)
-
-
-def _digits(t):
-    return re.sub(r'\D', '', t or '')
-
-
-def _fz_compatible(a, b):
-    """时间、余额不矛盾:一边空着可以;都有时,时间按较短的那个比(10:15 和 10:15:30 算一样),余额按数值比。"""
-    ta, tb = _digits(a.get('tx_time')), _digits(b.get('tx_time'))
-    if ta and tb:
-        n = min(len(ta), len(tb))
-        if ta[:n] != tb[:n]:
-            return False
-    ba, bb = a.get('balance_after'), b.get('balance_after')
-    if ba is not None and bb is not None and str(ba) != '' and str(bb) != '':
-        try:
-            if Decimal(str(ba)) != Decimal(str(bb)):
-                return False
-        except Exception:
-            if str(ba) != str(bb):
-                return False
-    return True
 
 
 def _bal_s(r):
@@ -534,7 +404,10 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
     dup_groups, copy_of, digests = _dup_groups(flow_paths + dup_paths, by_path, same_bytes, log)
     fuzzy = []
     _unify_own(parsed, [recs for _n, recs in opened])
-    dropped = _dedupe(parsed, fuzzy)
+    from . import acctmerge as AM
+    decided, maybe = AM.for_person(person_dir), []
+    likely = AM.unite(parsed, decided, who_name, _card_accounts(parsed, [recs for _n, recs in opened]).items())
+    dropped = AM.combine(parsed, fuzzy, maybe, decided)
     fz_n = Counter(x['file'] for x in fuzzy)
     r = QT.stats_from_parsed(parsed)
     for f in r['files']:
@@ -643,7 +516,7 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
     by_month, by_cp = _month_and_cp(parsed, accts, who_name, facts, log)
     return {'accounts': accts, 'total': t, 'files': files, 'by_month': by_month, 'by_cp': by_cp, 'flow_paths': flow_paths, 'fuzzy_dups': fuzzy,
             'suspicious': sus, 'suspicious_counts': sus_counts,
-            'parsed_by_path': by_path, 'facts': facts, 'opened': [recs for _n, recs in opened],
+            'parsed_by_path': by_path, 'facts': facts, 'opened': [recs for _n, recs in opened], 'maybe_dups': maybe, 'likely': likely, 'merged': parsed,
             'dup_paths': dup_paths, 'dup_groups': dup_groups,
             'tidy_paths': [p_ for p_ in flow_paths + dup_paths if os.path.basename(p_) not in copy_of],
             'between': r.get('between') or []}
@@ -799,6 +672,16 @@ def write_xlsx(r, path, who=''):
         '外币账户单列,不计入人民币合计。',
         '本表由「文件自动分类工具」按银行流水目录里的文件自动生成,每次导入新反馈后重新生成,请勿在此表上手改。',
     ]
+    from . import acctmerge as AM
+    tot = {}
+    for x in r.get('maybe_dups') or ():
+        t_ = tot.setdefault(x['fx'] or '人民币', [0, Decimal(0), Decimal(0)])
+        t_[0] += 1
+        t_[1 if x['amount'] > 0 else 2] += abs(x['amount'])
+    if tot:
+        notes.insert(0, f'合计里{AM.maybe_text(tot)}。拿不准是不是同一笔,两笔都算了,见「{AM.MAYBE_TAG}」页。')
+    if r.get('likely'):
+        notes.insert(0, f'有 {len(r["likely"])} 对账号、卡号不全的账户很可能是同一个,还没合并,收支可能重复算了,见「很可能是同一账户」页。')
     if r.get('suspicious_counts'):
         n = sum(r['suspicious_counts'].values())
         notes.insert(0, f'可疑交易粗筛:{n} 笔(大额存取现、和不常往来个人的大额转账、节日前后给个人的转账、大额消费),'
@@ -849,14 +732,31 @@ def write_xlsx(r, path, who=''):
     if r.get('fuzzy_dups'):
         dw = wb.create_sheet('疑似重复')
         dw.append(['留下的(文件)', '行号', '没算的(文件)', '行号', '本方账号', '日期', '时间(两边)', '金额',
-                   '对方户名', '对方账号', '余额(两边)'])
+                   '对方户名', '对方账号', '余额(两边)', '另一份补上的', '两份不一致'])
         for x in r['fuzzy_dups']:
             dw.append([x['kept_file'], x['kept_row'], x['file'], x['row'], x['account'], x['date'], x['time'],
-                       QT._cell(x['amount'], True), x['counterpart'], x['cp_account'], x['balance']])
+                       QT._cell(x['amount'], True), x['counterpart'], x['cp_account'], x['balance'], x['filled'], x['clash']])
         dw.append([])
-        dw.append(['两份流水里账号、日期、金额、对方都相同,时间 / 余额一边空着或精度不同但不矛盾(例如一份时间到秒、一份只有日期),'
-                   '判为同一笔,只算一次(只在不同文件之间比)。如果其实是两笔不同的交易,请告知以便调整。'])
+        dw.append(['同一账户在两份流水里写法不完全一样的同一笔(按交易流水号、余额、时刻、对方账号认),只算一次,空着的格子互相补上;'
+                   '两边写得不一致的都写明,没有替你选(只在不同文件之间比)。如果其实是两笔不同的交易,请告知以便调整。'])
         QT._style(dw, money_cols={8}, text_cols={5, 10}, wrap_cols={1, 3})
+
+    if r.get('maybe_dups'):
+        dw = wb.create_sheet(AM.MAYBE_TAG)
+        dw.append(['本方账号', '币种', '日期', '金额', '甲:文件', '行号', '时间', '对方户名', '摘要', '乙:文件', '行号', '时间', '对方户名', '摘要'])
+        for x in r['maybe_dups']:
+            dw.append([x['account'], x['fx'] or '人民币', x['date'], QT._cell(x['amount'], True), *(x[f'{k}_{s}'] for s in 'ab' for k in ('file', 'row', 'time', 'cp', 'remark'))])
+        dw.append([])
+        dw.append(['两份流水里金额、日期相同,但缺余额、缺时刻或对方写得不同,拿不准是不是同一笔:没有合并,两笔都算进了合计。请对照原表核对。'])
+        QT._style(dw, money_cols={4}, text_cols={1}, wrap_cols={5, 10})
+    if r.get('likely'):
+        dw = wb.create_sheet('很可能是同一账户')
+        dw.append(['户名', '银行', '账号甲', '来源文件甲', '账号乙', '来源文件乙', '对上几笔', '只在一份里的', '依据'])
+        for x in r['likely']:
+            dw.append([x['name'], x['bank'], x['a'] or '(没写)', x['fa'], x['b'] or '(没写)', x['fb'], x['matched'], x['unmatched'], x['why']])
+        dw.append([])
+        dw.append(['账号、卡号不全,按流水核对很可能是同一个账户,还没有合并,收支各算各的。在软件「流水查看」页选这个人,点「🔗 是不是同一账户」确认后才合并。'])
+        QT._style(dw, text_cols={3, 5}, wrap_cols={4, 6, 9})
 
     if r.get('dup_groups'):
         from . import dupfiles
@@ -1159,7 +1059,7 @@ def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cance
           'cancelled'}。"""
     kind, items = plan_folder(path)
     res = {'kind': kind, 'people': len(items), 'summaries': [], 'tidied': 0,
-           'no_flow': [], 'failed': [], 'cancelled': False}
+           'no_flow': [], 'failed': [], 'cancelled': False, 'ask': 0}
     if not _available():
         log('缺少流水识别组件(pandas),无法生成账户汇总表 / 流水整理版。')
         res['failed'].append(path)
@@ -1188,6 +1088,7 @@ def run_on_folder(path, summary=True, tidy=True, log=print, progress=None, cance
         g = got[pdir]
         who = os.path.basename(pdir)
         res['tidied'] += g['tidied']
+        res['ask'] += len((g['r'] or {}).get('likely') or ())
         res.setdefault('skipped', []).extend(fp for fp, *_ in g['skipped'])
         if g['error']:
             res['failed'].append(who)
@@ -1270,10 +1171,13 @@ def _job_summary(person_dir, flow_sub, fill_name, summary):
         out = None
     if r is None:
         return None, None, [], logs
+    if r['likely']:
+        logs.append(f'  [要核对] {who}:有 {len(r["likely"])} 对账号、卡号不全的账户,很可能是同一个,没有合并;'
+                    '在「流水查看」页选这个人,点「🔗 是不是同一账户」确认')
     pv = r.get('parsed_by_path', {})
     jobs = [(fp, len(pv[fp].records) if fp in pv else 0, _fsize(fp))
             for fp in r['tidy_paths']]
-    light = {k: r[k] for k in ('accounts', 'total', 'files', 'between', 'flow_paths', 'fuzzy_dups', 'dup_groups', 'by_month', 'by_cp')
+    light = {k: r[k] for k in ('accounts', 'total', 'files', 'between', 'flow_paths', 'fuzzy_dups', 'dup_groups', 'by_month', 'by_cp', 'maybe_dups', 'likely')
              if k in r}
     light['facts'] = r['facts'].data
     return out, light, jobs, logs

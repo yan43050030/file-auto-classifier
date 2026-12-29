@@ -13,9 +13,11 @@
 import hashlib
 import json
 import os
+import re
 from collections import Counter, OrderedDict
 from decimal import Decimal
 
+from . import acctmerge as AM
 from . import flow_tags as FT
 from .accounts import BOOK_PREFIX, FLOW_SUB
 from .util import long_path
@@ -23,12 +25,12 @@ from .util import long_path
 GROUPS = '流水组合.json'
 COMMON = '共同对手.xlsx'
 PER_SHEET = 100_000
-_FMT = '1'                         # 表的样子变了就加一,旧表会重写
+_FMT = '2'                         # 表的样子变了就加一,旧表会重写
 _MARK = 'FAC流水总表'
 
 HEAD = ['日期', '时间', '人员', '户名', '银行', '本方账户', '收付', '收入', '支出', '余额', '币种', '对方户名', '对方类型',
-        '对方账号', '摘要', '提示', '资料对照', '来源文件', '行号']
-_W = [11, 9, 12, 12, 14, 22, 6, 14, 14, 15, 7, 24, 10, 22, 30, 22, 26, 30, 7]
+        '对方账号', '摘要', '提示', '资料对照', '来源文件', '行号', '合并说明', '两份不一致']
+_W = [11, 9, 12, 12, 14, 22, 6, 14, 14, 15, 7, 24, 10, 22, 30, 22, 26, 30, 7, 30, 30]
 _MONEY = (7, 8, 9)
 
 
@@ -106,6 +108,7 @@ def merge(members, index=None):
             x['tags'] = ['组内人员的其他账户'] + [y for y in x['tags'] if y != '本人互转']
         else:
             x['tags'] = ['本人其他账户'] + [y for y in x['tags'] if y != '本人互转']
+    AM.mark(recs)
     if index is not None:
         for x in recs:
             x['seen'] = '' if x.get('inner') or x['cptype'] in (FT.PAY, FT.BANK) else index.look(x['folder'], x)
@@ -222,8 +225,8 @@ def _row(x):
     a = x['amount']
     return [x['date'][:10], x['time'], x['person'], x['holder'], x['bank'], x['own'], '收' if a > 0 else '付',
             a if a > 0 else None, -a if a < 0 else None, x['balance'] if x['balance'] not in (None, '') else None,
-            x.get('fx') or '人民币', x['counterpart'], x['cptype'], x['cp_account'], x['remark'], '、'.join(x['tags']), x.get('seen') or '', x['file'],
-            str(x['row'] or '')]
+            x.get('fx') or '人民币', x['counterpart'], x['cptype'], x['cp_account'], x['remark'], '、'.join(x['tags']), x.get('seen') or '', x.get('files') or x['file'],
+            str(x['row'] or ''), x.get('merged') or '', x.get('clash') or '']
 
 
 def _pages(rows):
@@ -237,6 +240,50 @@ def _pages(rows):
     for y, lst in years.items():
         parts = [lst[i:i + 5 * PER_SHEET] for i in range(0, len(lst), 5 * PER_SHEET)]
         out += [(f'流水总表-{y}' + (f'({i})' if len(parts) > 1 else ''), p) for i, p in enumerate(parts, 1)]
+    return out
+
+
+_BOOK = ['日期', '时间', '收付', '收入', '支出', '余额', '对方户名', '对方账号', '摘要', '来源', '行号', '合并说明', '两份不一致', '可能是同一笔']
+_BOOK_W = [11, 9, 6, 14, 14, 15, 24, 22, 30, 34, 12, 30, 30, 26]
+
+
+def _merged_accounts(recs, label):
+    """几份反馈合成一份的账户,每个单独一页:对齐的列 + 对不上的原表列。只是一字不差重叠的不用另列。→ [(页名, 表头, 行)]"""
+    by = OrderedDict()
+    for x in recs:
+        by.setdefault((FT.norm(x['own']), x.get('fx') or ''), []).append(x)
+    out, used = [], set()
+    for (own, fx), lst in by.items():
+        ms = [(x.get('_src') or {}).get('_merge') or {} for x in lst]
+        if not own or len(lst) > PER_SHEET or not any(m.get('filled') or m.get('clashes') or len(m.get('others') or {}) > 1 for m in ms) \
+                and not any((x.get('_src') or {}).get('_maybe') for x in lst):
+            continue
+        cols = OrderedDict()
+        more = []
+        for x, m in zip(lst, ms):
+            src = x.get('_src') or {}
+            got = m.get('others') if m else AM.other_columns(src, x['file'])
+            row = {}
+            for f, d in (got or {}).items():
+                for c, v in d.items():
+                    cols.setdefault(c)
+                    row.setdefault(c, OrderedDict()).setdefault(str(v), []).append(f)
+            more.append({c: next(iter(vs)) if len(vs) == 1 else ';'.join(f'「{"、".join(fs)}」{v}' for v, fs in vs.items()) for c, vs in row.items()})
+        rows = []
+        for x, m, e in zip(lst, ms, more):
+            a, src = x['amount'], x.get('_src') or {}
+            at = m.get('rows') or [{'src': x['file'], 'row_no': x['row']}]
+            rows.append([x['date'][:10], x['time'], '收' if a > 0 else '付', a if a > 0 else None, -a if a < 0 else None,
+                         x['balance'] if x['balance'] not in (None, '') else None, x['counterpart'], x['cp_account'], x['remark'],
+                         '、'.join(v['src'] for v in at), '、'.join(str(v.get('row_no') or '') for v in at), AM.note(src), x.get('clash') or '',
+                         AM.maybe_note(src)] + [e.get(c, '') for c in cols])
+        bank = re.sub(r'[\\/*?:\[\]]', '', lst[0].get('bank') or '')[:10]
+        name = base = f'合并-{bank}{own[-4:]}' + (f'-{fx}' if fx else '')
+        k = 2
+        while name in used:
+            name, k = f'{base}({k})', k + 1
+        used.add(name)
+        out.append((name, _BOOK + list(cols), rows))
     return out
 
 
@@ -256,19 +303,24 @@ def write(path, title, got):
     tot = totals(recs)
     accts = [[a['person'], a.get('name') or '', a.get('bank') or '', a.get('account') or '', a.get('card') or '', a.get('currency') or '',
               a.get('first') or '', a.get('last') or '', a.get('count') or 0, a.get('balance') or None] for a in got['accounts']]
-    digest = _digest([title, tot, accts, *rows])
+    dup = AM.maybe_total(recs, fx=lambda x: x.get('fx') or '')
+    books = _merged_accounts(recs, label)
+    digest = _digest([title, tot, accts, sorted(dup.items()), *rows, *(r for _t, _h, rs in books for r in rs)])
     if _same(path, digest):
         return False
     several = len({a['folder'] for a in got['accounts']}) > 1
     inner = '组内互转' if several else '本人账户互转'
     wb = Workbook(write_only=True)
     _ws, put, done = _sheet(wb, '流水总表说明', ['币种', '笔数', '收入', '支出', '净额(收-支)', f'{inner}笔数', f'{inner}转入', f'{inner}转出',
-                                       '理财往返转入', '理财往返转出'], [16, 14, 18, 24, 22, 22, 16, 16, 16, 16],
+                                       '理财往返转入', '理财往返转出', '可能重复笔数', '可能重复收入', '可能重复支出'],
+                            [16, 14, 18, 24, 22, 22, 16, 16, 16, 16, 14, 16, 16],
                             f'「{title}」:收入、支出不含{inner}和理财证券定期的买进赎回,这两部分单列在右边。两边账户都在里面的互转,转入、转出记的是同一笔钱。'
+                            '同一账户有几份反馈的,同一笔只算一次,空着的格子互相补(见「合并说明」),写得不一致的两边都写明(见「两份不一致」)。'
+                            '「可能重复」:拿不准是不是同一笔、两笔都算进去了的,这几列是其中一笔的合计,请按「可能是同一笔」筛出来核对。'
                             '「资料对照」:对方的姓名、证件号或电话在同行人、亲属、股东这些资料里出现过;同名不一定是同一个人。'
                             '本表由软件生成,流水有变化时会重写,请不要在这张表上手工记东西(另存一份再改)。')
     for k, n, i, o, sn, si, so, ri, ro in tot:
-        put([k, n, i, o, i - o, sn, si, so, ri, ro], (2, 3, 4, 6, 7, 8, 9))
+        put([k, n, i, o, i - o, sn, si, so, ri, ro, *dup.get(k, (None, None, None))], (2, 3, 4, 6, 7, 8, 9, 11, 12))
     done()
     ws, put, done = _sheet(wb, '包含的账户', ['人员', '户名', '银行', '账号', '卡号', '币种', '起始日期', '截止日期', '笔数', '当前余额'],
                            [14, 14, 16, 24, 24, 8, 12, 12, 8, 16])
@@ -280,6 +332,12 @@ def write(path, title, got):
         FT.paint_range(ws, 7, [8, 9], 16, len(part) + 1, FormulaRule, Font, PatternFill, L)
         for r in part:
             put(r, _MONEY)
+        done()
+    for name, head, part in books:
+        ws, put, done = _sheet(wb, name, head, _BOOK_W + [18] * (len(head) - len(_BOOK_W)),
+                               '同一账户的几份反馈合成一份:前面是对齐的列,后面是对不上的原表列(用原来的列名)。每一笔都能按「来源」「行号」找到原表。')
+        for r in part:
+            put(r, (3, 4, 5))
         done()
     ws, put, done = _sheet(wb, '按月收支', FT.MONTH_HEAD, [8, 10] + [14] * 11, '月末余额合计 = 各账户到这个月为止最后一笔的余额相加。')
     for r in FT.by_month(recs):

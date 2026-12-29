@@ -93,7 +93,10 @@ def load_person(person_dir, log=None):
         else:
             opened.append(parse_cache.parse_opening(fname, b))
     A._unify_own(parsed, opened)
-    A._dedupe(parsed)
+    from . import acctmerge as AM
+    decided = AM.for_person(person_dir)
+    AM.unite(parsed, decided, name, A._card_accounts(parsed, opened).items())
+    AM.combine(parsed, decided=decided)
     p.files = len(parsed)
     for recs in opened:
         for o in recs:

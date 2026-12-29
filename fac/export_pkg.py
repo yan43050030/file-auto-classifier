@@ -13,6 +13,8 @@
   归档文件.csv       归档库里每份材料一行:归档编号、sha1、来源单位、资料类型、有没有计入流水
   协查资料.csv       房产、车辆、保险、理财、企业登记、出行、话单、征信……的原表,一行一条,原样
   疑似重复.csv       模糊去重判为同一笔、只算了一次的交易,两边的文件和行号
+  交易_另一份.csv    同一账户几份反馈里的同一笔,没写进 交易.csv 的那几行原样(没有就没有这个文件)
+  同一账户.csv       账号不全、你确认过是不是同一账户的(没确认过就没有这个文件)
   流水组合.csv       存过的流水组合:哪几个人、哪几张卡放在一起看(没存过就没有这个文件)
 不改动归档的材料;数据包放在归档库里时,顺带更新《流水总表》《共同对手》《补充调取线索》。数据包里有流水和身份信息,请和归档库一样保管。
 """
@@ -250,6 +252,31 @@ def _name_folders(lib, rows, head, cancel=None):
     return rows
 
 
+def _as_read(x, v):
+    """合并前的一笔:取值用这一份原来的。"""
+    from .fillin import clean_acct
+    acct, cur = clean_acct(v.get('counterpart_account'))
+    return dict(v, counterpart_account=acct if cur == 'CNY' else v.get('counterpart_account'), _own=True)
+
+
+def _tx_row(f, x, src, main):
+    try:
+        raw = json.dumps(src.get('raw') or {}, ensure_ascii=False, default=str)
+    except Exception:
+        raw = '{}'
+    if src.get('_own'):
+        x = dict(x, date=src.get('tx_date') or '', time=src.get('tx_time') or '', balance=src.get('balance_after'),
+                 counterpart=src.get('counterpart') or '', cp_account=src.get('counterpart_account') or '',
+                 remark=' '.join(t for t in (src.get('remark'), src.get('tx_type'), src.get('channel')) if t))
+    return [f, x['date'], x['time'], x['bank'], x['own'], x['dir'], f"{x['amount']:.2f}",
+            '' if x['balance'] in (None, '') else x['balance'],
+            '' if 'counterpart' in (src.get('_filled') or {}) else x['counterpart'], x['cp_account'],
+            x['remark'], x['flag'], x['file'], x['row'],
+            src.get('tx_type') or '', src.get('channel') or '', src.get('remark') or '',
+            src.get('counterpart_phone') or '', src.get('counterpart_id_card') or '',
+            src.get('_fx') or '', src.get('legacy_date') or '', src.get('legacy_time') or '', raw, '', '', main]
+
+
 def _export(lib, out, log, progress, cancel, books=False):
     from . import assets
     from . import fillin as FI
@@ -288,15 +315,17 @@ def _export(lib, out, log, progress, cancel, books=False):
                '交易类型(原)', '渠道(原)', '摘要(原)', '对方手机号', '对方证件号', '外币代码', '原表日期', '原表时间',
                '原表各列(JSON)',
                # 原来空着、按同一账号的其他资料补出来的;前面的列保持原值
-               '补全内容', '补全依据']
+               '补全内容', '补全依据',
+               # 同一账户几份反馈里都有的同一笔:留作主的那行(来源文件!行号);空着就是单独一笔
+               '同一笔']
     sus_head = ['人员文件夹', '类型', '日期', '时间', '本方账户', '收付', '金额', '对方户名', '对方账号', '摘要',
                 '为什么列出', '来源文件', '原表行号']
     fq_head = ['人员文件夹', '文件', '类型', '结果', '笔数', '余额对得上', '余额核对笔数', '收支方向来自',
                '推断不出方向笔数', '认列', '与其他文件重叠(未重复计算)', '其中模糊判定', '文件内完全相同行组数', '说明']
     fz_head = ['人员文件夹', '留下的文件', '行号', '没算的文件', '行号', '本方账号', '日期', '时间(两边)', '金额',
-               '对方户名', '对方账号', '余额(两边)']
+               '对方户名', '对方账号', '余额(两边)', '另一份补上的', '两份不一致']
     used = {}                 # 归档库里的相对位置 → 这份流水文件的识别情况
-    acc_rows, tx_rows, sus_rows, fq_rows, fz_rows = [], [], [], [], []
+    acc_rows, tx_rows, sus_rows, fq_rows, fz_rows, other_rows = [], [], [], [], [], []
     known = FI.Facts()
     common, own_accts, kept = FB.Common(), {}, {}
     leads = LD.Leads(items) if books else None
@@ -329,17 +358,13 @@ def _export(lib, out, log, progress, cancel, books=False):
                              a.get('balance_date', ''), '、'.join(a.get('files') or [])])
         for x in d['records']:
             src = x.get('_src') or {}
-            try:
-                raw = json.dumps(src.get('raw') or {}, ensure_ascii=False, default=str)
-            except Exception:
-                raw = '{}'
-            tx_rows.append([f, x['date'], x['time'], x['bank'], x['own'], x['dir'], f"{x['amount']:.2f}",
-                            '' if x['balance'] in (None, '') else x['balance'],
-                            '' if 'counterpart' in (src.get('_filled') or {}) else x['counterpart'], x['cp_account'],
-                            x['remark'], x['flag'], x['file'], x['row'],
-                            src.get('tx_type') or '', src.get('channel') or '', src.get('remark') or '',
-                            src.get('counterpart_phone') or '', src.get('counterpart_id_card') or '',
-                            src.get('_fx') or '', src.get('legacy_date') or '', src.get('legacy_time') or '', raw, '', ''])
+            vs = (src.get('_merge') or {}).get('rows') or []
+            main = f'{x["file"]}!{x["row"]}' if vs else ''
+            keep = next((v for v in vs if v['src'] == x['file'] and str(v.get('row_no') or '') == str(x['row'])), None)
+            tx_rows.append(_tx_row(f, x, _as_read(x, keep) if keep else src, main))
+            for v in vs:                     # 另一份里的同一笔:原样写进另一个文件,由导入的一方合并
+                if v is not keep:
+                    other_rows.append(_tx_row(f, dict(x, file=v['src'], row=v.get('row_no') or '', flag=''), _as_read(x, v), main))
         for s in d['suspicious']:
             sus_rows.append([f, s['kind'], s['date'], s['time'], s['own'], s['dir'], f"{s['amount']:.2f}",
                              s['counterpart'], s['cp_account'], s['remark'], s['why'], s['file'], s['row']])
@@ -355,7 +380,7 @@ def _export(lib, out, log, progress, cancel, books=False):
                             fi.get('error', '') or ';'.join(fi.get('warnings') or [])])
         for z in d.get('fuzzy_dups') or []:
             fz_rows.append([f, z['kept_file'], z['kept_row'], z['file'], z['row'], z['account'], z['date'],
-                            z['time'], z['amount'], z['counterpart'], z['cp_account'], z['balance']])
+                            z['time'], z['amount'], z['counterpart'], z['cp_account'], z['balance'], z['filled'], z['clash']])
 
     if books:
         n_common = common.write(lib, log)[1]
@@ -367,15 +392,15 @@ def _export(lib, out, log, progress, cancel, books=False):
             + (f';补充调取线索 {n_lead} 条,见《{LD.OUT}》' if n_lead else ''))
     # 全部读完才知道每个账号是谁:空着的对方户名、开户行补上(写在最后两列,不改原值)
     jn, ja = tx_head.index('对方户名'), tx_head.index('对方账号')
-    for r in tx_rows:
+    for r in tx_rows + other_rows:
         more, why = {}, []
-        for field, title, empty in (('name', '对方户名', FI.blank(r[jn])), ('bank', '对方开户行', '"cp_bank"' not in r[-3])):
+        for field, title, empty in (('name', '对方户名', FI.blank(r[jn])), ('bank', '对方开户行', '"cp_bank"' not in r[-4])):
             v, w = known.find(field, r[ja]) if empty and r[ja] else ('', '')
             if v:
                 more[title] = v
                 why.append(f'{title}({w})')
         if more:
-            r[-2], r[-1] = json.dumps(more, ensure_ascii=False), '、'.join(why)
+            r[-3], r[-2] = json.dumps(more, ensure_ascii=False), '、'.join(why)
     file_rows = _file_rows(lib, recs, used)
     counts = {
         '人员.csv': n_people,
@@ -391,6 +416,12 @@ def _export(lib, out, log, progress, cancel, books=False):
     groups = FB.group_rows(lib, own_accts)
     if groups:
         counts[FB.GROUP_CSV] = _w(os.path.join(out, FB.GROUP_CSV), FB.GROUP_HEAD, groups)
+    from . import acctmerge as AM
+    if other_rows:
+        counts[AM.OTHER_CSV] = _w(os.path.join(out, AM.OTHER_CSV), tx_head, other_rows)
+    same = AM.csv_rows(lib)
+    if same:
+        counts[AM.CSV_NAME] = _w(os.path.join(out, AM.CSV_NAME), AM.CSV_HEAD, same)
     from . import suspicious as SU
     manifest = {
         'format': FORMAT, 'tool': '文件自动分类工具', 'version': VERSION,
@@ -404,10 +435,13 @@ def _export(lib, out, log, progress, cancel, books=False):
                   '交易.csv 后几列(交易类型(原)……原表各列(JSON))是识别结果的原样字段,'
                   'Case Intel「从归档库导入 → 导入案件数据包」直接用它们入库,不用再解析原始流水。',
                   '交易.csv 的「补全内容」是原表空着、按同一账号的其他资料补出来的(JSON),「补全依据」写明来自哪里;前面各列保持原值。',
+                  '同一账户有几份反馈的:交易.csv 一笔一行,写其中一份的原始行;另一份里的同一笔原样写在 交易_另一份.csv,'
+                  '两边的「同一笔」列写着同一个「来源文件!行号」。拿不准是不是同一笔的,两行都在 交易.csv 里。',
                   '话单、银联流水在 协查资料.csv 里,不进 交易.csv:银联和银行流水记的是同一笔消费。'],
         'columns': {'人员.csv': IE.HEAD_SUM, '登记明细.csv': det_head, '归档文件.csv': FILE_HEAD, '账户.csv': acc_head, '交易.csv': tx_head, '可疑交易.csv': sus_head,
                     '文件情况.csv': fq_head, '疑似重复.csv': fz_head, assets.CSV_NAME: assets.CSV_HEAD,
-                    **({FB.GROUP_CSV: FB.GROUP_HEAD} if groups else {})},
+                    **({FB.GROUP_CSV: FB.GROUP_HEAD} if groups else {}),
+                    **({AM.OTHER_CSV: tx_head} if other_rows else {}), **({AM.CSV_NAME: AM.CSV_HEAD} if same else {})},
     }
     with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8') as fp:
         json.dump(manifest, fp, ensure_ascii=False, indent=1)
