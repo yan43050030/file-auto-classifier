@@ -84,7 +84,7 @@ def briefs(items, facts):
 
 
 def _ties(facts, who):
-    """[(人员, '某某(配偶、铁路同行 ×3、评分 86)')]:同一个关联人的几种关系并成一项,几种资料里都有的、评分高的在前。"""
+    """[(人员, '某某(配偶、铁路同行 ×3、评分 86)')]:同一个关联人的几种关系并成一项,疑似近亲属、几种资料里都有的、评分高的在前。"""
     got = {}
     for x in facts['relations']:
         p, other = who(x['person'], x['name'], x['id_no']), x['other']
@@ -92,11 +92,12 @@ def _ties(facts, who):
             if plain_name(other) != plain_name(assets.name_of(x['person'])):
                 continue
             p, other = x['person'], x['name']
-        d = got.setdefault(p, {}).setdefault(other, {'rel': Counter(), 'score': -1.0})
+        d = got.setdefault(p, {}).setdefault(other, {'rel': Counter(), 'score': -1.0, 'kin': False})
         d['rel'][x['relation']] += 1
+        d['kin'] |= 1 <= x.get('rank', 0) <= 3
         d['score'] = max(d['score'], assets.score_of(x['note']))
     for p, others in got.items():
-        for other, d in sorted(others.items(), key=lambda t: (-len(t[1]['rel']), t[1]['score'] >= 0, -t[1]['score'])):
+        for other, d in sorted(others.items(), key=lambda t: (not t[1]['kin'], -len(t[1]['rel']), t[1]['score'] >= 0, -t[1]['score'])):
             said = [f'{k} ×{n}' if n > 1 else k for k, n in d['rel'].items()] + ([f'评分 {d["score"]:g}'] if d['score'] >= 0 else [])
             yield p, f'{other}({"、".join(said)})'
 
@@ -106,6 +107,7 @@ class Index:
 
     def __init__(self, facts, people=()):
         self.by = {}                 # 人员文件夹 → {姓名 / 证号 / 电话: {说法: 是不是只凭姓名}}
+        self.pool = {}               # 人员文件夹 → 云搜关系人整份名单 {姓名 / 证号 / 电话: 说法}
         self.all = {}                # 全案的
         self.people = {plain_name(n): f for f, n in people if n}
         for x in facts['relations']:
@@ -117,6 +119,13 @@ class Index:
                         for d in (self.by.setdefault(x['person'], {}), self.all):
                             d.setdefault(k, OrderedDict())[said] = None
 
+        for x in facts.get('pool', ()):            # 整份名单只在流水里碰上了才提示
+            for k in (re.sub(r'\s', '', str(x['other_id'] or '')).upper(), *re.findall(r'\d{7,}', str(x['phone'] or '')), plain_name(x['other'])):
+                if len(k) >= 2:
+                    how = '名单里有同名的' if k == plain_name(x['other']) else '名单里有'
+                    d = self.pool.setdefault(x['person'], {})
+                    if k not in (self.by.get(x['person']) or {}):
+                        d.setdefault(k, f'{assets.POOL}{how}(评分 {x["score"]})')
         for x in facts.get('sends', ()):
             sides = (('from', '寄件人'), ('to', '收件人')) if x['kind'] == '寄递' else (('to', '外卖收货人'),)
             for side, said in sides:
@@ -139,6 +148,10 @@ class Index:
             for k in (pid, phone, name):
                 if k:
                     said.update(d.get(k) or {})
+        if not said:
+            hit = next((v for v in ((self.pool.get(folder) or {}).get(k) for k in (pid, phone, name) if k) if v), '')
+            if hit:
+                said[hit] = None
         f = self.people.get(name)
         if f and f != folder:
             said[f'与归档库里的「{f}」同名'] = None
@@ -162,6 +175,8 @@ def sections(items, facts, folder):
     for it in items:
         if it.person == folder:
             for r in it.records:
+                if r.type == 'closeness':            # 云搜名单可能几千人:有用的已经在「关联人」里,整份看原文件
+                    continue
                 raw.setdefault((r.spec.group, r.spec.name), []).append((r.data, it.name, r.sheet, r.row))
     from .flowcore.materials import GROUPS
     for (group, name), lst in sorted(raw.items(), key=lambda t: GROUPS.index(t[0][0]) if t[0][0] in GROUPS else 99):
