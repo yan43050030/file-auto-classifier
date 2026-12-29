@@ -23,7 +23,22 @@ _IN_NAME = re.compile(r'(?:账号|帐号|卡号|账户|帐户)[::_\s-]*(\d{8,30}
 def _norm(v):
     from .flowcore import statement_parser as SP
     from .flowcore.acct_norm import split_suffix
-    return SP._norm_acct(split_suffix(str(v or ''))[0])
+    v, tag = str(v or ''), _FILE_TAG.search(str(v or ''))
+    if tag:                                              # 号码不全、写法一样的几份分开算
+        return SP._norm_acct(v[:tag.start()]) + '@' + tag.group(1)
+    return SP._norm_acct(split_suffix(v)[0])
+
+
+_FILE_TAG = re.compile(r'〔来自(.+)〕$')
+
+
+def with_file(no, file):
+    return f'{no or ""}〔来自{file}〕'
+
+
+def plain(no):
+    """去掉 with_file 加的来源,还原成流水里写的号码。"""
+    return _FILE_TAG.sub('', str(no or ''))
 
 
 def is_card(n):

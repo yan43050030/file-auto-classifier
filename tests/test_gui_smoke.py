@@ -1299,4 +1299,12 @@ def test_viewer_asks_same_account(win, tmp_path, monkeypatch):
     monkeypatch.setattr(QDialog, 'exec', yes)
     win._fv_same()
     assert wait(lambda: win._fv_data and len(win._fv_data['records']) == 8)
-    assert win.btn_fv_same.isHidden() and AM.load(str(lib))[0]['same']
+    assert AM.load(str(lib))[0]['same'] and not win.btn_fv_same.isHidden() and '确认过 1 对' in win.btn_fv_same.text()
+
+    def back(dlg):
+        assert win._fv_same_picks[0].currentIndex() == 1
+        win._fv_same_picks[0].setCurrentIndex(0)
+        return QDialog.Accepted
+    monkeypatch.setattr(QDialog, 'exec', back)
+    win._fv_same()
+    assert wait(lambda: win._fv_data and len(win._fv_data['records']) == 16) and not AM.load(str(lib))

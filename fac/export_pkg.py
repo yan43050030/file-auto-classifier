@@ -26,6 +26,7 @@ import shutil
 import time
 
 from . import VERSION
+from .own_account import plain
 from .util import long_path
 
 FORMAT = 'fac-case-package/1'
@@ -268,7 +269,7 @@ def _tx_row(f, x, src, main):
         x = dict(x, date=src.get('tx_date') or '', time=src.get('tx_time') or '', balance=src.get('balance_after'),
                  counterpart=src.get('counterpart') or '', cp_account=src.get('counterpart_account') or '',
                  remark=' '.join(t for t in (src.get('remark'), src.get('tx_type'), src.get('channel')) if t))
-    return [f, x['date'], x['time'], x['bank'], x['own'], x['dir'], f"{x['amount']:.2f}",
+    return [f, x['date'], x['time'], x['bank'], plain(x['own']), x['dir'], f"{x['amount']:.2f}",
             '' if x['balance'] in (None, '') else x['balance'],
             '' if 'counterpart' in (src.get('_filled') or {}) else x['counterpart'], x['cp_account'],
             x['remark'], x['flag'], x['file'], x['row'],
@@ -326,7 +327,7 @@ def _export(lib, out, log, progress, cancel, books=False):
                '对方户名', '对方账号', '余额(两边)', '另一份补上的', '两份不一致']
     used = {}                 # 归档库里的相对位置 → 这份流水文件的识别情况
     acc_rows, tx_rows, sus_rows, fq_rows, fz_rows, other_rows = [], [], [], [], [], []
-    known = FI.Facts()
+    known, inside = FI.Facts(), []
     common, own_accts, kept = FB.Common(), {}, {}
     leads = LD.Leads(items) if books else None
     in_group = {m['folder'] for g in FB.load_groups(lib) for m in g['members']} if books else set()
@@ -344,6 +345,7 @@ def _export(lib, out, log, progress, cancel, books=False):
             log(f'  [提示] {f} 读取失败,跳过:{e}')
             continue
         known.merge(d['facts'])
+        inside += [dict(x, folder=f) for x in d.get('inside') or ()]
         own_accts[f] = FB.accounts_of(d)
         if books:                        # 写在归档库里的时候,顺带更新流水总表
             FB.write_person(layout.dir_of(lib, f), d, log, index)
@@ -352,7 +354,7 @@ def _export(lib, out, log, progress, cancel, books=False):
             if f in in_group:
                 kept[f] = d
         for a in d['accounts']:
-            acc_rows.append([f, a.get('bank', ''), a.get('name', ''), a.get('account', ''), a.get('card', ''),
+            acc_rows.append([f, a.get('bank', ''), a.get('name', ''), plain(a.get('account')), a.get('card', ''),
                              a.get('currency', ''), a.get('status', ''), a.get('first', ''), a.get('last', ''),
                              a.get('count', ''), a.get('in', ''), a.get('out', ''), a.get('balance', ''),
                              a.get('balance_date', ''), '、'.join(a.get('files') or [])])
@@ -366,7 +368,7 @@ def _export(lib, out, log, progress, cancel, books=False):
                 if v is not keep:
                     other_rows.append(_tx_row(f, dict(x, file=v['src'], row=v.get('row_no') or '', flag=''), _as_read(x, v), main))
         for s in d['suspicious']:
-            sus_rows.append([f, s['kind'], s['date'], s['time'], s['own'], s['dir'], f"{s['amount']:.2f}",
+            sus_rows.append([f, s['kind'], s['date'], s['time'], plain(s['own']), s['dir'], f"{s['amount']:.2f}",
                              s['counterpart'], s['cp_account'], s['remark'], s['why'], s['file'], s['row']])
         paths = {os.path.basename(p): p for p in A.flow_files(layout.flow_dir(layout.dir_of(lib, f)))}
         for fi in d['files']:
@@ -379,7 +381,7 @@ def _export(lib, out, log, progress, cancel, books=False):
                             fi.get('dup', ''), fi.get('fuzzy_dup', ''), q.get('inner_dup_groups', ''),
                             fi.get('error', '') or ';'.join(fi.get('warnings') or [])])
         for z in d.get('fuzzy_dups') or []:
-            fz_rows.append([f, z['kept_file'], z['kept_row'], z['file'], z['row'], z['account'], z['date'],
+            fz_rows.append([f, z['kept_file'], z['kept_row'], z['file'], z['row'], plain(z['account']), z['date'],
                             z['time'], z['amount'], z['counterpart'], z['cp_account'], z['balance'], z['filled'], z['clash']])
 
     if books:
@@ -419,7 +421,7 @@ def _export(lib, out, log, progress, cancel, books=False):
     from . import acctmerge as AM
     if other_rows:
         counts[AM.OTHER_CSV] = _w(os.path.join(out, AM.OTHER_CSV), tx_head, other_rows)
-    same = AM.csv_rows(lib)
+    same = AM.csv_rows(lib, inside)
     if same:
         counts[AM.CSV_NAME] = _w(os.path.join(out, AM.CSV_NAME), AM.CSV_HEAD, same)
     from . import suspicious as SU

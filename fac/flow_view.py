@@ -90,7 +90,7 @@ def load_person(person_dir, cancel=None, step=None):
         d['fx'] = d['_src'].get('_fx') or ''
     FT.annotate(recs, [a.get(k) for a in r['accounts'] for k in ('account', 'card')], [who] + [a.get('name') for a in r['accounts']])
     AM.mark(recs)
-    return {'name': who, 'records': recs, 'accounts': r['accounts'], 'likely': r['likely'], 'maybe_dups': r['maybe_dups'], 'suspicious': r.get('suspicious') or [],
+    return {'name': who, 'records': recs, 'accounts': r['accounts'], 'likely': r['likely'], 'decided': r['decided'], 'inside': r['inside'], 'maybe_dups': r['maybe_dups'], 'suspicious': r.get('suspicious') or [],
             'sus_counts': r.get('suspicious_counts') or {}, 'files': r['files'], 'total': r['total'],
             'fuzzy_dups': r.get('fuzzy_dups') or [], 'facts': r['facts']}
 

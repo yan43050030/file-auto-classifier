@@ -3,7 +3,7 @@
 
 规则在 flowcore/tx_merge(和 Case Intel 同一套),这里管的是:
 - 确定是同一个账户才合并:账号写全了且一致,或资料里写明这张卡对应这个账号(accounts._unify_own 已换成同一个账号);
-- 账号、卡号不全的(打了码、只有尾号、没写):不自动合并,用流水核对,很可能是同一账户的列出来,你确认了才合并;
+- 账号、卡号不全的(打了码、只有尾号、没写):每份文件先各算一个账户,可能是同一账户的列出来,你确认了才合并;
   确认的结果记在归档库根目录的「同一账户.json」,以后不再问;
 - 合成的一笔:空着的格子用另一份补上;写得不一致的两边都写明;拿不准是不是同一笔的两笔都留着,标出来。
 
@@ -26,7 +26,8 @@ CLASH_TAG, MAYBE_TAG = '两份不一致', '可能是同一笔'
 
 def _norm(a):
     from .flowcore.acct_norm import norm_acct
-    return norm_acct(a or '')
+    from .own_account import plain
+    return norm_acct(plain(a))
 
 
 # ---------- 你确认过的 ----------
@@ -50,7 +51,8 @@ def _ident(x):
 def _side(no, file):
     """号码写全的,在哪份文件里都是这一个;不全的只认这一份文件里的。"""
     from .flowcore import tx_merge as TM
-    n = TM.full_number(no)
+    from .own_account import plain
+    n = TM.full_number(plain(no))
     return (n, '') if n else (_norm(no), _stem(file))
 
 
@@ -62,6 +64,7 @@ def save(lib, answers):
     """answers:和 load 的结果同样的几条;说的是同两个账户的,换成新的回答。"""
     new = {_ident(x): x for x in answers}
     keep = [x for x in load(lib) if _ident(x) not in new]
+    answers = [x for x in answers if x['same'] is not None]          # None:撤回,以后重新问
     path = os.path.join(lib, FILE)
     tmp = path + '.tmp'
     with open(long_path(tmp), 'w', encoding='utf-8') as fp:
@@ -81,8 +84,12 @@ def for_person(person_dir):
     return [x for x in load(lib) if x['folder'] in names]
 
 
-def csv_rows(lib):
-    return [[x['folder'], x['a'], x['fa'], x['b'], x['fb'], YES if x['same'] else NO, x['why']] for x in load(lib)]
+def csv_rows(lib, inside=()):
+    """你确认过的,加上整份都在另一份里、自动合的(inside,带 folder)。"""
+    got = load(lib)
+    have = {_ident(x) for x in got}
+    return [[x['folder'], x['a'], x['fa'], x['b'], x['fb'], YES if x['same'] else NO, x['why']]
+            for x in got + [x for x in inside if _ident(x) not in have]]
 
 
 # ---------- 哪些账户放在一起比 ----------
@@ -126,7 +133,8 @@ def _rows(parsed, u):
 
 def _full(u):
     from .flowcore import tx_merge as TM
-    return TM.full_number(u.own)
+    from .own_account import plain
+    return TM.full_number(plain(u.own))
 
 
 def _answer(decided, u, v):
@@ -134,14 +142,18 @@ def _answer(decided, u, v):
     return next((x['same'] for x in decided if _ident(x)[1] == key), None)
 
 
-def unite(parsed, decided=(), who='', links=()):
-    """账号不全的:你确认过是同一账户的,换成写得全的那个号码。返回还没问过、很可能是同一账户的
-    [{'a', 'fa', 'b', 'fb', 'name', 'bank', 'matched', 'unmatched', 'why'}]。只换 parsed 里的记录,各文件自己的识别结果不动。"""
+def unite(parsed, decided=(), who='', links=(), auto_out=None):
+    """号码不全的(打了码、只有尾号):每份文件里的先各算一个账户,哪怕写法、户主、银行都一样;你确认过是同一账户的才合到一起,
+    用写得全的那个号码。整份流水都在另一份里的(每一笔每个字段都一样)是同一份的副本,直接算一次,记进 auto_out。
+    还分开的几份写法一样时,本方账号后面写明来自哪份(own_account.with_file),导出时用 plain 去掉。
+
+    返回还没问过的 [{'a', 'fa', 'b', 'fb', 'name', 'bank', 'matched', 'unmatched', 'why', 'weak'}],weak = 时间没有重叠、比不出来。
+    只换 parsed 里的记录,各文件自己的识别结果不动。"""
     from .flowcore import tx_merge as TM
     units = _units(parsed, who)
     if len({u.fi for u in units}) < 2 or all(_full(u) for u in units):
         return []
-    ask, boss = [], {id(u): u for u in units}
+    boss = {id(u): u for u in units}
 
     def top(u):
         while boss[id(u)] is not u:
@@ -153,58 +165,102 @@ def unite(parsed, decided=(), who='', links=()):
         if id(u) not in cache:
             cache[id(u)] = _rows(parsed, u)
         return cache[id(u)]
+    ask, weak = [], []
     for i, u in enumerate(units):
         for v in units[i + 1:]:
-            if u.fi == v.fi or u.fx != v.fx or (_full(u) and _full(v)) or not (u.own or v.own):
+            if u.fi == v.fi or u.fx != v.fx or (_full(u) and _full(v)):
                 continue
             got = _answer(decided, u, v)
             if got:
                 boss[id(top(u))] = top(v)
             if got is not None:
                 continue
+            same_no = bool(u.own) and _norm(u.own) == _norm(v.own)
+            if same_no and not (u.bank and v.bank and u.bank != v.bank) and min(len(u.at), len(v.at)) >= 3 and \
+                    (TM.contains(rows(u), rows(v))[0] or TM.contains(rows(v), rows(u))[0]):
+                boss[id(top(u))] = top(v)
+                if auto_out is not None:
+                    auto_out.append({'a': u.own, 'fa': u.file, 'b': v.own, 'fb': v.file, 'same': True, 'why': INSIDE})
+                continue
             r = TM.same_account(u.info(), v.info(), rows(u), rows(v), links)
+            x = {'a': u.own, 'fa': u.file, 'b': v.own, 'fb': v.file, 'name': u.name or v.name, 'bank': u.bank or v.bank,
+                 'matched': r['matched'], 'unmatched': r['unmatched'], 'why': r['why'], 'weak': False}
             if r['auto']:
                 boss[id(top(u))] = top(v)
             elif r['likely']:
-                ask.append({'a': u.own, 'fa': u.file, 'b': v.own, 'fb': v.file, 'name': u.name or v.name, 'bank': u.bank or v.bank,
-                            'matched': r['matched'], 'unmatched': r['unmatched'], 'why': r['why']})
-    best_ask = {}                                        # 写全的那个号码有几份文件的,只问一次,留对上笔数最多的
-    for x in ask:
-        k = frozenset({_side(x['a'], x['fa']), _side(x['b'], x['fb'])})
-        if k not in best_ask or x['matched'] > best_ask[k]['matched']:
-            best_ask[k] = x
-    ask = list(best_ask.values())
+                ask.append((x, u, v))
+            elif same_no and u.bank and u.bank == v.bank and '没有重叠' in r['why']:
+                weak.append((dict(x, weak=True, why='写法、户主、银行都相同，但两份流水的时间没有重叠，比不出来，请你判断'), u, v))
+    ask = _once(ask, weak, top)
     teams = {}
     for u in units:
         teams.setdefault(id(top(u)), []).append(u)
-    todo = {}
+    groups = []
     for team in teams.values():
-        if len(team) < 2:
-            continue
-        nums = {_full(u) for u in team} - {''}
-        if len(nums) > 1:                                # 一个不全的号码对上了两个写全的:说不准,都不合
-            continue
-        best = max(team, key=lambda u: (bool(_full(u)), sum(c.isdigit() for c in u.own), len(u.own), u.file))
+        if len({_full(u) for u in team} - {''}) > 1:     # 一个不全的号码对上了两个写全的:说不准,都不合
+            groups += [[u] for u in team]
+        else:
+            groups.append(team)
+    best = [max(team, key=lambda u: (bool(_full(u)), sum(c.isdigit() for c in u.own), len(u.own), u.file)) for team in groups]
+    names, todo = {}, {}
+    for team, b in zip(groups, best):
+        no = b.own or (b.card if len(team) > 1 else '')
+        if not _full(b) and (no or len(team) > 1):       # 每一组一个名字;写法一样的几组,后面写明来自哪份
+            names.setdefault((_norm(no), b.fx), []).append((team, b, no))
+    final = {id(b): b.own for b in best}
+    from .own_account import with_file
+    for lst in names.values():
+        for team, b, no in lst:
+            final[id(b)] = with_file(no, min(u.file for u in team)) if len(lst) > 1 or not no else no
+    for team, b in zip(groups, best):
         for u in team:
-            if u.own != best.own:
-                todo.setdefault(u.fi, {})[(u.own, u.fx)] = best
+            if u.own != final[id(b)]:
+                todo.setdefault(u.fi, {})[(u.own, u.fx)] = (b, final[id(b)])
     import copy
     for fi, to in todo.items():
         p = parsed[fi]
         p.res = copy.copy(p.res)
         recs = []
         for r in p.res.records:
-            b = to.get((r.get('own_account') or '', r.get('_fx') or ''))
-            recs.append(dict(r, own_account=b.own, own_card=r.get('own_card') or b.card) if b else r)
+            b, no = to.get((r.get('own_account') or '', r.get('_fx') or ''), (None, ''))
+            recs.append(dict(r, own_account=no, own_card=r.get('own_card') or b.card) if b else r)
         p.res.records = recs
-        by = {a: b for (a, _fx), b in to.items()}
+        by = {a: v for (a, _fx), v in to.items()}
         old = p.res.meta.get('own_accounts') or []
-        new = [dict(o, account=by[o.get('account') or ''].own, name=o.get('name') or by[o.get('account') or ''].name)
-               if (o.get('account') or '') in by else o for o in old]
+        new = []
+        for o in old:
+            b, no = by.get(o.get('account') or '', (None, ''))
+            new.append(dict(o, account=no, name=o.get('name') or b.name, bank=o.get('bank') or b.bank) if b else o)
         have = {o.get('account') for o in new}
-        new += [{'account': b.own, 'card': b.card, 'name': b.name, 'bank': b.bank} for b in by.values() if b.own not in have]
+        new += [{'account': no, 'card': b.card, 'name': b.name, 'bank': b.bank} for b, no in by.values() if no not in have]
         p.res.meta = dict(p.res.meta, own_accounts=new)
     return ask
+
+
+INSIDE = '整份都在另一份里，逐笔逐字段相同'
+
+
+def _once(ask, weak, top):
+    """同两个账户只问一次(写全的号码有几份文件的,留对上笔数最多的);比不出来的,能连起来就行,不把每两份都问一遍。"""
+    best = {}
+    for x, u, v in ask:
+        k = frozenset({_side(x['a'], x['fa']), _side(x['b'], x['fb'])})
+        if k not in best or x['matched'] > best[k][0]['matched']:
+            best[k] = (x, u, v)
+    link = {}
+
+    def root(k):
+        while link.get(k, k) != k:
+            k = link[k]
+        return k
+    out = []
+    for x, u, v in list(best.values()) + weak:
+        a, b = root(id(top(u))), root(id(top(v)))
+        if a == b and x['weak']:
+            continue
+        link[a] = b
+        out.append(x)
+    return out
 
 
 # ---------- 合并 ----------
@@ -219,20 +275,25 @@ def combine(parsed, fuzzy_out=None, maybe_out=None, decided=()):
 
     fuzzy_out:不是一字不差、合成一笔的,逐笔写明;maybe_out:拿不准的一对对。"""
     from .accounts import _bal_s, _rec_key
+    from .own_account import _norm as _key
     from .flowcore import tx_merge as TM
     groups = {}
     for u in _units(parsed):
         if u.own:
-            groups.setdefault((_norm(u.own), u.fx), []).append(u)
+            groups.setdefault((_key(u.own), u.fx), []).append(u)
     drop, repl = set(), {}
     for units in groups.values():
         if len(units) < 2:
             continue
-        files = [_rows(parsed, u) for u in units]
-        if not _full(units[0]):                          # 号码不全:确认过的、整份都在另一份里的才合,别的只提示
-            _unsure(parsed, units, files, decided, drop, repl, maybe_out, TM)
-            continue
-        _merge(files, drop, repl, maybe_out, TM)
+        _merge([_rows(parsed, u) for u in units], drop, repl, maybe_out, TM)
+    part = {}                                            # 号码不全的:确认过的上面已经合了,没确认的只提示
+    for units in groups.values():
+        for u in units:
+            if not _full(u):
+                part.setdefault((_norm(u.own), u.fx), []).append(u)
+    for units in part.values():
+        if len(units) > 1:
+            _unsure(parsed, units, decided, drop, repl, maybe_out, TM)
     if fuzzy_out is not None:
         for (fi, ri), rec in sorted(repl.items()):
             m = rec.get('_merge')
@@ -289,25 +350,14 @@ def _flag(pairs, repl, maybe_out):
                               'remark_b': y.get('remark') or ''})
 
 
-def _unsure(parsed, units, files, decided, drop, repl, maybe_out, TM):
-    """号码不全、写法又一样的几份:确认过是同一账户的、完全包含的合并,没确认过的把像同一笔的标出来,各自照算。"""
-    team = list(range(len(units)))
-    for i in range(len(units)):
-        for j in range(i + 1, len(units)):
-            ans = _answer(decided, units[i], units[j])
-            if ans or ans is None and min(len(files[i]), len(files[j])) >= 3 and \
-                    (TM.contains(files[i], files[j])[0] or TM.contains(files[j], files[i])[0]):
-                a, b = team[i], team[j]
-                team = [b if t == a else t for t in team]
-    for t in set(team):
-        mine = [files[i] for i in range(len(units)) if team[i] == t]
-        if len(mine) > 1:
-            _merge(mine, drop, repl, maybe_out, TM)
-    left = [[r for r in f if r['_at'] not in drop] for f in files]
+def _unsure(parsed, units, decided, drop, repl, maybe_out, TM):
+    """号码不全、写法一样、还没确认是不是同一账户的几份:像同一笔的标出来,各自照算。"""
+    left = [[r for r in _rows(parsed, u) if r['_at'] not in drop] for u in units]
     used = set()
-    for i in range(len(units)):
+    for i, u in enumerate(units):
         for j in range(i + 1, len(units)):
-            if team[i] == team[j] or _answer(decided, units[i], units[j]) is False:
+            v = units[j]
+            if u.own == v.own or (u.bank and v.bank and u.bank != v.bank) or _answer(decided, u, v) is False:
                 continue
             a, b = ([r for r in left[k] if r['_at'] not in used] for k in (i, j))
             same, maybe = TM.match(a, b)

@@ -20,6 +20,7 @@ from decimal import Decimal
 from . import acctmerge as AM
 from . import flow_tags as FT
 from .accounts import BOOK_PREFIX, FLOW_SUB
+from .own_account import plain
 from .util import long_path
 
 GROUPS = '流水组合.json'
@@ -60,6 +61,9 @@ def merge(members, index=None):
     for folder, data, picked in members:
         if picked is not None:
             picked = {FT.norm(n) for n in picked}
+            have = {FT.norm(a.get(k)) for a in data.get('accounts') or [] for k in ('account', 'card') if a.get(k)}
+            lost = {n.split('@')[0] for n in picked - have}      # 号码不全的确认前后写法不同:按号码找回来
+            picked |= {n for n in have if n.split('@')[0] in lost}
             for a in data.get('accounts') or []:     # 选了卡号也认它的账号
                 pair = {FT.norm(a.get(k)) for k in ('account', 'card') if a.get(k)}
                 if pair & picked:
@@ -488,7 +492,7 @@ def group_rows(lib, accounts):
             done = set()
             for n in m['accounts']:
                 hit = [a for a in accounts.get(f) or [] if FT.norm(n) in (FT.norm(a['account']), FT.norm(a['card']))]
-                for r in [(_with_fx(a, 'account'), _with_fx(a, 'card')) for a in hit] or [(n, '')]:
+                for r in [(_with_fx(dict(a, account=plain(a['account'])), 'account'), _with_fx(a, 'card')) for a in hit] or [(plain(n), '')]:
                     if r not in done:
                         done.add(r)
                         out.append([g['name'], f, *r])

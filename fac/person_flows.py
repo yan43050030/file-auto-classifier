@@ -72,6 +72,7 @@ def load_person(person_dir, log=None):
     from .flowcore import quick_tools as QT
     from .flowcore import statement_parser as SP
     from .library import parse_folder
+    from .own_account import plain
     folder = os.path.basename(os.path.normpath(person_dir))
     name = parse_folder(folder)[0] or folder
     p = Person(folder, name)
@@ -117,7 +118,7 @@ def load_person(person_dir, log=None):
             card = o.get('card') or r.get('own_card') or ''
             bank = A._bank_of(o.get('bank') or '') or bank_file or QT._bank(x)
             label = ' '.join(filter(None, [bank, card or oa])) or f'(文件 {x.filename})'
-            nums = {SP._norm_acct(n) for n in (oa, card) if n}
+            nums = {SP._norm_acct(n) for n in (plain(oa), card) if n}
             nums = {n for n in nums if len(n.strip('*')) >= 6}
             for n in nums:
                 p.nums[n] = label

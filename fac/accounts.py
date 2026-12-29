@@ -405,8 +405,8 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
     fuzzy = []
     _unify_own(parsed, [recs for _n, recs in opened])
     from . import acctmerge as AM
-    decided, maybe = AM.for_person(person_dir), []
-    likely = AM.unite(parsed, decided, who_name, _card_accounts(parsed, [recs for _n, recs in opened]).items())
+    decided, maybe, inside = AM.for_person(person_dir), [], []
+    likely = AM.unite(parsed, decided, who_name, _card_accounts(parsed, [recs for _n, recs in opened]).items(), inside)
     dropped = AM.combine(parsed, fuzzy, maybe, decided)
     fz_n = Counter(x['file'] for x in fuzzy)
     r = QT.stats_from_parsed(parsed)
@@ -443,11 +443,13 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
         a['balance_from'] = '流水最后一笔' if a['closing'] else ''
         a['open_balance'] = a['open_balance_date'] = a['account_status'] = ''
 
+    from . import flow_tags as FT
+    from .own_account import plain
     index = {}
     for i, a in enumerate(accts):
         for n in (a['account'], a['card']):
             if n:
-                index.setdefault(SP._norm_acct(n), i)
+                index.setdefault(FT.norm(n), i)
 
     for o in _open_info(opened, SP):
         nums = [SP._norm_acct(o.get(k) or '') for k in ('account_no', 'card_no')]
@@ -507,7 +509,7 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
         from . import suspicious
         births, family = _birthdays(person_dir, who_name, opened, log)
         sus, sus_counts = suspicious.screen(
-            parsed, [n for a in accts for n in (a['account'], a['card']) if n],
+            parsed, [plain(n) for a in accts for n in (a['account'], a['card']) if plain(n)],
             [a['name'] for a in accts if a['name']] + ([who_name] if who_name else []),
             births=births, family=family)
     except Exception as e:          # 粗筛出错不影响汇总表本身
@@ -516,7 +518,7 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
     by_month, by_cp = _month_and_cp(parsed, accts, who_name, facts, log)
     return {'accounts': accts, 'total': t, 'files': files, 'by_month': by_month, 'by_cp': by_cp, 'flow_paths': flow_paths, 'fuzzy_dups': fuzzy,
             'suspicious': sus, 'suspicious_counts': sus_counts,
-            'parsed_by_path': by_path, 'facts': facts, 'opened': [recs for _n, recs in opened], 'maybe_dups': maybe, 'likely': likely, 'merged': parsed,
+            'parsed_by_path': by_path, 'facts': facts, 'opened': [recs for _n, recs in opened], 'maybe_dups': maybe, 'likely': likely, 'decided': decided, 'inside': inside, 'merged': parsed,
             'dup_paths': dup_paths, 'dup_groups': dup_groups,
             'tidy_paths': [p_ for p_ in flow_paths + dup_paths if os.path.basename(p_) not in copy_of],
             'between': r.get('between') or []}
@@ -681,7 +683,7 @@ def write_xlsx(r, path, who=''):
     if tot:
         notes.insert(0, f'合计里{AM.maybe_text(tot)}。拿不准是不是同一笔,两笔都算了,见「{AM.MAYBE_TAG}」页。')
     if r.get('likely'):
-        notes.insert(0, f'有 {len(r["likely"])} 对账号、卡号不全的账户很可能是同一个,还没合并,收支可能重复算了,见「很可能是同一账户」页。')
+        notes.insert(0, f'有 {len(r["likely"])} 对账号、卡号不全的账户可能是同一个,现在分开算,收支可能重复,见「是不是同一账户」页。')
     if r.get('suspicious_counts'):
         n = sum(r['suspicious_counts'].values())
         notes.insert(0, f'可疑交易粗筛:{n} 笔(大额存取现、和不常往来个人的大额转账、节日前后给个人的转账、大额消费),'
@@ -750,12 +752,12 @@ def write_xlsx(r, path, who=''):
         dw.append(['两份流水里金额、日期相同,但缺余额、缺时刻或对方写得不同,拿不准是不是同一笔:没有合并,两笔都算进了合计。请对照原表核对。'])
         QT._style(dw, money_cols={4}, text_cols={1}, wrap_cols={5, 10})
     if r.get('likely'):
-        dw = wb.create_sheet('很可能是同一账户')
+        dw = wb.create_sheet('是不是同一账户')
         dw.append(['户名', '银行', '账号甲', '来源文件甲', '账号乙', '来源文件乙', '对上几笔', '只在一份里的', '依据'])
         for x in r['likely']:
             dw.append([x['name'], x['bank'], x['a'] or '(没写)', x['fa'], x['b'] or '(没写)', x['fb'], x['matched'], x['unmatched'], x['why']])
         dw.append([])
-        dw.append(['账号、卡号不全,按流水核对很可能是同一个账户,还没有合并,收支各算各的。在软件「流水查看」页选这个人,点「🔗 是不是同一账户」确认后才合并。'])
+        dw.append(['账号、卡号不全,可能是同一个账户(依据见最后一列),没有合并,收支各算各的。在软件「流水查看」页选这个人,点「🔗 是不是同一账户」确认后才合并。'])
         QT._style(dw, text_cols={3, 5}, wrap_cols={4, 6, 9})
 
     if r.get('dup_groups'):
@@ -1172,7 +1174,7 @@ def _job_summary(person_dir, flow_sub, fill_name, summary):
     if r is None:
         return None, None, [], logs
     if r['likely']:
-        logs.append(f'  [要核对] {who}:有 {len(r["likely"])} 对账号、卡号不全的账户,很可能是同一个,没有合并;'
+        logs.append(f'  [要核对] {who}:有 {len(r["likely"])} 对账号、卡号不全的账户可能是同一个,没有合并;'
                     '在「流水查看」页选这个人,点「🔗 是不是同一账户」确认')
     pv = r.get('parsed_by_path', {})
     jobs = [(fp, len(pv[fp].records) if fp in pv else 0, _fsize(fp))

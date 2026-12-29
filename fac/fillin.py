@@ -156,6 +156,7 @@ _loaded = (None, None)
 def view(res, facts):
     """识别结果补全后的样子(给透视表、流水查看用;原来的结果不动)。补过的记录带 _filled = {字段: 依据}。"""
     from .accounts import _ParsedView
+    from .own_account import plain
     out, changed = [], False
     for r in res.records:
         acct, cur = clean_acct(r.get('counterpart_account'))
@@ -170,7 +171,7 @@ def view(res, facts):
         out.append({**r, **new} if new else r)
     meta = res.meta
     own = meta.get('own_accounts') or []
-    named = [dict(o, name=facts.find('name', o.get('account'))[0] or facts.find('name', o.get('card'))[0])
+    named = [dict(o, name=facts.find('name', plain(o.get('account')))[0] or facts.find('name', o.get('card'))[0])
              if blank(o.get('name')) and not o.get('sub_of') else o for o in own]
     if named != own:
         meta, changed = dict(meta, own_accounts=named), True

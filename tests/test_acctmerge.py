@@ -244,3 +244,67 @@ def test_partial_account_is_asked_once(tmp_path):
         d = FV.load_person(str(person))
         assert len(d['records']) == n and not d['likely']
     assert len(AM.load(str(lib))) == 1
+
+
+def _other(txs, day=0):
+    """另一个账户的流水:金额、余额都不一样;day:整体往后挪几天(时间不重叠)。"""
+    return [(f'2024-03-{int(d[-2:]) + day:02d}', t, m + 3, b + 5000, c, ca) for d, t, m, b, c, ca in txs]
+
+
+@pytest.mark.parametrize('acct', ['5678', '6222****5678', ''])
+@pytest.mark.parametrize('bank', ['建设银行', '工商银行'])
+def test_partial_number_in_two_files_is_two_accounts(tmp_path, acct, bank):
+    """号码不全:写法、户主一样(银行也一样)都先分开算;流水重叠却对不上的不问。导出时号码照原样写。"""
+    lib, person, flow = _lib(tmp_path, 甲2024工商银行=_b(_tx(), acct=acct), **{f'乙{bank}': _b(_other(_tx()), acct=acct)})
+    _out, r, _n = A.build(str(person), summary=True, tidy=True, log=Q)
+    assert sorted(a['bank'] for a in r['accounts']) == sorted(['工商银行', bank]) and [a['count'] for a in r['accounts']] == [8, 8]
+    assert not r['likely'] and not r['maybe_dups']
+    d = FV.load_person(str(person))
+    owns = {x['own'] for x in d['records']}
+    assert len(owns) == (2 if acct else 1) and all(len(FV.filter_records(d['records'], own=o)) == 8 for o in owns if o)
+    EP.export(str(lib), log=Q)
+    pkg = lib / '案件数据包'
+    tx, ac = _csv(pkg / '交易.csv'), _csv(pkg / '账户.csv')
+    assert len(tx) == 16 and len(ac) == 2 and {x['账号'] for x in ac} == {acct}
+    assert sorted(x['来源文件'] for x in ac) == sorted(['甲2024工商银行.xlsx', f'乙{bank}.xlsx'])
+    assert {x['本方账号/卡号'] for x in tx} == {acct} and not any('〔' in ''.join(x.values()) for x in tx + ac)
+
+
+def test_no_overlap_is_asked_and_can_be_taken_back(tmp_path):
+    """同一家银行、写法一样、时间没有重叠:列出来请用户判断,不说很可能;确认了合成一个,改回来又分开。"""
+    txs = _tx()
+    lib, person, _f = _lib(tmp_path, 一季度工行=_b(txs, acct='5678'), 二季度工行=_b(_other(txs, 10), acct='5678'), 三季度工行=_b(_other(_other(txs), 20), acct='5678'))
+    d = FV.load_person(str(person))
+    assert len(d['accounts']) == 3 and [x['weak'] for x in d['likely']] == [True, True] and '没有重叠' in d['likely'][0]['why']
+    ans = [{'folder': person.name, 'same': True, **{k: x[k] for k in ('a', 'fa', 'b', 'fb', 'why')}} for x in d['likely']]
+    assert {x['a'] for x in ans} == {'5678'}
+    AM.save(str(lib), ans)
+    d = FV.load_person(str(person))
+    assert [a['account'] for a in d['accounts']] == ['5678'] and len(d['records']) == 24 and not d['likely'] and len(d['decided']) == 2
+    AM.save(str(lib), [dict(ans[0], same=None)])                       # 撤回:重新问
+    d = FV.load_person(str(person))
+    assert len(d['accounts']) == 2 and len(d['likely']) == 1
+    AM.save(str(lib), [dict(ans[0], same=False)])
+    assert len(FV.load_person(str(person))['accounts']) == 2
+
+
+def test_partial_copy_inside_another_counts_once(tmp_path):
+    """号码不全,但整份都在另一份里、逐字段一样:是节选,直接算一次,数据包里写明依据。"""
+    txs = _tx()
+    lib, person, _f = _lib(tmp_path, 全部工行=_b(txs, acct='5678'), 节选工行=_b(txs[:5], acct='5678'))
+    d = FV.load_person(str(person))
+    assert len(d['records']) == 8 and len(d['accounts']) == 1 and not d['likely']
+    EP.export(str(lib), log=Q)
+    rows = _csv(lib / '案件数据包' / AM.CSV_NAME)
+    assert len(rows) == 1 and rows[0]['结论'] == AM.YES and rows[0]['依据'] == AM.INSIDE
+
+
+def test_partial_accounts_different_writing_joined(tmp_path):
+    """两份写法不同、都不全的,确认后用写得多的那个;没写账号的确认后也合得起来。"""
+    txs = _tx()
+    lib, person, _f = _lib(tmp_path, 甲工行=_a(txs, acct='120202*********5678'), 乙工行=_b(txs, acct=''))
+    d = FV.load_person(str(person))
+    assert len(d['accounts']) == 2 and len(d['likely']) == 1
+    AM.save(str(lib), [{'folder': person.name, 'same': True, **{k: d['likely'][0][k] for k in ('a', 'fa', 'b', 'fb', 'why')}}])
+    d = FV.load_person(str(person))
+    assert [a['account'] for a in d['accounts']] == ['120202*********5678'] and len(d['records']) == 8 and not d['likely']

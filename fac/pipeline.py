@@ -1268,7 +1268,7 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
     summary['tidied'] = tidied
     summary['same_ask'] = sum(len((g.get('r') or {}).get('likely') or ()) for g in got.values())
     if summary['same_ask']:
-        tee(f'有 {summary["same_ask"]} 对账号、卡号不全的账户很可能是同一个,没有合并:到「流水查看」页选这个人,点「🔗 是不是同一账户」确认。')
+        tee(f'有 {summary["same_ask"]} 对账号、卡号不全的账户可能是同一个,没有合并:到「流水查看」页选这个人,点「🔗 是不是同一账户」确认。')
     if opts.account_summary:
         tee(f'已生成账户汇总表 {len(made)} 份(在各人「{CAT_FLOW}」目录下,文件名以「账户汇总_」开头)。')
     if opts.tidy_flows and tidied:

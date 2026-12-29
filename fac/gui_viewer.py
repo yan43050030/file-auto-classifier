@@ -213,7 +213,7 @@ class ViewerMixin:
         lay.addLayout(r)
         self.btn_fv_same = QPushButton('')
         self.btn_fv_same.setStyleSheet('text-align:left;background:#FEF3C7;border:1px solid #F59E0B;border-radius:6px;padding:4px 8px;')
-        self.btn_fv_same.setToolTip('账号、卡号不全的两份流水,按交易核对很可能是同一个账户。你确认了才合并,确认过的以后不再问')
+        self.btn_fv_same.setToolTip('账号、卡号不全的几份流水,先各算各的。你确认是同一账户的才合并;确认过的以后不再问,也可以在这里改')
         self.btn_fv_same.clicked.connect(self._fv_same)
         self.btn_fv_same.setVisible(False)
         lay.addWidget(self.btn_fv_same)
@@ -404,9 +404,12 @@ class ViewerMixin:
             self.lbl_fv_sum.setText(f'<span style="color:#B91C1C;">读取失败:{err}</span>')
             return
         self._fv_data = data
-        n_ask = len(data.get('likely') or ())
-        self.btn_fv_same.setText(f'🔗 是不是同一账户:有 {n_ask} 对账号、卡号不全的账户很可能是同一个,还没合并。点这里看依据、确认')
-        self.btn_fv_same.setVisible(bool(n_ask))
+        n_ask, n_done = len(data.get('likely') or ()), len(data.get('decided') or ())
+        self.btn_fv_same.setText(f'🔗 是不是同一账户:有 {n_ask} 对账号、卡号不全的账户等你确认,现在分开算。点这里看依据、确认' if n_ask
+                                 else f'🔗 是不是同一账户:你确认过 {n_done} 对。点这里查看、更改')
+        self.btn_fv_same.setStyleSheet('text-align:left;border-radius:6px;padding:4px 8px;'
+                                       + ('background:#FEF3C7;border:1px solid #F59E0B;' if n_ask else ''))
+        self.btn_fv_same.setVisible(bool(n_ask or n_done))
         self.cmb_fv_acct.blockSignals(True)
         self.cmb_fv_acct.clear()
         self.cmb_fv_acct.addItem('全部账户', '')
@@ -748,24 +751,27 @@ class ViewerMixin:
         """账号、卡号不全的:一对一对列出依据,确认了才合并。"""
         from . import acctmerge as AM
         d, data = self.cmb_fv_person.currentData() or '', self._fv_data
-        if not data or not data.get('likely') or d.startswith(GROUP):
+        pairs = [dict(x, now=0) for x in (data or {}).get('likely') or ()] + \
+                [dict(x, now=1 if x['same'] else 2) for x in (data or {}).get('decided') or ()]
+        if not pairs or d.startswith(GROUP):
             return
         dlg = self._dialog('是不是同一账户', 1080, 460)
         lay = QVBoxLayout(dlg)
-        lay.addWidget(self._hint('下面每一对,账号或卡号不全,光看号码确定不了。软件按时间重叠部分的流水核对过,很可能是同一个账户。'
-                                 '选「是」的合成一份,同一笔只算一次;选「不是」的分开算。都会记住,以后不再问;选「先不定」的保持现在这样。原件不改动。'))
-        t = QTableWidget(len(data['likely']), 6)
+        lay.addWidget(self._hint('下面每一对,账号或卡号不全,光看号码确定不了。软件按时间重叠部分的流水核对过,依据写在最右边。'
+                                 '选「是」的合成一份,同一笔只算一次;选「不是」的分开算。都会记住,以后不再问;确认过的也在这里,可以改回来。选「先不定」的分开算。原件不改动。'))
+        t = QTableWidget(len(pairs), 6)
         t.setHorizontalHeaderLabels(['是不是', '户名 / 银行', '账号甲', '账号乙', '对上几笔', '依据'])
         t.verticalHeader().setVisible(False)
         t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         t.setWordWrap(True)
         picks = []
-        for i, x in enumerate(data['likely']):
+        for i, x in enumerate(pairs):
             c = QComboBox()
             c.addItems(['先不定', '是同一账户', '不是'])
+            c.setCurrentIndex(x['now'])
             t.setCellWidget(i, 0, c)
             picks.append(c)
-            for j, v in enumerate((f'{x["name"]}\n{x["bank"]}', f'{x["a"] or "(没写)"}\n{x["fa"]}', f'{x["b"] or "(没写)"}\n{x["fb"]}', str(x['matched']), x['why']), 1):
+            for j, v in enumerate((f'{x["name"]}\n{x["bank"]}' if not x['now'] else '(确认过的)', f'{x["a"] or "(没写)"}\n{x["fa"]}', f'{x["b"] or "(没写)"}\n{x["fb"]}', str(x.get('matched') or ''), x['why']), 1):
                 it = QTableWidgetItem(v)
                 it.setToolTip(v)
                 t.setItem(i, j, it)
@@ -784,8 +790,8 @@ class ViewerMixin:
         if dlg.exec() != QDialog.Accepted:
             return
         lib = self._fv_lib or os.path.dirname(os.path.normpath(d))
-        got = [{'folder': layout.label(d), 'same': c.currentIndex() == 1, **{k: x[k] for k in ('a', 'fa', 'b', 'fb', 'why')}}
-               for c, x in zip(picks, data['likely']) if c.currentIndex()]
+        got = [{'folder': x.get('folder') or layout.label(d), 'same': {0: None, 1: True, 2: False}[c.currentIndex()], **{k: x[k] for k in ('a', 'fa', 'b', 'fb', 'why')}}
+               for c, x in zip(picks, pairs) if c.currentIndex() != x['now']]
         if got:
             AM.save(lib, got)
             self._fv_rebuild(d, '按你的确认')

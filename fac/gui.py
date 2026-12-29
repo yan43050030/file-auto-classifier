@@ -1876,7 +1876,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         elif res.get('kind') == 'pending':
             msg += '\n\n待整理清单已清空。'
         if res.get('ask'):
-            msg += (f'\n\n有 {res["ask"]} 对账号、卡号不全的账户很可能是同一个,没有合并。到「流水查看」页选这个人,点黄色的'
+            msg += (f'\n\n有 {res["ask"]} 对账号、卡号不全的账户可能是同一个,没有合并。到「流水查看」页选这个人,点黄色的'
                     '「🔗 是不是同一账户」确认。')
         if res['no_flow']:
             msg += f'\n{len(res["no_flow"])} 个没有认出流水(可能是 PDF / 扫描件 / 回函)。'
