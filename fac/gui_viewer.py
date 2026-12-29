@@ -750,7 +750,7 @@ class ViewerMixin:
         d, data = self.cmb_fv_person.currentData() or '', self._fv_data
         if not data or not data.get('likely') or d.startswith(GROUP):
             return
-        dlg = self._dialog('是不是同一账户', 900, 460)
+        dlg = self._dialog('是不是同一账户', 1080, 460)
         lay = QVBoxLayout(dlg)
         lay.addWidget(self._hint('下面每一对,账号或卡号不全,光看号码确定不了。软件按时间重叠部分的流水核对过,很可能是同一个账户。'
                                  '选「是」的合成一份,同一笔只算一次;选「不是」的分开算。都会记住,以后不再问;选「先不定」的保持现在这样。原件不改动。'))
@@ -769,7 +769,7 @@ class ViewerMixin:
                 it = QTableWidgetItem(v)
                 it.setToolTip(v)
                 t.setItem(i, j, it)
-        for j, w in enumerate((110, 110, 190, 190, 70)):
+        for j, w in enumerate((110, 100, 190, 190, 70, 380)):
             t.setColumnWidth(j, w)
         t.horizontalHeader().setStretchLastSection(True)
         t.resizeRowsToContents()

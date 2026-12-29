@@ -44,7 +44,14 @@ def load(lib):
 
 def _ident(x):
     """一条确认说的是哪两个(文件名不看扩展名:csv、xls 整理后会变成 xlsx;甲乙先后不论)。"""
-    return x['folder'], frozenset({(_norm(x['a']), _stem(x['fa'])), (_norm(x['b']), _stem(x['fb']))})
+    return x['folder'], frozenset({_side(x['a'], x['fa']), _side(x['b'], x['fb'])})
+
+
+def _side(no, file):
+    """号码写全的,在哪份文件里都是这一个;不全的只认这一份文件里的。"""
+    from .flowcore import tx_merge as TM
+    n = TM.full_number(no)
+    return (n, '') if n else (_norm(no), _stem(file))
 
 
 def _stem(f):
@@ -123,7 +130,7 @@ def _full(u):
 
 
 def _answer(decided, u, v):
-    key = frozenset({(_norm(u.own), _stem(u.file)), (_norm(v.own), _stem(v.file))})
+    key = frozenset({_side(u.own, u.file), _side(v.own, v.file)})
     return next((x['same'] for x in decided if _ident(x)[1] == key), None)
 
 
@@ -161,6 +168,12 @@ def unite(parsed, decided=(), who='', links=()):
             elif r['likely']:
                 ask.append({'a': u.own, 'fa': u.file, 'b': v.own, 'fb': v.file, 'name': u.name or v.name, 'bank': u.bank or v.bank,
                             'matched': r['matched'], 'unmatched': r['unmatched'], 'why': r['why']})
+    best_ask = {}                                        # 写全的那个号码有几份文件的,只问一次,留对上笔数最多的
+    for x in ask:
+        k = frozenset({_side(x['a'], x['fa']), _side(x['b'], x['fb'])})
+        if k not in best_ask or x['matched'] > best_ask[k]['matched']:
+            best_ask[k] = x
+    ask = list(best_ask.values())
     teams = {}
     for u in units:
         teams.setdefault(id(top(u)), []).append(u)

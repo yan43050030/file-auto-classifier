@@ -229,3 +229,18 @@ def test_old_library_wrong_copy_comes_back(tmp_path):
     assert Library(str(lib)).current_files()['r1']['path'] == os.path.join(person.name, '银行流水', '平台乙工行.xlsx')
     tidyup.undo(str(lib), log=Q)
     assert (flow / '重复副本' / '平台乙工行.xlsx').is_file() and not (flow / '平台乙工行.xlsx').exists()
+
+
+def test_partial_account_is_asked_once(tmp_path):
+    """写全的账号有两份文件:不全的那份只问一次,回答一次对两份都算。"""
+    txs = _tx()
+    lib, person, flow = _lib(tmp_path, 平台甲工行=_a(txs), 平台乙工行=_b(txs), 线下工行=_b(txs, acct='5678'))
+    for same, n in ((False, 16), (True, 8)):
+        d = FV.load_person(str(person))
+        if not same:
+            assert len(d['records']) == 16 and len(d['likely']) == 1
+            x = d['likely'][0]
+        AM.save(str(lib), [dict({k: x[k] for k in ('a', 'fa', 'b', 'fb', 'why')}, folder=person.name, same=same)])
+        d = FV.load_person(str(person))
+        assert len(d['records']) == n and not d['likely']
+    assert len(AM.load(str(lib))) == 1
