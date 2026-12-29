@@ -82,16 +82,14 @@ def _flow_names(flow_dir):
 
 def _tables(folder):
     """一个人员文件夹(或未分类)里要看的表格:跳过生成文件、整理过的流水、汇总表里记作流水的。"""
-    skip = set()
-    for r, dirs, files in os.walk(long_path(folder)):
-        if os.path.basename(r) == FLOW_SUB:
-            skip |= {os.path.join(r, n) for n in _flow_names(r)}
-    out = []
-    for r, dirs, files in os.walk(long_path(folder)):
+    from .layout import walk
+    out, flows = [], {}
+    for r, dirs, files in walk(folder):
+        flows[r] = flows.get(os.path.dirname(r), set()) | (_flow_names(r) if any(f.startswith(MADE) for f in files) else set())
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith('.'))
         for f in sorted(files):
             p = os.path.join(r, f)
-            if f.startswith(('~$', '.', *MADE)) or not f.lower().endswith(SHEET_EXTS + DOC_EXTS) or p in skip:
+            if f.startswith(('~$', '.', *MADE)) or not f.lower().endswith(SHEET_EXTS + DOC_EXTS) or f in flows[r]:
                 continue
             try:
                 if os.path.getsize(p) > _MAX:
@@ -270,7 +268,10 @@ def _new_rec(person, path, root, row, sheet=''):
 
 
 def _person_folders(root):
+    from . import layout
     from .regroup import _person_dirs
+    if layout.in_place(root):
+        return [d for d in layout.people(root) if os.path.basename(d) != UNCLS]
     return _person_dirs(root)
 
 
@@ -823,24 +824,33 @@ def write(root, recs, out_path=None, notes=(), facts=None, briefs=None):
     return out_path, len(rows), len(rev)
 
 
-def is_stale(root):
-    """人员信息表没有,或者比归档库里的表格旧(有新放进来 / 改动过的文件)。返回 (要不要重做, 原因)。"""
-    out = os.path.join(root, OUT_NAME)
-    try:
-        t = os.path.getmtime(long_path(out))
-    except OSError:
-        return True, '还没有人员信息表'
-    newest = 0
-    for d in _person_folders(root) + [os.path.join(root, UNCLS)]:
-        for r, dirs, files in os.walk(long_path(d)):
+def newest(root):
+    """归档库里的表格、文档最近一次改动的时间(不算本工具生成的)。"""
+    from .layout import walk
+    t = 0
+    unc = os.path.join(root, UNCLS)
+    for d in _person_folders(root) + ([unc] if os.path.isdir(long_path(unc)) else []):
+        for r, dirs, files in walk(d):
             dirs[:] = [x for x in dirs if x not in _SKIP_DIRS and not x.startswith('.')]
             for f in files:
                 if f.lower().endswith(SHEET_EXTS + DOC_EXTS) and not f.startswith(('~$', *MADE)):
                     try:
-                        newest = max(newest, os.path.getmtime(os.path.join(r, f)))
+                        t = max(t, os.path.getmtime(os.path.join(r, f)))
                     except OSError:
                         pass
-    if newest > t + 1:
+    return t
+
+
+def is_stale(root):
+    """人员信息表没有,或者比归档库里的表格旧(有新放进来 / 改动过的文件)。返回 (要不要重做, 原因)。"""
+    from .export_pkg import made_at
+    try:
+        t = os.path.getmtime(long_path(os.path.join(root, OUT_NAME)))
+    except OSError:
+        t = made_at(root)                       # 上次做过、但没读到人员信息的,不反复提醒
+        if not t:
+            return True, '还没有人员信息表'
+    if newest(root) > t + 1:
         return True, '归档库里有比人员信息表新的表格(新放进来或改动过)'
     return False, ''
 
@@ -848,8 +858,9 @@ def is_stale(root):
 def _flow_people(root, folder, cancel=None):
     """这个人流水里的对手(去重):[{name, id_no, phone, src}],给云搜名单对照用。"""
     from .flow_view import load_person
+    from .layout import dir_of
     try:
-        recs = load_person(os.path.join(root, folder), cancel=cancel)['records']
+        recs = load_person(dir_of(root, folder), cancel=cancel)['records']
     except Exception:  # noqa: BLE001 —— 流水读不了,就只和别的资料对照
         return []
     got = {(x['counterpart'], str((x.get('_src') or {}).get('counterpart_id_card') or ''),

@@ -50,9 +50,11 @@ def build_parser():
                         '(加 --dry-run 只列清单不移动)')
     p.add_argument('--dry-run', action='store_true', help='配合 --claim-unclassified / --checkup:只列清单,不改动')
     p.add_argument('--checkup', metavar='文件夹',
-                   help='整理已有文件夹:体检归档库(同步记录、跳过的大流水、没清洗的流水、旧透视表、过期汇总表、'
+                   help='整理已有文件夹(归档库,或你自己分好的;自己分好的不搬动):体检(同步记录、跳过的大流水、没清洗的流水、旧透视表、过期汇总表、'
                         '未分类),然后处理默认勾选的各项(加 --dry-run 只体检;加 --with-claim 顺带认领未分类)')
-    p.add_argument('--with-claim', action='store_true', help='配合 --checkup:顺带认领「未分类」')
+    p.add_argument('--with-claim', action='store_true',
+                   help='配合 --checkup:按现在的规则重新识别「未分类」(旧版归档的,连已归好的一起看),放到人')
+    p.add_argument('--undo-checkup', metavar='文件夹', help='退回这个文件夹最近一次 --checkup 的整理')
     p.add_argument('--with-dup', action='store_true',
                    help='配合 --checkup:把重复的流水文件(副本 / 节选)挪进「银行流水/重复副本」(不删除)')
     p.add_argument('--extract-info', metavar='归档库',
@@ -300,10 +302,8 @@ def main(argv=None):
         if scan['kind'] == 'missing':
             print(f'错误:目录不存在: {args.checkup}', file=sys.stderr)
             sys.exit(2)
-        if scan['kind'] == 'material':
-            print('这不是本软件分好的归档库,按材料归档:去掉 --checkup,把它作为输入目录运行即可'
-                  '(原件会先备份在「原文件备份_日期」里)。')
-            sys.exit(2)
+        if scan['kind'] == 'folder':
+            print('按你自己的分法就地整理:不搬动、不改名。要按人重新归档的,去掉 --checkup,把它作为输入目录运行。')
         print(f'体检:{scan["root"]}({scan["people"]} 个人员 / 企业)')
         for it in scan['items']:
             if it['n']:
@@ -312,21 +312,38 @@ def main(argv=None):
                 print(f'  正常 {it["title"]}:{it["detail"]}')
         if not scan.get('todo'):
             print('  都做完了,没有要处理的。')
-        if args.dry_run:
-            sys.exit(0)
-        keys = {it['key'] for it in scan['items'] if it['on'] and not it.get('info')}
+        from . import tidyup
+        keys = {it['key'] for it in scan['items'] if it['on'] and not it.get('info')} - {'claim'}
         if args.with_dup:
             keys |= {it['key'] for it in scan['items'] if it['key'] == 'dup' and it['n']}
-        failed = False
-        if keys:
-            res = checkup.run(scan, keys, summary=not args.no_account_summary, log=print)
-            failed = bool(res['failed'])
-        if args.with_claim and any(it['key'] == 'claim' and it['n'] for it in scan['items']):
-            from . import claim
-            res = claim.run(scan['root'], summary=not args.no_account_summary, tidy=not args.no_tidy_flows,
-                            log=print)
-            failed = failed or bool(res['failed'])
-        sys.exit(1 if failed else 0)
+        ahead, pl = keys & {'loose', 'regroup', 'sync', 'dup'}, None
+        want = any(it['key'] == 'claim' and it['n'] for it in scan['items'])
+        if want and not args.with_claim:
+            print('  (「重新识别 / 认领」加 --with-claim 才做;和 --dry-run 一起用只列清单)')
+        if args.with_claim and want:
+            if ahead and not args.dry_run:
+                tidyup.run(args.checkup, ahead, summary=not args.no_account_summary, log=print)
+            pl = tidyup.plan(scan['root'], log=print)
+            for a, b in pl['renames']:
+                print(f'  文件夹补全:{a} → {b}')
+            for it in pl['items']:
+                print(f'  [{"x" if it["on"] else " "}] {it["rel"]} → {it["folder"]}({it["kind"]},{it["basis"]})'
+                      + (f' 要核对:{it["why"]}' if it['why'] else ''))
+            for x in pl['left']:
+                print(f'  留在未分类:{x["rel"]}({x["why"]})')
+            keys -= ahead
+        if args.dry_run or not (keys or pl):
+            sys.exit(0)
+        res = tidyup.run(scan['root'] if pl else args.checkup, keys, the_plan=pl, summary=not args.no_account_summary, log=print,
+                         scan=None if pl else scan, tidy=not args.no_tidy_flows)
+        if res and res.get('backup'):
+            print(f'改写前的文件存在 {res["backup"]};要退回:--undo-checkup "{scan["root"]}"')
+        sys.exit(1 if res and res['failed'] else 0)
+
+    if args.undo_checkup:
+        from . import tidyup
+        res = tidyup.undo(args.undo_checkup, log=print)
+        sys.exit(0 if res and not res['failed'] else 1)
 
     if args.extract_info:
         from . import info_extract

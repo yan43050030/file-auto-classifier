@@ -63,7 +63,8 @@ def _available():
 def flow_files(flow_dir):
     """银行流水目录下要读的文件(递归;跳过生成文件和 Office 临时文件)。"""
     out = []
-    for root, dirs, files in os.walk(long_path(flow_dir)):
+    from .layout import walk
+    for root, dirs, files in walk(flow_dir):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith('.'))
         for f in sorted(files):
             if f.startswith(('~$', '.', *MADE)):
@@ -902,8 +903,8 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
     flow_sub='' 时直接读 person_dir 本身(普通文件夹);fill_name=False 时户名不拿文件夹名补。
     返回 (汇总表路径或 None, 汇总 dict 或 None, 新整理的流水份数)。"""
     flow_dir = os.path.join(person_dir, flow_sub) if flow_sub else person_dir
-    from .library import parse_folder
-    who_name = parse_folder(os.path.basename(os.path.normpath(person_dir)))[0]
+    from .layout import holder_name
+    who_name = holder_name(person_dir)
     who = who_name or os.path.basename(os.path.normpath(person_dir))
     out = os.path.join(flow_dir, f'{SUMMARY_PREFIX}{who}.xlsx')
     paths = flow_files(flow_dir)
@@ -1120,6 +1121,11 @@ def plan_folder(path):
     """看选中的是什么文件夹,返回 (类型, [(人员文件夹, flow_sub, fill_name)])。
     类型:'library' 归档库(下面各人有「银行流水」)/ 'person' 某个人 / 'plain' 普通文件夹。"""
     path = os.path.normpath(path)
+    from . import layout
+    if layout.in_place(path):
+        return 'library', [(d, layout.flow_sub(d), bool(layout.holder_name(d))) for d in layout.people(path)]
+    if layout.in_place(os.path.dirname(path)) and layout.flow_sub(path) == '':
+        return 'person', [(path, '', bool(layout.holder_name(path)))]
     if os.path.basename(path) == FLOW_SUB:              # 直接选了某人的「银行流水」
         return 'person', [(os.path.dirname(path), FLOW_SUB, True)]
     if os.path.isdir(long_path(os.path.join(path, FLOW_SUB))):
@@ -1246,8 +1252,8 @@ def _job_summary(person_dir, flow_sub, fill_name, summary):
     """(在工作进程里)读一个人的全部流水,写账户汇总表。返回 (汇总表路径, 精简汇总, 待整理清单, 日志)。"""
     logs = []
     flow_dir = os.path.join(person_dir, flow_sub) if flow_sub else person_dir
-    from .library import parse_folder
-    who_name = parse_folder(os.path.basename(os.path.normpath(person_dir)))[0]
+    from .layout import holder_name
+    who_name = holder_name(person_dir)
     who = who_name or os.path.basename(os.path.normpath(person_dir))
     out = os.path.join(flow_dir, f'{SUMMARY_PREFIX}{who}.xlsx')
     paths = flow_files(flow_dir)
@@ -1894,15 +1900,15 @@ def _forget(path):
 def _other_accounts(items):
     """同一个归档库里,这次没动到的人的账户:从他们的《账户汇总》里读(按文件时间缓存)。"""
     from . import parse_cache
-    from .library import LEDGER_NAME
+    from . import layout
     from .own_account import pairs_from_summary
     mine = {os.path.normcase(os.path.normpath(p)) for p, _s, _f in items}
-    for root in {os.path.dirname(os.path.normpath(p)) for p, sub, _f in items if sub}:
-        if not os.path.isfile(os.path.join(root, LEDGER_NAME)):
+    for root in {r for p, _s, _f in items for r in (os.path.normpath(p), os.path.dirname(os.path.normpath(p)))}:
+        if not layout.is_root(root):
             continue
         for n in sorted(os.listdir(long_path(root))):
             d = os.path.join(root, n)
-            flow = os.path.join(d, FLOW_SUB)
+            flow = layout.flow_dir(d)
             if os.path.normcase(d) in mine or not os.path.isdir(long_path(flow)):
                 continue
             sig = [(f, _fsize(os.path.join(flow, f)), os.path.getmtime(long_path(os.path.join(flow, f))))
@@ -1947,13 +1953,13 @@ PENDING_NAME = '待整理流水.json'
 
 def pending_root(path):
     """待整理清单放哪:归档库 / 普通文件夹放在它自己下面;选的是某个人时放在所在归档库(没有就放这个人下面)。"""
-    from .library import LEDGER_NAME
+    from .layout import is_root
     path = os.path.normpath(path)
     kind, items = plan_folder(path)
     if kind == 'person':
         pdir = items[0][0]
         up = os.path.dirname(pdir)
-        return up if os.path.isfile(long_path(os.path.join(up, LEDGER_NAME))) else pdir
+        return up if is_root(up) else pdir
     return path
 
 

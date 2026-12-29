@@ -21,13 +21,14 @@
 
 import os
 
-from .accounts import (FLOW_SUB, SUMMARY_PREFIX, UNCLS, _is_tidied_path, flow_files, load_pending,
+from . import layout
+from .accounts import (FLOW_SUB, BOOK_PREFIX, SUMMARY_PREFIX, UNCLS, _is_tidied_path, flow_files, load_pending,
                        plan_folder)
 from .library import LEDGER_NAME, Library
 from .util import long_path
 
-KEYS = ('loose', 'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'dup', 'unc_tidy', 'extract', 'claim')
-DEFAULT_ON = {'loose', 'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'unc_tidy', 'extract'}
+KEYS = ('loose', 'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'dup', 'unc_tidy', 'extract', 'package', 'claim')
+DEFAULT_ON = {'loose', 'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'unc_tidy', 'extract', 'package'}
 # 认领要先看清单,默认不勾
 LOOSE_DIR = '手动放入的材料'
 
@@ -71,7 +72,7 @@ def _loose_items(root):
 def _ledger_root(path):
     path = os.path.normpath(path)
     for d in (path, os.path.dirname(path), os.path.dirname(os.path.dirname(path))):
-        if d and os.path.isfile(long_path(os.path.join(d, LEDGER_NAME))):
+        if d and layout.is_root(d):
             return d
     return ''
 
@@ -112,6 +113,29 @@ def _sync_counts(root):
 
 
 def inspect(path, pw_path='', log=None):
+    """体检。不是归档库的文件夹(自己分好的、手工整理的)按就地整理看:kind = 'folder',见 layout。"""
+    path = os.path.normpath(path or '')
+    if path and os.path.isdir(long_path(path)) and not _ledger_root(path) and plan_folder(path)[0] == 'plain':
+        with layout.assume(path):
+            return dict(_inspect(path, pw_path), kind='folder')
+    return _inspect(path, pw_path)
+
+
+def will_write(scan, keys):
+    """按勾选处理会改写哪些已有的文件(改写前要存一份)。"""
+    root, files = scan['root'], scan['files']
+    out = [f for k in ('pending', 'untidied', 'pivot', 'unc_tidy') if k in keys for f in files.get(k) or []]
+    for d in [root] + [layout.flow_dir(p) for p in scan.get('persons') or []]:
+        try:
+            names = os.listdir(long_path(d))
+        except OSError:
+            continue
+        out += [os.path.join(d, n) for n in names if n.endswith(('.xlsx', '.json')) and
+                (n.startswith((SUMMARY_PREFIX, BOOK_PREFIX)) or (d == root and layout._is_tool(n) and n != layout.MARKER))]
+    return out
+
+
+def _inspect(path, pw_path=''):
     """体检。返回 {'kind', 'root', 'people', 'items': [{key, n, title, detail, on}], 'files': {...}}。
     kind:'library' 本软件的归档库(或其中某个人)/ 'material' 当作材料归档 / 'missing' 不存在。"""
     path = os.path.normpath(path or '')
@@ -121,13 +145,11 @@ def inspect(path, pw_path='', log=None):
     if root and root != path:
         # 选的是归档库里的某个人(或他的「银行流水」):只看这个人
         kind, items = plan_folder(path)
-        persons = [it[0] for it in items if it[1]]
+        persons = [it[0] for it in items if os.path.basename(it[0]) != UNCLS]
     else:
         kind, items = plan_folder(path)
-        if kind != 'library' and not root:
-            return {'kind': 'material', 'root': path, 'people': 0, 'items': [], 'files': {}}
         root = path
-        persons = [it[0] for it in items if it[1]]
+        persons = [it[0] for it in items if os.path.basename(it[0]) != UNCLS]
     files = {k: [] for k in KEYS}
     stale = []
     pend = {os.path.normcase(e['path']): e for e in load_pending(root)}
@@ -135,11 +157,15 @@ def inspect(path, pw_path='', log=None):
     from .accounts import DUP_KIND
     from .own_account import is_current as own_current
     by_digest = {}
+    mine = layout.in_place(root)
     for pdir in persons:
-        fd = os.path.join(pdir, FLOW_SUB)
+        fd = layout.flow_dir(pdir)
         det = {}
         listed = _summary_files(fd, det)
         flows = flow_files(fd)
+        if mine and flows:                       # 自己分的文件夹里什么表都有:只管流水和开户信息
+            known = set(listed or ())
+            flows = [f for f in flows if os.path.basename(f) in known or _is_tidied_path(f) or _bankish(f)]
         for f in flows:
             nm = os.path.basename(f)
             if (listed or {}).get(nm) == DUP_KIND:
@@ -148,7 +174,7 @@ def inspect(path, pw_path='', log=None):
             if dg and (listed or {}).get(nm) != DUP_KIND:
                 by_digest.setdefault(dg, []).append(f)
         names = {os.path.basename(f) for f in flows}
-        if flows and (listed is None or set(listed) != names):
+        if (flows and listed is None) or (listed is not None and set(listed) != {os.path.basename(f) for f in flow_files(fd)}):
             stale.append(pdir)
         for f in flows:
             nc = os.path.normcase(f)
@@ -159,7 +185,7 @@ def inspect(path, pw_path='', log=None):
                     files['pivot'].append(f)
             else:
                 # 汇总表里记着是流水的,或汇总表里还没有的(新放进来的,可能是流水);开户信息、认不出的不算
-                if (listed or {}).get(os.path.basename(f), '交易流水') == '交易流水':
+                if (listed or {}).get(os.path.basename(f), '交易流水' if not mine or _maybe_flow(f, 1) else '') == '交易流水':
                     files['untidied'].append(f)
     unc = os.path.join(root, UNCLS)
     if (not persons or root == path) and os.path.isdir(long_path(unc)):
@@ -179,16 +205,30 @@ def inspect(path, pw_path='', log=None):
     files['dup_cross'] = cross
     from . import regroup
     only_p = [os.path.join(root, _person_of(root, path))] if root != path else None
-    files['regroup'] = regroup.plan(root, only_p)
+    files['regroup'] = [] if mine else regroup.plan(root, only_p)
     if root == path:
         missing = _sync_counts(root)
     else:
         missing = 0
     files['sync'] = missing
-    files['loose'] = _loose_items(root) if root == path else []
+    files['loose'] = _loose_items(root) if root == path and not mine else []
     from . import info_extract
+    from . import export_pkg, tidyup
+    old = root == path and not mine and tidyup.is_old(root)
     ex_stale, ex_why = info_extract.is_stale(root) if root == path else (False, '')
+    pk_stale, pk_why = export_pkg.is_stale(root) if root == path else (False, '')
+    if old and pk_stale:                        # 新版数据包还没有的,信息表也是旧版做的
+        ex_stale, ex_why = True, '是旧版归档时做的,新版多了关联人、行程、财产等内容'
+    if pk_stale and not export_pkg.made_at(root) and not (old or mine):
+        pk_stale = False                        # 没导出过、也不是旧版的:是你关掉的,不提醒
+    if pk_stale and export_pkg.made_at(root) and not ex_stale:
+        ex_stale, ex_why = True, pk_why                 # 拷进来的旧文件,修改时间比表早,按数据包里的文件清单才看得出
     has_people = bool(persons)
+    files['package'] = 1 if pk_stale and has_people else 0
+    if old:
+        known = {os.path.normcase(os.path.join(root, st['path'])): os.path.join(root, st['path'])
+                 for st in Library(root).current_files().values() if not st['gone']}
+        files['claim'] = list(known.values()) + [f for f in files['claim'] if os.path.normcase(f) not in known]
     files['extract'] = 1 if (ex_stale and has_people) else 0
 
     def people_of(lst):
@@ -246,9 +286,22 @@ def inspect(path, pw_path='', log=None):
     add('extract', files['extract'], '人员信息表要更新',
         (ex_why or '') + ':重新摘录姓名、证件号、手机号、住址、工作单位,单位的信用代码、法定代表人、联系人……',
         '人员信息表是最新的' if root == path else '只看一个人时不检查')
-    add('claim', len(files['claim']), '认领「未分类」',
-        f'「未分类」里有 {len(files["claim"])} 份文件:按开户信息的户名 / 证件号 / 卡号、文件名里的身份证号认出是谁,'
-        '放到那个人 —— 会先列清单给你确认', '「未分类」里没有能认领的文件')
+    add('package', files['package'], '案件数据包要更新', pk_why + ':重新导出「案件数据包」、流水总表、共同对手表,Case Intel 选中这个文件夹就能导入',
+        '案件数据包和这里的文件对得上' if export_pkg.made_at(root) else '没有案件数据包' if root == path else '只看一个人时不检查')
+    if old:
+        add('claim', len(files['claim']), '旧版归档的:按新版规则重新识别',
+            f'{len(files["claim"])} 份文件重新认一遍:「未分类」里现在认得出的放到人,几个人的汇总表按人拆开,只有证号的文件夹补上姓名,放错类型的改过来。'
+            '先列清单给你确认;你自己挪动过的不动')
+        out[-1]['on'] = True
+    else:
+        add('claim', len(files['claim']), '认领「未分类」',
+            f'「未分类」里有 {len(files["claim"])} 份文件:按文件名、表格里写的姓名证号、开户信息的卡号认出是谁,'
+            '放到那个人 —— 会先列清单给你确认', '「未分类」里没有能认领的文件')
+    if mine:
+        zips = _archives(root)
+        if zips:
+            out.append({'key': 'zip', 'n': len(zips), 'title': '有压缩包没解压', 'on': False, 'info': True,
+                        'detail': '、'.join(zips[:4]) + (' 等' if len(zips) > 4 else '') + ':就地整理不解压。先自己解压,或改用「按软件的规则重新归档」'})
     if cross:
         tip = ';'.join('、'.join(f'{_person_of(root, f)}/{os.path.basename(f)}' for f in g[:3]) for g in cross[:2])
         out.append({'key': 'dup_cross', 'n': len(cross), 'title': '同一份流水放进了不同的人的文件夹',
@@ -261,8 +314,8 @@ def inspect(path, pw_path='', log=None):
         if risk:
             out.append({'key': 'pw', 'n': 1, 'title': '密码本放在归档库里', 'detail': risk, 'on': False,
                         'info': True})
-    return {'kind': 'library', 'root': root, 'only_person': root != path, 'people': len(persons),
-            'items': out, 'files': files, 'todo': sum(1 for it in out if it['n'] and not it.get('info'))}
+    return {'kind': 'folder' if mine else 'library', 'root': root, 'only_person': root != path, 'people': len(persons), 'persons': persons,
+            'old': old, 'items': out, 'files': files, 'todo': sum(1 for it in out if it['n'] and not it.get('info'))}
 
 
 def _ledger_dups(root, only, skip):
@@ -320,9 +373,33 @@ def _maybe_flow(path, n_tables):
         return False
 
 
+def _bankish(path):
+    """是流水或开户信息(自己分的文件夹里什么表都有)。"""
+    if _maybe_flow(path, 1):
+        return True
+    try:
+        from . import parse_cache
+        from .accounts import _read
+        return any(r.get('account_no') or r.get('card_no') for r in parse_cache.parse_opening(os.path.basename(path), _read(path) or b''))
+    except Exception:
+        return False
+
+
+def _archives(root):
+    from .extract import archive_kind
+    out = []
+    for d in layout.people(root):
+        for _r, dirs, names in layout.walk(d):
+            dirs[:] = [x for x in dirs if not x.startswith('.')]
+            out += [n for n in names if archive_kind(n)]
+    return out
+
+
 def _person_of(root, f):
-    rel = os.path.relpath(f, root)
-    return rel.split(os.sep)[0]
+    parts = os.path.relpath(f, root).split(os.sep)
+    if layout.in_place(root) and (len(parts) == 1 or not layout.split_by_sub(root)):
+        return layout.label(root)               # 整个文件夹算一个人的,或最外层散放的
+    return parts[0]
 
 
 def _archive_loose(root, items, make_opts, log, progress, cancel):
@@ -451,17 +528,18 @@ def _run(scan, keys, summary=True, log=print, progress=None, cancel=None, monito
     stale = set(files.get('stale') or []) if 'stale' in keys else set()
     if not only and not stale:
         _extract(root, keys, files, res, log, progress, cancel)
+        _package(root, keys, files, res, log, progress, cancel)
         return res
     unc = os.path.join(root, UNCLS)
     persons = {}
     for f in only:
-        top = os.path.join(root, _person_of(root, f))
-        persons[top] = '' if top == unc else FLOW_SUB
+        top = layout.dir_of(root, _person_of(root, f))
+        persons[top] = '' if top == unc else layout.flow_sub(top)
     for p in stale:
-        persons.setdefault(p, FLOW_SUB)
+        persons.setdefault(p, layout.flow_sub(p))
     # 有流水要整理的人顺带重做汇总表(csv / xls 转成 xlsx 后汇总表里的文件名要跟着改)
-    items = [(p, sub, bool(sub)) for p, sub in sorted(persons.items())]
-    no_summary = {unc} | ({p for p, sub in persons.items() if sub} if not summary else set())
+    items = [(p, sub, bool(layout.holder_name(p) if layout.in_place(root) else sub)) for p, sub in sorted(persons.items())]
+    no_summary = {unc} | (set(persons) if not summary else set())
     res['people'] = sum(1 for p in persons if p != unc)
     log(f'一键处理:{len(only)} 份流水要整理,{len(stale)} 个人的账户汇总表要重做,涉及 {res["people"]} 个人员/企业'
         + ('和「未分类」' if unc in persons else '') + '。')
@@ -483,10 +561,22 @@ def _run(scan, keys, summary=True, log=print, progress=None, cancel=None, monito
     log(f'完成:整理流水 {res["tidied"]} 份,账户汇总表 {len(res["summaries"])} 份'
         + (f';{res["pending"]} 份大流水留在待整理清单' if res.get('pending') else '') + '。')
     _extract(root, keys, files, res, log, progress, cancel)
-    if not res.get('cancelled'):
-        from . import export_pkg
-        export_pkg.refresh(root, log=log, progress=progress, cancel=cancel)
+    _package(root, keys, files, res, log, progress, cancel, True)
     return res
+
+
+def _package(root, keys, files, res, log, progress, cancel, changed=False):
+    """该更新的更新;没勾、但流水或信息表重做过的,已有的数据包也跟着更新。"""
+    from . import export_pkg
+    if res.get('cancelled'):
+        return
+    if 'package' in keys and files.get('package'):
+        try:
+            res['package'] = export_pkg.export(root, log=log, progress=progress, cancel=cancel)
+        except Exception as e:  # noqa: BLE001
+            log(f'[提示] 案件数据包没更新:{e}')
+    elif changed or res.get('info'):
+        export_pkg.refresh(root, log=log, progress=progress, cancel=cancel)
 
 
 def _extract(root, keys, files, res, log, progress, cancel):

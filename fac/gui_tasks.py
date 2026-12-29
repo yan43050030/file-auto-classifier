@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""按人归档的辅助窗口:🩺 体检 / 补做(列出全部检查项,勾选后一键处理)、人员信息表、归档完成后的结果清单。
+"""按人归档的辅助窗口:🩺 整理已有文件夹(列出全部检查项,勾选后一键处理)、人员信息表、归档完成后的结果清单。
 
 主界面只有一个入口:拖入材料 → 开始归档(解压 → 按人归档 → 银行流水清洗 → 人员信息表,一次做完)。
 """
@@ -73,14 +73,14 @@ class TasksMixin:
 
     def _build_fix_dialog(self):
         dlg = QDialog(self)
-        dlg.setWindowTitle('🩺 体检 / 补做')
+        dlg.setWindowTitle('🩺 整理已有文件夹')
         dlg.setModal(False)
         dlg.resize(720, 620)
         lay = QVBoxLayout(dlg)
         lay.setSpacing(6)
-        h = QLabel('看看归档库(或某个人的文件夹)和归档时的状态是否一致,有没做完的就补做:'
-                   '手动放进来的新材料、没清洗的流水、过期的账户汇总表、人员信息表……'
-                   '<b>体检只读,不改动任何文件</b>;勾好点「一键处理勾选的」。')
+        h = QLabel('任何文件夹都能整理,可以经常用:归档库(旧版整理的也行),或你自己分好的文件夹。'
+                   '自己分好的<b>不搬动、不改名</b>,只清洗流水、生成各种表和案件数据包;没变的会跳过,只做新增和有变化的。'
+                   '<b>体检只读,不改动任何文件</b>;勾好点「一键处理勾选的」,做完可以退回。')
         h.setWordWrap(True)
         h.setTextFormat(Qt.RichText)
         h.setStyleSheet(f'color:{TEXT_SEC};')
@@ -151,6 +151,16 @@ class TasksMixin:
         self.btn_fix_run.setToolTip('按勾选的处理;做完自动再体检一次')
         self.btn_fix_run.clicked.connect(self._fix_start)
         br.addWidget(self.btn_fix_run)
+        self.btn_fix_again = QPushButton('按软件的规则重新归档…')
+        self.btn_fix_again.setToolTip('不想保留自己的分法时用:把这个文件夹当材料,按人分到归档库里(原件先备份)')
+        self.btn_fix_again.clicked.connect(lambda: self._fix_as_material(self._fix_scan['root']) if self._fix_scan else None)
+        self.btn_fix_again.setVisible(False)
+        br.addWidget(self.btn_fix_again)
+        self.btn_fix_undo = QPushButton('↩ 退回上次整理')
+        self.btn_fix_undo.setToolTip('把最近一次整理退回去')
+        self.btn_fix_undo.clicked.connect(self._fix_undo)
+        self.btn_fix_undo.setVisible(False)
+        br.addWidget(self.btn_fix_undo)
         br.addStretch()
         b = QPushButton('关闭')
         b.setToolTip('关掉体检窗口(正在处理的照常继续)')
@@ -223,25 +233,65 @@ class TasksMixin:
             self.lbl_fix.setText(f'<span style="color:#B91C1C;">文件夹不存在:{d}</span>')
         elif kind == 'error':
             self.lbl_fix.setText(f'<span style="color:#B91C1C;">体检失败:{scan.get("error")}</span>')
-        elif kind == 'material':
-            self.lbl_fix.setText(
-                f'<b>「{_short(d)}」</b>不是本软件分好的归档库(手工整理或自己解压的材料)。<br>'
-                f'点「当作材料归档」:不重新解压,直接按人归档、清洗银行流水、更新人员信息表,结果并进归档库'
-                f'「{self.txt_lib.text().strip() or "所选文件夹里的「分类结果」"}」;'
-                '原件先按原结构备份在「原文件备份_日期」里,确认无误后可手动删除备份。')
-            self.btn_fix_run.setText('▶  当作材料归档')
-            self.btn_fix_run.setEnabled(True)
         else:
             who = f'只看 {os.path.basename(scan.get("input", ""))}' \
                 if scan.get('only_person') else f'{scan["people"]} 个人员 / 企业'
             todo = [it for it in scan['items'] if it['n'] and not it.get('info')]
             self.lbl_fix.setToolTip(scan['root'])
             self.lbl_fix.setText(
-                f'<b>本软件的归档库</b>「{_short(scan["root"])}」({who}),检查了 {len(scan["items"])} 项:'
+                (f'<b>按你自己的分法就地整理</b>「{_short(scan["root"])}」({self._fix_groups(scan)};不搬动、不改名,原件留底),检查了 '
+                 if kind == 'folder' else f'<b>本软件的归档库</b>「{_short(scan["root"])}」({who}),检查了 ')
+                + f'{len(scan["items"])} 项:'
                 + ('<span style="color:#15803D;"><b>都正常,没有要补做的。</b></span>' if not todo else
                    f'<b style="color:#B45309;">{len(todo)} 项要处理</b>,勾好点「一键处理勾选的」。'))
             self.btn_fix_run.setEnabled(bool(todo))
+        self.btn_fix_again.setVisible(kind == 'folder' and not scan.get('only_person'))
+        from . import tidyup
+        b = tidyup.last(d) if kind in ('folder', 'library') else None
+        self.btn_fix_undo.setVisible(bool(b))
+        if b:
+            self.btn_fix_undo.setToolTip(f'退回 {b["time"]} 的整理:搬回 {b["moves"]} 处,恢复 {b["saves"]} 份,拿掉当时新增的 {b["news"]} 份。'
+                                         '之后你又改过的,现在的样子也会留一份')
         self._fix_fill(scan)
+
+    @staticmethod
+    def _fix_groups(scan):
+        names = [os.path.basename(p) for p in scan.get('persons') or []]
+        return f'分成 {len(names)} 组:' + '、'.join(names[:5]) + (' 等' if len(names) > 5 else '') if len(names) > 1 else '整个文件夹算一个人'
+
+    def _fix_undo(self):
+        from . import tidyup
+        scan = self._fix_scan
+        b = tidyup.last(scan['root']) if scan else None
+        if not b:
+            return
+        if not self.btn_run.isEnabled():
+            QMessageBox.information(self._dlg_fix, '退回上次整理', '还有任务在处理,等它做完再点。')
+            return
+        if QMessageBox.question(self._dlg_fix, '退回上次整理',
+                                f'退回 {b["time"]} 的整理:搬回、改回名 {b["moves"]} 处,恢复改写前的文件 {b["saves"]} 份,'
+                                f'拿掉当时新增的 {b["news"]} 份。\n\n整理之后你又改过的文件,现在的样子会收进备份文件夹的「退回前」,不会丢。继续?',
+                                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        root = scan['root']
+        self._begin_job()
+
+        def work():
+            res = {'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [], 'cancelled': True}
+            try:
+                n = tidyup.undo(root, log=self._log)
+                txt = f'已退回 {b["time"]} 的整理' + (f',有 {n["failed"]} 处没退回,见日志' if n and n['failed'] else '') + '。'
+            except Exception as e:  # noqa: BLE001
+                self._log(f'退回失败: {e}')
+                txt = f'退回没做成:{e}'
+
+            def done():
+                self._fix_after = True
+                self._on_accounts_done(root, res)
+                self.lbl_result.setText(self._stamp() + txt)
+            self._ui_call(done)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _fix_fill(self, scan):
         lay = self._fix_lay
@@ -251,7 +301,7 @@ class TasksMixin:
                 w.deleteLater()
         self._fix_checks = {}
         self._fix_ok = []
-        if not scan or scan['kind'] != 'library':
+        if not scan or scan['kind'] not in ('library', 'folder'):
             return
         # 要处理的排前面,正常的在后面
         for it in sorted(scan['items'], key=lambda it: not it['n']):
@@ -295,49 +345,52 @@ class TasksMixin:
         if not scan or os.path.normcase(scan.get('input', '')) != os.path.normcase(d):
             self._fix_inspect()          # 还没体检,或换了文件夹:先体检
             return
-        if scan['kind'] == 'material':
-            self._fix_as_material(scan['root'])
-            return
-        if scan['kind'] != 'library':
+        if scan['kind'] not in ('library', 'folder'):
             self._fix_inspect()
             return
         keys = {k for k, cb in self._fix_checks.items() if cb.isChecked()}
         if not keys:
-            QMessageBox.information(self._dlg_fix, '体检 / 补做', '没有勾选要处理的事项。')
+            QMessageBox.information(self._dlg_fix, '整理已有文件夹', '没有勾选要处理的事项。')
             return
         if not self.btn_run.isEnabled():
-            QMessageBox.information(self._dlg_fix, '体检 / 补做', '还有任务在处理,等它做完再点。')
+            QMessageBox.information(self._dlg_fix, '整理已有文件夹', '还有任务在处理,等它做完再点。')
             return
-        claim_too = 'claim' in keys
-        keys.discard('claim')
         root = scan['root']
-        if not keys:
-            self._fix_after = True
-            self._claim_unclassified(root)
-            return
         summ, _tidy = self._flow_opts()
         self._begin_job()
         self.btn_fix_run.setEnabled(False)
+        self._fix_after = True
+        from . import tidyup
+        kw = dict(summary=summ, log=self._log, progress=self._on_progress, cancel=self._cancel, monitor=self._flow_mon,
+                  make_opts=lambda inputs, out: self._job_opts(inputs, out))
+        ahead = {'loose', 'regroup', 'sync', 'dup'}
+
+        def bad(e):
+            self._log(f'处理失败: {e}')
+            return {'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [root], 'cancelled': False, 'kind': 'checkup'}
 
         def work():
-            from . import checkup
-            try:
-                res = checkup.run(scan, keys, summary=summ, log=self._log, progress=self._on_progress,
-                                  cancel=self._cancel, monitor=self._flow_mon,
-                                  make_opts=lambda inputs, out: self._job_opts(inputs, out))
-            except Exception as e:
-                self._log(f'处理失败: {e}')
-                res = {'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [root], 'cancelled': False,
-                       'kind': 'checkup'}
-            self._ui_call(lambda: self._fix_done(root, res, claim_too))
+            if 'claim' not in keys:
+                try:
+                    res = tidyup.run(root, keys, scan=scan, **kw)
+                except Exception as e:  # noqa: BLE001
+                    res = bad(e)
+                self._ui_call(lambda: self._on_accounts_done(root, res))
+                return
+            try:                     # 要重新识别的:先出清单,确认后再一起做
+                if keys & ahead:
+                    res = tidyup.run(root, keys & ahead, scan=scan, **kw)
+                    if res.get('cancelled') or res['failed']:
+                        self._ui_call(lambda: self._on_accounts_done(root, res))
+                        return
+                pl = tidyup.plan(root, log=self._log, progress=self._on_progress, cancel=self._cancel, roster=self._fix_roster())
+            except Exception as e:  # noqa: BLE001
+                res = bad(e)
+                self._ui_call(lambda: self._on_accounts_done(root, res))
+                return
+            self._ui_call(lambda: self._claim_review(root, pl, keys - ahead - {'claim'}))
 
         threading.Thread(target=work, daemon=True).start()
-
-    def _fix_done(self, root, res, claim_too):
-        self._fix_after = True
-        self._on_accounts_done(root, res)
-        if claim_too and not res.get('cancelled'):
-            self._claim_unclassified(root)        # 先列清单,确认后再移
 
     def _fix_after_job(self):
         """处理完自动再体检一次(认领、待整理等都走 _on_accounts_done)。"""

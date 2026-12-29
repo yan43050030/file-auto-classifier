@@ -75,7 +75,8 @@ def load_person(person_dir, log=None):
     folder = os.path.basename(os.path.normpath(person_dir))
     name = parse_folder(folder)[0] or folder
     p = Person(folder, name)
-    flow_dir = os.path.join(person_dir, A.FLOW_SUB)
+    from .layout import flow_dir as _fd
+    flow_dir = _fd(person_dir)
     parsed, opened = [], []
     for path in A.flow_files(flow_dir):
         b = A._read(path)
@@ -174,13 +175,14 @@ def run(lib_dir, a_folders, b_folders, a_extra=None, b_extra=None, date_from='',
     a_folders, b_folders = list(a_folders or []), list(b_folders or [])
     if set(a_folders) & set(b_folders):
         raise ValueError('同一个人不能同时在两方')
+    from .layout import dir_of
     sides = {'A': Side('A'), 'B': Side('B')}
     for key, folders, extra in (('A', a_folders, a_extra), ('B', b_folders, b_extra)):
         s = sides[key]
         for f in folders:
             if cancel is not None and cancel.is_set():
                 raise InterruptedError
-            p = load_person(os.path.join(lib_dir, f), log)
+            p = load_person(dir_of(lib_dir, f), log)
             s.people.append(p)
             for n, label in p.nums.items():
                 s.nums[n] = (p.folder, p.name)
@@ -438,14 +440,9 @@ def out_path(lib_dir, r):
 
 
 def people_in_library(lib_dir):
-    """归档库里有「银行流水」目录的人员 / 企业文件夹。"""
-    from .accounts import FLOW_SUB
-    try:
-        names = sorted(os.listdir(long_path(lib_dir)))
-    except OSError:
-        return []
-    return [n for n in names if not n.startswith('.')
-            and os.path.isdir(long_path(os.path.join(lib_dir, n, FLOW_SUB)))]
+    """归档库里有银行流水的人员 / 企业文件夹。"""
+    from .layout import folders
+    return folders(lib_dir)
 
 
 def resolve_side(lib_dir, items):

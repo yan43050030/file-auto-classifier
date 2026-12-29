@@ -302,6 +302,11 @@ def _read_sheets_uncached(file_bytes: bytes, filename: str = "") -> tuple[list[t
         df.columns = range(df.shape[1])
         sheets.append((str(name), df))
     sheets, gen = drop_generated(sheets)
+    stat = {n: k for n, d in sheets if (k := _copied_stat(d))}
+    if stat and len(stat) == len(sheets):
+        raise ValueError(f"这是整理流水时生成的「{'、'.join(dict.fromkeys(stat.values()))}」，内容在原来的流水文件里都有，没有读取，免得重复；请导入流水文件本身")
+    if stat:
+        sheets, gen = [(n, d) for n, d in sheets if n not in stat], gen + list(stat)
     if gen:
         meta["sheets_generated"] = gen
     return sheets, meta
@@ -313,7 +318,9 @@ def _read_sheets_uncached(file_bytes: bytes, filename: str = "") -> tuple[list[t
 _GEN_SHEET = re.compile(r"^(整理后流水|对手透视|透视数据|透视表)(?:\d+|-.*)?$")
 # 分类工具生成的统计工作簿：工作表名同时有这几张的就是
 _DERIVED_BOOKS = {"账户汇总表": {"账户汇总", "文件情况"}, "人员信息表": {"按人汇总", "逐条明细", "号码反查"},
-                  "人员往来表": {"按账户", "逐笔明细", "依据流水"}}
+                  "人员往来表": {"按账户", "逐笔明细", "依据流水"}, "流水总表": {"流水总表", "包含的账户"},
+                  "共同对手表": {"共同对手", "每人往来"}, "补充调取线索": {"可能没调取的账户", "余额接不上"},
+                  "反馈核对表": {"反馈核对表"}, "资产信息表": {"资产信息表"}}
 
 
 def is_generated_sheet(name: str) -> bool:
@@ -324,6 +331,19 @@ def derived_book(names: list[str]) -> str:
     """分类工具生成的统计表（账户汇总 / 人员信息 / 人员往来）→ 名称；不是返回空。"""
     have = set(names)
     return next((k for k, need in _DERIVED_BOOKS.items() if need <= have), "")
+
+
+def _copied_stat(df: pd.DataFrame) -> str:
+    """生成的统计表被单独另存、改了工作表名：按内容认（透视表的「(全部)」筛选格、流水总表特有的列）→ 名称；不是返回空。"""
+    head = df.head(8)
+    if (head == "(全部)").sum().sum() >= 2:
+        return "透视表"
+    for row in head.values.tolist():
+        if any("只是帮着先看哪几笔" in x or x.startswith("收入、支出不含理财证券定期") for x in row):
+            return "透视表-概览"
+        if {"人员", "本方账户", "收付", "提示", "来源文件", "行号"} <= set(row):
+            return "流水总表"
+    return ""
 
 
 def _is_flow_sheet(df: pd.DataFrame) -> bool:
@@ -1058,6 +1078,8 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
     res = ParseResult()
     sheets, meta = read_sheets(file_bytes, filename)
     res.meta.update(meta)
+    if not sheets and meta.get("sheets_generated"):
+        raise ValueError(f"文件里只有整理流水时生成的「{'、'.join(meta['sheets_generated'])}」，内容在原来的流水文件里都有，没有读取，免得重复")
     if not sheets or all(df.empty for _, df in sheets):
         raise ValueError("文件里没有读到任何表格内容")
 

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCombo
                                QAbstractItemView, QHeaderView, QTextBrowser, QScrollArea,
                                QTabWidget)
 
+from . import layout
 from .gui_style import TEXT_SEC, CARD_BG, BORDER
 from .gui_mapping import MappingDialog
 
@@ -332,7 +333,7 @@ class ViewerMixin:
             self.cmb_fv_person.addItem(f'👥 {g["name"]}', GROUP + g['name'])
         n_group = self.cmb_fv_person.count()
         for n in FV.people_with_flows(lib) if lib else []:
-            self.cmb_fv_person.addItem(n, os.path.join(lib, n))
+            self.cmb_fv_person.addItem(n, layout.dir_of(lib, n))
         if cur:
             i = self.cmb_fv_person.findData(cur)
             if i >= 0:
@@ -544,7 +545,7 @@ class ViewerMixin:
         for f in folders:
             accts = [{'bank': a.get('银行', ''), 'name': a.get('户名', ''), 'account': a.get('账号', ''), 'card': a.get('卡号', ''),
                       'count': (a.get('笔数') or '0').split('.')[0]}
-                     for a in summary_accounts(os.path.join(lib, f, '银行流水')) if a.get('情况') == '有流水' and (a.get('账号') or a.get('卡号'))]
+                     for a in summary_accounts(layout.flow_dir(layout.dir_of(lib, f))) if a.get('情况') == '有流水' and (a.get('账号') or a.get('卡号'))]
             name = FV.person_name(f)
             people.append((f, name, accts, '、'.join(list((index.all if index else {}).get(plain_name(name)) or {})[:3])))
         cur = self.cmb_fv_person.currentData() or ''
@@ -677,7 +678,7 @@ class ViewerMixin:
         d = self.cmb_fv_person.currentData()
         if not d or d.startswith(GROUP):
             return
-        flow = os.path.join(d, '银行流水')
+        flow = layout.flow_dir(d)
         try:
             fs = [f for f in os.listdir(flow) if f.startswith('账户汇总_') and f.endswith('.xlsx')]
         except OSError:
@@ -687,7 +688,7 @@ class ViewerMixin:
         else:
             from PySide6.QtWidgets import QMessageBox
             QMessageBox.information(self, '账户汇总表', '这个人还没有账户汇总表。'
-                                    '在「材料归档」页右边点「🏦 清洗银行流水」,或「🩺 体检 / 补做」补做。')
+                                    '在「材料归档」页右边点「🏦 清洗银行流水」,或「🩺 整理已有文件夹」补做。')
 
     # ---------- 纠正认列(列映射模板) ----------
 
@@ -700,7 +701,7 @@ class ViewerMixin:
         if not path:
             d = self.cmb_fv_person.currentData() or ''
             d = d if d and not d.startswith(GROUP) else self.txt_lib.text().strip()
-            start = os.path.join(d, '银行流水') if d and os.path.isdir(os.path.join(d, '银行流水')) else (d or '')
+            start = layout.flow_dir(d) if d and os.path.isdir(layout.flow_dir(d)) else (d or '')
             path, _f = QFileDialog.getOpenFileName(self, '选要纠正认列的流水文件', start,
                                                    '表格 (*.xlsx *.xls *.csv *.txt *.htm *.html *.et);;所有文件 (*)')
         if not path:
@@ -969,9 +970,9 @@ class ViewerMixin:
 
     def _ip_accounts(self, who):
         lib = self._ip_lib or ''
-        d = os.path.join(lib, who)
+        d = layout.dir_of(lib, who)
         self.ip_acct_model.set_rows([])
-        if not os.path.isdir(os.path.join(d, '银行流水')):
+        if not os.path.isdir(layout.flow_dir(d)):
             return
         self._ip_seq += 1
         seq = self._ip_seq
@@ -979,7 +980,7 @@ class ViewerMixin:
         def work():
             from . import accounts as A
             try:
-                r = A.summarize(A.flow_files(os.path.join(d, A.FLOW_SUB)), who_name=who.split('_')[0])
+                r = A.summarize(A.flow_files(layout.flow_dir(d)), who_name=who.split('_')[0])
                 rows = [[a.get('bank', ''), a.get('account', ''), a.get('card', ''), a.get('status', ''),
                          f'{a.get("first", "")} ~ {a.get("last", "")}' if a.get('first') else '',
                          a.get('count', '') or '', _money(a.get('in')), _money(a.get('out')),
@@ -1002,7 +1003,7 @@ class ViewerMixin:
         else:
             from PySide6.QtWidgets import QMessageBox
             QMessageBox.information(self, '人员信息表', '归档库里还没有《人员信息表.xlsx》。'
-                                    '归档时会自动生成,也可以在「🩺 体检 / 补做」里单独重做。')
+                                    '归档时会自动生成,也可以在「🩺 整理已有文件夹」里单独重做。')
 
     def _ip_open_folder(self):
         r = self._ip_current()
@@ -1062,6 +1063,6 @@ def _person_dir_of(path, lib):
         if parent == p:
             return ''
         if os.path.normcase(parent) == lib:
-            return p if parts and parts[-1] == '银行流水' else ''
+            return p if parts and parts[-1] == '银行流水' or layout.in_place(lib) else ''
         parts.append(os.path.basename(p))
         p = parent

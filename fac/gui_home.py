@@ -338,7 +338,7 @@ class HomeMixin:
         import datetime
         for f in logs[:8]:
             name = os.path.basename(f)[len('分类日志_'):-4]
-            kind = '体检 / 补做' if name.startswith('体检') else '归档'
+            kind = '整理已有文件夹' if name.startswith('体检') else '归档'
             t = datetime.datetime.fromtimestamp(os.path.getmtime(f)).strftime('%Y-%m-%d %H:%M')
             it = QListWidgetItem(f'{t}   {kind}')
             it.setData(Qt.UserRole, f)
