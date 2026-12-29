@@ -30,6 +30,7 @@ _NOISE = re.compile(r"序号|^编号$|查询|来源文件|原表|页码|行号|�
                     r"合并说明|两份不一致|可能是同一笔|^[a-z_]+$")
 _OWN = re.compile(r"^(本方|我方|查询|主体|客户|开户|账户|账号|帐号|卡号|户名|交易卡号|交易账号|交易户名|证件)")
 _SENSITIVE = re.compile(r"户名|姓名|名称|账号|帐号|卡号|证件|身份证|电话|手机|网点|机构")
+_ORG = re.compile(r"公司|商行|商店|超市|中心|银行|支行|分行|医院|学校|酒店|饭店|工厂|集团|合作社|事务所|经营部")
 _SERIAL = re.compile(r"流水号|交易单号|交易参考号|交易唯一")
 
 
@@ -102,7 +103,7 @@ def same_name(a: str, b: str) -> bool:
     if _mask_fit(x, y):
         return True
     s, l = sorted((x, y), key=len)
-    return len(s) >= 4 and s in l
+    return s in l and (len(s) >= 4 or len(s) == 3 and bool(_ORG.search(l)))
 
 
 def same_number(a: str, b: str) -> bool:
@@ -140,7 +141,7 @@ def _serial_ok(rows: list[dict]):
 
 
 def _judge(a: _K, b: _K) -> Optional[tuple]:
-    """→ (把握顺序, 时刻差) 是同一笔；("maybe",) 拿不准；None 不是。日期和金额已经相同。"""
+    """→ (把握顺序, 时刻差) 是同一笔；("maybe",) 拿不准，("balance",) 余额也相同但对方不同；None 不是。日期和金额已经相同。"""
     if a.ser and b.ser and a.ser & b.ser:
         return 0, 0
     gap = _gap(a.t, b.t)
@@ -155,7 +156,7 @@ def _judge(a: _K, b: _K) -> Optional[tuple]:
         if not clash:
             return 2, gap or 0
         if gap is None:
-            return ("maybe",)
+            return ("balance",)
         return (3, gap) if gap <= 300 else None
     if gap is not None and gap > 60 or acct_clash:
         return None
@@ -169,7 +170,10 @@ def _judge(a: _K, b: _K) -> Optional[tuple]:
 
 
 def match(xs: list[dict], ys: list[dict]) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
-    """两份记录配对 → (同一笔 [(x 下标, y 下标)], 可能是同一笔 [...])。都是一对一。"""
+    """两份记录配对 → (同一笔 [(x 下标, y 下标)], 可能是同一笔 [...])。都是一对一。
+
+    余额都对得上、只是对方写得不同的，偶尔一两笔拿不准；有 3 笔以上（余额各不相同）就是两家写法不同，算同一笔，对方不一致由 merge 标出。
+    """
     ok_x, ok_y = _serial_ok(xs), _serial_ok(ys)
     left: dict = defaultdict(list)
     for i, r in enumerate(xs):
@@ -180,7 +184,7 @@ def match(xs: list[dict], ys: list[dict]) -> tuple[list[tuple[int, int]], list[t
         k = _K(j, r, ok_y)
         if k.bucket in left:
             right[k.bucket].append(k)
-    same, maybe = [], []
+    same, maybe, by_bal = [], [], []
     for b, rs in right.items():
         ls = left[b]
         if len(ls) * len(rs) > 10_000:                      # 同一天上百笔同额：先把逐项都相同的配掉
@@ -195,18 +199,19 @@ def match(xs: list[dict], ys: list[dict]) -> tuple[list[tuple[int, int]], list[t
                 if len(v) == 2:
                     sure.append((v, key, x.i, y.i))
                 elif not (x.src and x.src == y.src):
-                    unsure.append((key, x.i, y.i))
+                    unsure.append((v[0] != "balance", key, x.i, y.i, x.bal))
         ux, uy = set(), set()
         for _, _, i, j in sorted(sure):
             if i not in ux and j not in uy:
                 ux.add(i)
                 uy.add(j)
                 same.append((i, j))
-        for _, i, j in sorted(unsure):
+        for other, _, i, j, bal in sorted(unsure):
             if i not in ux and j not in uy:
                 ux.add(i)
                 uy.add(j)
-                maybe.append((i, j))
+                (maybe if other else by_bal).append((i, j) if other else (i, j, bal))
+    (same if len({b for *_, b in by_bal}) >= 3 else maybe).extend((i, j) for i, j, _ in by_bal)
     return same, maybe
 
 
@@ -345,6 +350,7 @@ def merge(versions: Iterable[dict]) -> dict:
     seen = _values(out) | {canon(v) for v in raw.values()}
     others: dict[str, dict] = {}
     std = {canon(out.get(f)) for f in FIELDS}
+    told = {canon(v.get(f)) for v in vs for f in FIELDS}               # 标准字段里已经比过、说明过的
     for v in vs:
         mine = {k: x for k, x in (v.get("raw") or {}).items() if not _kind(k)[0] and canon(x) and canon(x) not in std}
         if mine:
@@ -359,10 +365,10 @@ def merge(versions: Iterable[dict]) -> dict:
             seen.add(c)
             if not cur:
                 raw[k] = x
-                if not own and not serial:
+                if not own and not serial and c not in told:
                     filled.append({"field": k, "value": str(x), "src": src})
                 continue
-            if sens and not own and not (same_name(cur, c) or same_number(cur, c)):
+            if sens and not own and c not in told and not (same_name(cur, c) or same_number(cur, c)):
                 clashes.append({"field": k, "values": [{"value": str(raw[k]), "src": main.get("src") or ""}, {"value": str(x), "src": src}]})
             n, key = 2, f"{k}（另一份）"
             while key in raw:
