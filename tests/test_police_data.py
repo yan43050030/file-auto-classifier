@@ -126,3 +126,12 @@ def test_people_table_and_profile(tmp_path):
 def test_header_words_are_not_people():
     from fac.claim import _good_name
     assert _good_name('性别') == '' and _good_name('王小芳') == '王小芳'
+
+
+def test_card_number_is_not_a_holder_name(tmp_path):
+    from fac.accounts import summarize
+    p, card = tmp_path / '光大银行交易流水.xlsx', '6226620000000000019'
+    book(p, {'交易流水': [['查询对象名称', '本方账号', '本方卡号', '借贷标志', '交易金额', '交易余额', '交易时间', '交易对方名称'],
+                      [card, card, card, '进', '100', '100', '20240101100000', '李大明'], [card, card, card, '出', '30', '70', '20240102100000', '李大明']]})
+    accts = summarize([str(p)], who_name='王小芳')['accounts']
+    assert [(a['name'], a['bank']) for a in accts] == [('王小芳', '光大银行')]

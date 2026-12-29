@@ -491,11 +491,24 @@ def _insert_cols(ws, pos, titles, rows):
             ws.freeze_panes = f'{L(a + k)}{b}'
 
 
+def _drop_number_names(res):
+    """按卡号查询的反馈,「查询对象名称」写的就是卡号:不是户名,当没写。"""
+    num = re.compile(r'[\d*\s_-]{8,}')
+    for o in res.meta.get('own_accounts') or []:
+        if num.fullmatch(o.get('name') or ''):
+            o['name'] = ''
+    for r in res.records:
+        if num.fullmatch(r.get('own_name') or ''):
+            r['own_name'] = ''
+
+
 def fill_own(res, name, book_res=None):
     """表里没有本方账号列的:用表头上面写的、同一文件账户信息表里唯一的账户、文件名里的卡号账号,
     补进识别结果。这样账户汇总、透视表、数据包和整理页说的是同一个账户。"""
     from .accounts import _bank_of
     from .flowcore import statement_parser as SP
+    if res:
+        _drop_number_names(res)
     if not res or any(r.get('own_account') or r.get('own_card') for r in res.records):
         return
     kv = {k: (v.get('value') if isinstance(v, dict) else v)

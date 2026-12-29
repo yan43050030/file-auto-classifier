@@ -314,9 +314,9 @@ def name_from_file(filename: str) -> tuple[str, str]:
     寄递、外卖常是「姓名 + 资料名」。
     """
     stem = re.sub(r"\.\w+$", "", (filename or "").replace("\\", "/").split("/")[-1])
-    m = re.search(r"(?:^|[-_ ])([\u4e00-\u9fa5·]{2,15})[-_ ]([1-9]\d{13,20}[\dXx])(?:$|[-_ (（])", stem)
-    if m and not re.search(r"银行|平台|查询", m[1]):
-        return m[1], clean_id(m[2]) if len(m[2]) in (15, 18) else ""     # 位数不对的号码不拿来认人
+    for m in re.finditer(r"(?:^|(?<=[-_ ]))([\u4e00-\u9fa5·]{2,15})[-_ ]([1-9]\d{13,20}[\dXx])(?=$|[-_ (（])", stem):
+        if not re.search(r"银行|平台|查询", m[1]):
+            return m[1], clean_id(m[2]) if len(m[2]) in (15, 18) else ""     # 位数不对的号码不拿来认人
     if _DOC_WORDS.search(stem) and "_" not in stem:
         left = [x for x in re.split(r"[-\s()（）\d]+", _DOC_WORDS.sub(" ", stem)) if re.fullmatch(r"[\u4e00-\u9fa5·]{2,4}", x)]
         return (left[0], "") if len(left) == 1 else ("", "")
@@ -324,7 +324,7 @@ def name_from_file(filename: str) -> tuple[str, str]:
     if len(parts) < 3:
         return "", ""
     name, code = parts[0].strip(), clean_id(parts[1])
-    if name.startswith("【") or re.search(r"\d{5,}|编码|代码|单号|卡号|签购单|号$", name) or not re.search(r"[\u4e00-\u9fa5A-Za-z]", name):
+    if name.startswith("【") or re.search(r"^.{2,8}银行$|\d{5,}|编码|代码|单号|卡号|签购单|号$", name) or not re.search(r"[\u4e00-\u9fa5A-Za-z]", name):
         return "", ""
     return name, code if re.fullmatch(r"[0-9A-Z\-]{8,20}", code) and not re.fullmatch(r"1\d{10}", code) else ""
 
