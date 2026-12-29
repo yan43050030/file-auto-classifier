@@ -55,9 +55,10 @@ def _person(out):
 
 def test_several_sets_in_one_folder(tmp_path):
     src = tmp_path / '案件材料'
+    house = _xlsx(HOUSE)                       # 只存一次:xlsx 里写着保存时间,存两次跨了秒就不是一字不差的同一份
     for i, files in enumerate([
-            {'张三_户籍.txt': HUJI, '张三_房产.xlsx': _xlsx(HOUSE)},
-            {'户籍信息_张三.txt': HUJI, '张三_房产.xlsx': _xlsx(HOUSE)},               # 改名的完全相同 + 同名同内容
+            {'张三_户籍.txt': HUJI, '张三_房产.xlsx': house},
+            {'户籍信息_张三.txt': HUJI, '张三_房产.xlsx': house},               # 改名的完全相同 + 同名同内容
             {'张三_房产(已标注).xlsx': _xlsx(HOUSE, marked=True)},                    # 内容相同,加了颜色批注
             {'张三_车辆.txt': '张三 名下车辆:某A12345 小型轿车 2020 年登记'.encode('utf-8')}], 1):
         d = src / f'第{i}套'
