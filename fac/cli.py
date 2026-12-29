@@ -327,7 +327,7 @@ def main(argv=None):
             for a, b in pl['renames']:
                 print(f'  文件夹补全:{a} → {b}')
             for it in pl['items']:
-                print(f'  [{"x" if it["on"] else " "}] {it["rel"]} → {it["folder"]}({it["kind"]},{it["basis"]})'
+                print(f'  [{"x" if it["on"] else " "}] {it["rel"]} → {it["newname"] if it["action"] == "name" else it["folder"]}({it["kind"]},{it["basis"]})'
                       + (f' 要核对:{it["why"]}' if it['why'] else ''))
             for x in pl['left']:
                 print(f'  留在未分类:{x["rel"]}({x["why"]})')

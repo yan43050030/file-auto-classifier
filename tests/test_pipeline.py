@@ -72,7 +72,7 @@ def test_unit_prefix_mode(tmp_path):
     opts = JobOptions([str(src)], str(out), Roster.from_text(ROSTER),
                       unit_mode='prefix')
     run(opts)
-    assert (out / f'张三_{ID_A}' / '【公安局反馈】张三_户籍.txt').exists()
+    assert (out / f'张三_{ID_A}' / '张三_户籍.txt').exists()
 
 
 def test_unit_none_mode(tmp_path):
@@ -329,9 +329,9 @@ def test_messy_extracted_folder_is_tidied_with_backup(tmp_path):
                                intelligent=False, unit_mode='category', short_names=True))
     zs, ls = out / '张三', out / '李四'
     # 来源单位取自路径里的来源文件夹;人名可以在上层文件夹里
-    assert (zs / '银行流水' / '【建设银行反馈】交易流水_张三.xlsx').is_file()
+    assert (zs / '银行流水' / '【建设银行】交易流水_张三.xlsx').is_file()
     assert (zs / '银行流水' / '【工商银行】查询结果_张三.xlsx').is_file()
-    assert list((ls / '其他数据').glob('【某某查询结果】*户籍*'))
+    assert [f.name[0] for f in (ls / '其他数据').glob('*户籍*')] == ['户']        # 「某某查询结果」不是来源
     assert not (out / '未分类').exists()
     # 原文件按原结构备份,原处只剩结果目录和备份
     bk = [d for d in src.iterdir() if d.name.startswith('原文件备份_')]
@@ -422,5 +422,5 @@ def test_archive_name_not_like_unit_not_prefixed(tmp_path):
     names = {p.name for p in out.rglob('*.txt') if not p.name.startswith('分类日志')}
     assert '张三_户籍.txt' in names, names
     assert '【工商银行】张三_流水.txt' in names, names
-    assert '【建设银行反馈】李四_流水.txt' in names, names
+    assert '【建设银行】李四_流水.txt' in names, names
     assert not any('台账' in n for n in names), names

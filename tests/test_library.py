@@ -84,7 +84,7 @@ def test_multiple_archives_one_folder_by_category(tmp_path):
     assert files_under(person) == sorted([
         os.path.join('银行流水', '【建设银行】张三_查询结果.xlsx'),
         os.path.join('银行流水', '【建设银行】张三_开户信息.txt'),
-        os.path.join('其他数据', '【房产中心】张三_房产信息.txt'),
+        os.path.join('其他数据', '张三_房产信息.txt'),
         os.path.join('疑似空值', '【工商银行】张三_回函.txt'),
     ])
     # 不再按压缩包在顶层或人员下建单位文件夹
@@ -205,10 +205,9 @@ def test_bank_files_go_to_bank_folder_and_pboc_never_empty(tmp_path):
         out, f'张三,{ID}', empty_detect=True)
     person = out / f'张三_{ID}'
     assert sorted(os.listdir(person / '银行流水')) == [
-        '【第一批反馈】张三_人民银行账户信息.xlsx', '【第一批反馈】张三_农业银行交易.xlsx',
-        '【第一批反馈】张三_工商银行.xlsx']
+        '张三_人民银行账户信息.xlsx', '张三_农业银行交易.xlsx', '张三_工商银行.xlsx']
     assert sorted(os.listdir(person / '其他数据')) == [
-        '【第一批反馈】张三_公安部出入境记录信息.txt', '【第一批反馈】张三_铁路总公司票面信息.txt']
+        '张三_公安部出入境记录信息.txt', '张三_铁路总公司票面信息.txt']
     assert not (person / '疑似空值').exists()
 
 
@@ -267,7 +266,7 @@ def test_user_scenario_batches_marks_and_full_reimport(tmp_path):
     folders = sorted(p.name for p in out.iterdir() if p.is_dir())
     assert len(folders) == 5 and f'赵六_{ids["赵六"]}_重点人员' in folders   # 没有分家
     assert sorted(p.name for p in (out / f'赵六_{ids["赵六"]}_重点人员').rglob('*.txt')) == \
-        ['【第1批_公安户籍】赵六_人口和户籍信息.txt', '【第3批_铁路】赵六_铁路总公司票面信息.txt']
+        ['赵六_人口和户籍信息.txt', '赵六_铁路总公司票面信息.txt']
     for p, t in snapshot.items():                            # 标记过的文件一个没动
         assert p.exists() and p.stat().st_mtime == t, p
     material = [p for p in out.rglob('*.xlsx') if p.parent != out]

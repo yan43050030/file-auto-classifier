@@ -12,6 +12,7 @@ import tempfile
 import datetime
 import traceback
 
+from .unitlabel import label_of as source_label
 from .util import unique_path, safe_folder_name, long_path, delete_to_trash, sha1_of, retry_io
 from .password import PasswordManager, load_password_candidates
 from .idcard import find_content_ids, find_ids, tidy_name_ids
@@ -149,7 +150,7 @@ def _looks_like_person(part):
                 or re.search(r'\d{15,18}', part))
 
 
-# 来源单位名里常见的机构字样:有这些才把压缩包 / 文件夹名当成【单位】加在文件名前面
+# 来源单位名里常见的机构字样(文件名前面写什么来源见 unitlabel)
 _UNIT_WORD = re.compile(r'单位|局|厅|委|院|所|署|队|站|中心|公司|集团|行|社|保险|证券|基金|平台|支付|'
                         r'反馈|回函|回复|回执|协查|调证|调取结果|查询结果')
 
@@ -160,17 +161,6 @@ def _unit_like(s):
         return False
     from .doctype import _source_says
     return bool(_source_says(s) or _UNIT_WORD.search(s))
-
-
-def _label_unit(unit, rel_dir=''):
-    """文件名前面加的【单位】:压缩包名像来源单位就用它;不像(「台账」之类)就看压缩包里的文件夹,
-    哪一层写着银行、某某局就用哪层;都不像就不加前缀。
-    (归档记录、反馈核对表里的来源单位仍记压缩包名,和以前导入的对得上。)"""
-    parts = [unit] + [x for x in re.split(r'[\\/]+', rel_dir or '') if x and x != '.']
-    for x in parts:
-        if _unit_like(x):
-            return x
-    return ''
 
 
 def _unit_from_path(parts, root_name):
@@ -391,7 +381,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         folder = lib.resolve(folder)
         name, label, date = _target_name(fname, unit, folder, opts, label_of.get(src, unit))
         if opts.unit_mode == 'subfolder':
-            label = label or unit
+            label = (shorten_unit(unit) if opts.short_names else '') or unit      # 子文件夹要有个名字,仍用压缩包名
         cat = ''
         if opts.unit_mode == 'category':
             if folder in SPECIAL_FOLDERS:
@@ -618,7 +608,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                     fp = os.path.join(root, f)
                     all_files.append((fp, f, unit))
                     ctx_of[fp] = ' '.join(x for x in (rel_dir if rel_dir != '.' else '', unit) if x)
-                    label_of[fp] = _label_unit(unit, rel_dir)
+                    label_of[fp] = source_label(unit, rel_dir)
                     dir_of[fp] = rel_dir if rel_dir != '.' else ''
         if n_junk:
             tee(f'压缩包里有 {n_junk} 个系统 / 临时文件(__MACOSX、Thumbs.db 等),已跳过。')
@@ -628,7 +618,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             all_files.append((fp, os.path.basename(fp), unit))
             ctx_of[fp] = ' '.join(x for x in (ctx, unit) if x)
             dir_of[fp] = ctx or ''
-            label_of[fp] = _label_unit(unit, os.path.relpath(os.path.dirname(fp), root))
+            label_of[fp] = source_label('', os.path.join(os.path.basename(root), os.path.relpath(os.path.dirname(fp), root)))
             loose_root[fp] = root
 
         # 文件名里写得不规整的证号先整理好(带空格、和日期连着、错一位……),后面各步按整理后的名字认;
@@ -1328,7 +1318,7 @@ def _target_name(fname, unit, folder, opts, label_unit=None):
 
     开启精简:「【精简单位】信息_姓名_证号.ext」;单位精简后为空就不加前缀。
     未开启:原样「【单位】原文件名」(按 unit_mode)。
-    label_unit:文件名前面实际加的单位(见 _label_unit);None 时用 unit。"""
+    label_unit:文件名前面实际加的单位(见 unitlabel);None 时用 unit。"""
     if label_unit is not None:
         unit = label_unit
     label, date = unit or '', ''

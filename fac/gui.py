@@ -1268,7 +1268,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         n_on = sum(1 for it in pl['items'] if it['on'])
         lay.addWidget(self._hint(
             f'重新看了 {pl["scanned"]} 份文件,有 {len(pl["items"])} 份和现在放的不一样,默认勾了 {n_on} 份。勾选的会挪到新位置'
-            '(归档记录和流水原件跟着走),几个人的汇总表按人拆开、原表放「原始反馈」,接着给涉及的人重新清洗流水、更新各种表。'
+            '(归档记录和流水原件跟着走),几个人的汇总表按人拆开、原表放「原始反馈」,文件名前面写着压缩包名的去掉,接着给涉及的人重新清洗流水、更新各种表。'
             '「要核对」里写了原因的请看一眼;不确定的去掉勾选。做完不满意,可以在体检窗口「↩ 退回上次整理」。'))
         if pl['renames']:
             t = '、'.join(f'「{a}」改为「{b}」' for a, b in pl['renames'][:6])
@@ -1279,12 +1279,12 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         t.setHeaderLabels(['文件', '现在在', '放到', '类型', '依据', '要核对'])
         t.setRootIsDecorated(False)
         for it in pl['items']:
-            row = QTreeWidgetItem(t, [os.path.basename(it['rel']), it['from'], ('拆给 ' if it['action'] == 'split' else '') + it['folder'],
+            row = QTreeWidgetItem(t, [os.path.basename(it['rel']), it['from'], ('改名为 ' + it['newname']) if it['action'] == 'name' else ('拆给 ' if it['action'] == 'split' else '') + it['folder'],
                                       it['kind'], it['basis'], it['why']])
             row.setCheckState(0, Qt.Checked if it['on'] else Qt.Unchecked)
             row.setData(0, Qt.UserRole, it['rel'])
             row.setToolTip(0, it['rel'])
-            row.setToolTip(2, it['folder'])
+            row.setToolTip(2, row.text(2))
             row.setToolTip(5, it['why'])
         for j, w in enumerate((250, 130, 210, 90, 150, 230)):
             t.setColumnWidth(j, w)
