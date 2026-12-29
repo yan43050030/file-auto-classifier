@@ -1845,6 +1845,7 @@ def account_from_filename(filename: str) -> str:
 
 _FN_STOP = re.compile(r"流水|明细|交易|账户|账号|银行|对账|账单|查询|反馈|打印|个人|导出|数据|记录|汇总|信息|资料|"
                       r"工作表|附件|副本|新建|微信|支付宝|财付通|整理|调取|调查|复制")
+_BANK_ABBR = {"工行", "农行", "中行", "建行", "交行", "招行", "邮储", "浦发", "光大", "民生", "兴业", "平安", "广发", "华夏", "中信", "浙商", "渤海", "恒丰", "徽商", "农商", "农商行", "农信", "农信社", "城商行"}
 
 
 def name_from_filename(filename: str) -> str:
@@ -1853,7 +1854,7 @@ def name_from_filename(filename: str) -> str:
     stem = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", filename or "")
     stem = re.sub(r"^.*[\\/]", "", stem)
     for tok in re.split(r"[_\-\s（）()·.,，、+]+|\d+", stem):
-        if 2 <= len(tok) <= 4 and re.fullmatch(r"[\u4e00-\u9fa5]+", tok) and not _FN_STOP.search(tok) \
+        if 2 <= len(tok) <= 4 and re.fullmatch(r"[\u4e00-\u9fa5]+", tok) and tok not in _BANK_ABBR and not _FN_STOP.search(tok) \
                 and R.is_person_name(tok):
             return tok
     return ""
