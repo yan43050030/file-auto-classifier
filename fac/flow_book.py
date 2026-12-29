@@ -301,8 +301,9 @@ def safe_name(s):
 
 def write_person(person_dir, data, log=print, index=None):
     """一个人的流水总表。没有流水时去掉旧的。"""
+    from .layout import flow_dir
     folder = os.path.basename(os.path.normpath(person_dir))
-    path = os.path.join(person_dir, FLOW_SUB, f'{BOOK_PREFIX}{safe_name(data.get("name") or folder)}.xlsx')
+    path = os.path.join(flow_dir(person_dir), f'{BOOK_PREFIX}{safe_name(data.get("name") or folder)}.xlsx')
     if not data['records']:
         return ''
     try:
@@ -355,14 +356,12 @@ def group_path(lib, name):
 
 def _find_folder(lib, folder):
     """组合里记的人员文件夹;后来改过名的按证号、姓名找。"""
+    from . import layout
     from .library import _code_key, parse_folder
-    if os.path.isdir(long_path(os.path.join(lib, folder))):
+    if os.path.isdir(long_path(layout.dir_of(lib, folder))):
         return folder
     name, code = parse_folder(folder)
-    try:
-        dirs = [d for d in os.listdir(long_path(lib)) if os.path.isdir(long_path(os.path.join(lib, d, FLOW_SUB)))]
-    except OSError:
-        return ''
+    dirs = layout.folders(lib)
     same = [d for d in dirs if code and _code_key(*parse_folder(d)) == _code_key(name, code)] or \
         [d for d in dirs if name and not code and parse_folder(d)[0] == name]
     return same[0] if len(same) == 1 else ''
@@ -371,13 +370,14 @@ def _find_folder(lib, folder):
 def load_members(lib, members, load=None, cancel=None):
     """→ (merge 要的列表, 找不到的人员文件夹)。load(文件夹) 给了就用它(已经读过的不重读)。"""
     from . import flow_view as FV
+    from . import layout
     out, lost = [], []
     for m in members:
         f = _find_folder(lib, m['folder'])
         if not f:
             lost.append(m['folder'])
             continue
-        data = load(f) if load else FV.load_person(os.path.join(lib, f), cancel=cancel)
+        data = load(f) if load else FV.load_person(layout.dir_of(lib, f), cancel=cancel)
         if data:
             out.append((f, data, set(m['accounts']) or None))
     return out, lost

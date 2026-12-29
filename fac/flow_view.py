@@ -20,32 +20,32 @@ class _P:
 
 
 def person_name(person_dir):
+    from .layout import holder_name, in_place
     base = os.path.basename(os.path.normpath(person_dir))
+    if os.path.isabs(person_dir) and (in_place(person_dir) or in_place(os.path.dirname(os.path.normpath(person_dir)))):
+        return holder_name(person_dir) or base
     return base.split('_')[0] if '_' in base else base
 
 
 def people_with_flows(lib):
-    """归档库里有「银行流水」的人员 / 企业文件夹名。"""
-    try:
-        names = sorted(os.listdir(lib))
-    except OSError:
-        return []
-    from .library import SPECIAL_FOLDERS
-    return [n for n in names if n not in SPECIAL_FOLDERS and not n.startswith('.')
-            and os.path.isdir(os.path.join(lib, n, A.FLOW_SUB))]
+    """归档库里有银行流水的人员 / 企业文件夹名。"""
+    from .layout import folders
+    return folders(lib)
 
 
 def load_person(person_dir, cancel=None, step=None):
     """→ {'name', 'records': [...], 'accounts': [...], 'suspicious': [...], 'sus_counts': {...},
           'files': [...], 'total': {...}}。records 已跨文件去重,按日期时间排好。"""
     from .flowcore import quick_tools as QT
-    flow_dir = os.path.join(person_dir, A.FLOW_SUB)
+    from .layout import flow_dir as _fd, holder_name, in_place
+    flow_dir = _fd(person_dir)
     who = person_name(person_dir)
     paths = A.flow_files(flow_dir) if os.path.isdir(flow_dir) else []
     if not paths:
         return {'name': who, 'records': [], 'accounts': [], 'suspicious': [], 'sus_counts': {},
                 'files': [], 'total': {}, 'facts': {}}
-    r = A.summarize(paths, who_name=who, step=step, cancel=cancel, person_dir=person_dir)
+    mine = in_place(os.path.dirname(os.path.normpath(person_dir))) or in_place(person_dir)
+    r = A.summarize(paths, who_name=holder_name(person_dir) if mine else who, step=step, cancel=cancel, person_dir=person_dir)
     views = []
     for path in r['flow_paths']:
         v = r['parsed_by_path'].get(path)

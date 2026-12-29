@@ -964,7 +964,7 @@ def test_claim_unclassified_review_and_move(win, app, tmp_path, monkeypatch):
     monkeypatch.setattr(win, '_on_accounts_done', lambda path, res: done.update(res))
     win._claim_unclassified()
     _wait(app, lambda: done, 60)
-    assert seen['n'] == 3 and done['kind'] == 'claim' and done['moved'] == 2
+    assert seen['n'] == 3 and done['kind'] == 'checkup' and done['moved'] == 2
     flow = lib / '张三_110101199001012336' / '银行流水'
     assert (flow / '开户信息.xlsx').is_file() and (flow / '建行.xlsx').is_file()
     assert (unc / '农行.csv').is_file()
@@ -1003,13 +1003,14 @@ def test_checkup_window_fix_and_extract(win, app, tmp_path, monkeypatch):
           and win._fix_scan is not None and not [k for k in win._fix_checks if k != 'claim'])
     assert not [k for k in win._fix_checks if k != 'claim'], list(win._fix_checks)
     assert (lib / '人员信息表.xlsx').is_file() and 'extract' in win._fix_ok
-    # 手工整理的文件夹:当作材料归档
+    # 自己分好的文件夹:就地整理,也可以改按软件的规则重新归档
     plain = tmp_path / '乱放的材料'
     (plain / '张三').mkdir(parents=True)
     (plain / '张三' / '说明.txt').write_text('x', encoding='utf-8')
     win._task_drop(str(plain))
     _wait(app, lambda: win._fix_scan and win._fix_scan.get('input') == str(plain))
-    assert win._fix_scan['kind'] == 'material' and win.btn_fix_run.text().endswith('当作材料归档')
+    assert win._fix_scan['kind'] == 'folder' and not win.btn_fix_again.isHidden()
+    assert '不搬动' in win.lbl_fix.text() and (plain / '张三' / '说明.txt').is_file()
     assert not win.inputs                                    # 体检窗口开着:拖进来是体检它,不是加材料
     # 单独重新生成人员信息表
     win.txt_fix.setText(str(lib))

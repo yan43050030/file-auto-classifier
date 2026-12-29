@@ -286,7 +286,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         self._pages.addWidget(self._build_settings_page())  # 2 设置
         self._pages.addWidget(self._build_flow_page())   # 3 流水查看
         self._pages.addWidget(self._build_info_page())   # 4 人员信息
-        # 体检 / 补做(同步、清洗银行流水、人员信息表这些单项操作也在里面)
+        # 整理已有文件夹(同步、清洗银行流水、人员信息表这些单项操作也在里面)
         self._build_fix_dialog()
 
         # ── 底部:开始 / 取消 / 进度 + 上次结果 + 详细日志(可展开) ──
@@ -306,7 +306,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         self.btn_defer.setToolTip('等不及了:2 万笔以上(或 3 MB 以上)的大流水先不整理 ——\n'
                                   '正在整理的停下、文件恢复原样,还没开始的和后面再遇到的都不做,其余照常做完。\n'
                                   '搁置的记在归档库的待整理清单里:以后在「工作台」卡片「跳过的大流水」\n'
-                                  '或「🩺 体检 / 补做」里点一下就接着整理。账户汇总照常把它们算进去。')
+                                  '或「🩺 整理已有文件夹」里点一下就接着整理。账户汇总照常把它们算进去。')
         self.btn_defer.clicked.connect(self._defer_big)
         self.btn_defer.setVisible(False)
         btn_row.addWidget(self.btn_defer)
@@ -500,7 +500,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         self.btn_accounts.setMenu(m)
         self.btn_between = QPushButton('👥 人员往来…')
         self.btn_between.clicked.connect(self._person_flows)
-        self.btn_fix = QPushButton('🩺 体检 / 补做…')
+        self.btn_fix = QPushButton('🩺 整理已有文件夹…')
         self.btn_fix.setToolTip('看看归档库和归档时的状态是否一致:手动放进来的新材料、没清洗的流水、过期的账户汇总表、'
                                 '人员信息表……列出全部检查项,勾选后一键补做')
         self.btn_fix.clicked.connect(lambda: self._open_fix())
@@ -735,7 +735,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         cb = QCheckBox('大流水先搁置(2 万笔以上只记下来,以后再整理)')
         cb.setChecked(False)
         cb.setToolTip('大流水整理(加整理页、透视表)几万笔要一两分钟一份。勾上后归档时先不整理它们,\n'
-                      '只记进待整理清单,账户汇总照常算进去;以后在「工作台」或「🩺 体检 / 补做」里接着整理。\n'
+                      '只记进待整理清单,账户汇总照常算进去;以后在「工作台」或「🩺 整理已有文件夹」里接着整理。\n'
                       '不勾也可以在处理过程中点「⏸ 大流水先搁置」。')
         self._ck['defer_big'] = cb
         gl.addWidget(cb)
@@ -1198,24 +1198,25 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         if n:
             self.lbl_lib_info.setText(base +
                                       f' · <span style="color:#B45309;">有 {n} 份大流水还没整理'
-                                      f'(点结果栏「整理跳过的大流水」,或「🩺 体检 / 补做」)</span>')
+                                      f'(点结果栏「整理跳过的大流水」,或「🩺 整理已有文件夹」)</span>')
 
     # ---------- 认领未分类 ----------
 
     def _claim_unclassified(self, d=None):
         """读「未分类」里的开户信息和流水,按户名 / 证号 / 卡号认出是谁;先列清单,确认后移过去并清洗。"""
-        from . import claim
+        from . import tidyup
         d = d or self.txt_lib.text().strip()
         unc = os.path.join(d, '未分类') if d else ''
         if not unc or not os.path.isdir(unc):
             QMessageBox.information(self, '认领未分类', f'归档库里没有「未分类」文件夹:\n{d or "(没填)"}')
             return
         self._begin_job()
-        self.lbl_result.setText('正在读「未分类」里的文件……')
+        self.lbl_result.setText('正在重新识别「未分类」里的文件(只出清单,不改动)……')
 
         def work():
             try:
-                pl = claim.plan(d, log=self._log)
+                pl = tidyup.plan(d, log=self._log, progress=self._on_progress, cancel=self._cancel, roster=self._fix_roster(),
+                                 everything=False)
             except Exception as e:
                 self._log(f'读未分类失败: {e}')
                 pl = None
@@ -1223,37 +1224,69 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _claim_review(self, d, pl):
-        from . import claim
+    def _fix_roster(self):
+        return Roster.from_text(self.txt_roster.toPlainText()) if hasattr(self, 'txt_roster') else None
+
+    def _claim_review(self, d, pl, keys=None):
+        """重新识别的清单:确认后才动。keys:体检里一起勾的其他事项(确认后接着做);None = 只认领「未分类」。"""
+        from . import tidyup
         idle = {'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [], 'cancelled': True}
         if pl is None:
             self._on_accounts_done(d, idle)
             return
-        if not pl['items']:
+        only = None
+        if pl['items'] or pl['renames']:
+            only = self._claim_ask(pl)
+            if only is None or (not only and not pl['renames'] and not keys):
+                self._on_accounts_done(d, idle)
+                return
+        elif keys is None:
             self._on_accounts_done(d, idle)
             why = '\n'.join(f'  · {os.path.basename(x["rel"])}:{x["why"]}' for x in pl['left'][:15])
             QMessageBox.information(self, '认领未分类',
                                     f'「未分类」里看了 {pl["scanned"]} 份文件,没有能认出是谁的。'
                                     + (f'\n\n{why}' if why else ''))
             return
-        dlg = self._dialog('认领「未分类」:放到人', 980, 600)
+        summ, tidy = self._flow_opts()
+
+        def work():
+            try:
+                res = tidyup.run(d, keys or set(), the_plan=pl, only=only or set(), summary=summ, tidy=tidy or bool(keys), log=self._log,
+                                 progress=self._on_progress, cancel=self._cancel, monitor=self._flow_mon)
+            except Exception as e:
+                self._log(f'处理失败: {e}')
+                res = {'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [d], 'cancelled': False,
+                       'kind': 'checkup', 'moved': 0}
+            self._ui_call(lambda: self._on_accounts_done(d, res))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _claim_ask(self, pl):
+        """列清单让人勾。返回勾选的相对位置集合;点「取消」返回 None。"""
+        dlg = self._dialog('重新识别:确认后再动', 1080, 640)
         lay = QVBoxLayout(dlg)
+        n_on = sum(1 for it in pl['items'] if it['on'])
         lay.addWidget(self._hint(
-            f'看了「未分类」里 {pl["scanned"]} 份文件。下面勾选的会移到那个人的文件夹里(归档记录跟着更新,'
-            '整理过的流水原件一起挪),移完给这些人重新清洗(账户汇总表、整理页、透视表)。'
-            '开户信息同一人(证号相同,没证号时户名相同)放一个文件夹;流水按账号 / 卡号对上开户信息,'
-            '其次看流水里写的证号、户名;内容认不出的,按文件名里的身份证号。不确定的去掉勾选即可。'))
+            f'重新看了 {pl["scanned"]} 份文件,有 {len(pl["items"])} 份和现在放的不一样,默认勾了 {n_on} 份。勾选的会挪到新位置'
+            '(归档记录和流水原件跟着走),几个人的汇总表按人拆开、原表放「原始反馈」,接着给涉及的人重新清洗流水、更新各种表。'
+            '「要核对」里写了原因的请看一眼;不确定的去掉勾选。做完不满意,可以在体检窗口「↩ 退回上次整理」。'))
+        if pl['renames']:
+            t = '、'.join(f'「{a}」改为「{b}」' for a, b in pl['renames'][:6])
+            h = QLabel(f'<b>补全文件夹名({len(pl["renames"])} 个)</b>:{t}' + (' 等' if len(pl['renames']) > 6 else ''))
+            h.setWordWrap(True)
+            lay.addWidget(h)
         t = self._claim_tree = QTreeWidget()
-        t.setHeaderLabels(['文件', '类型', '认出是谁', '依据', '放到'])
+        t.setHeaderLabels(['文件', '现在在', '放到', '类型', '依据', '要核对'])
         t.setRootIsDecorated(False)
         for it in pl['items']:
-            row = QTreeWidgetItem(t, [os.path.basename(it['rel']), it['kind'],
-                                      it['name'] + (f'({it["id"]})' if it['id'] else ''),
-                                      it['basis'], it['folder']])
-            row.setCheckState(0, Qt.Checked)
+            row = QTreeWidgetItem(t, [os.path.basename(it['rel']), it['from'], ('拆给 ' if it['action'] == 'split' else '') + it['folder'],
+                                      it['kind'], it['basis'], it['why']])
+            row.setCheckState(0, Qt.Checked if it['on'] else Qt.Unchecked)
             row.setData(0, Qt.UserRole, it['rel'])
             row.setToolTip(0, it['rel'])
-        for j, w in enumerate((260, 70, 220, 220, 200)):
+            row.setToolTip(2, it['folder'])
+            row.setToolTip(5, it['why'])
+        for j, w in enumerate((250, 130, 210, 90, 150, 230)):
             t.setColumnWidth(j, w)
         lay.addWidget(t, 1)
         if pl['left']:
@@ -1267,7 +1300,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             lt.setMaximumHeight(150)
             lay.addWidget(lt)
         box = QDialogButtonBox()
-        ok = box.addButton('移过去并清洗', QDialogButtonBox.AcceptRole)
+        ok = box.addButton('按勾选的处理', QDialogButtonBox.AcceptRole)
         box.addButton('取消', QDialogButtonBox.RejectRole)
         ok.setDefault(True)
         box.accepted.connect(dlg.accept)
@@ -1275,26 +1308,9 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         lay.addWidget(box)
         self._claim_dlg = dlg
         if dlg.exec() != QDialog.Accepted:
-            self._on_accounts_done(d, idle)
-            return
-        only = {t.topLevelItem(i).data(0, Qt.UserRole) for i in range(t.topLevelItemCount())
+            return None
+        return {t.topLevelItem(i).data(0, Qt.UserRole) for i in range(t.topLevelItemCount())
                 if t.topLevelItem(i).checkState(0) == Qt.Checked}
-        if not only:
-            self._on_accounts_done(d, idle)
-            return
-        summ, tidy = self._flow_opts()
-
-        def work():
-            try:
-                res = claim.run(d, summary=summ, tidy=tidy, log=self._log, progress=self._on_progress,
-                                cancel=self._cancel, monitor=self._flow_mon, only=only, the_plan=pl)
-            except Exception as e:
-                self._log(f'认领失败: {e}')
-                res = {'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [d], 'cancelled': False,
-                       'kind': 'claim', 'moved': 0}
-            self._ui_call(lambda: self._on_accounts_done(d, res))
-
-        threading.Thread(target=work, daemon=True).start()
 
     def _accounts_pending(self):
         """只整理待整理清单里的大流水(上次跳过 / 没整理成的),别的流水不动。"""
@@ -1489,7 +1505,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         self.btn_defer.setEnabled(False)
         self.btn_defer.setText('⏸ 已搁置大流水')
         self._log(f'[提示] 大流水先搁置:{n} 份正在等 / 正在整理的停下,后面再遇到的也不整理;'
-                  '其余照常做完。以后在「工作台」或「🩺 体检 / 补做」里接着整理。')
+                  '其余照常做完。以后在「工作台」或「🩺 整理已有文件夹」里接着整理。')
 
     # ---------- 输入操作 ----------
 
@@ -1844,6 +1860,8 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             if not res['tidied'] and not res['summaries'] and st:
                 msg = msg.split('\n')[0]
             res = dict(res, tidied=0)
+        if res.get('moved') is not None and res.get('kind') == 'checkup':
+            msg = f'重新识别:处理 {res["moved"]} 份,涉及 {res.get("claimed_people", 0)} 个人员/企业。\n' + msg
         if res.get('kind') == 'claim':
             msg = (f'从「未分类」移出 {res.get("moved", 0)} 份,放到 {res.get("people", 0)} 个人员/企业;'
                    f'留在未分类 {len(res.get("left") or [])} 份。\n' + msg)
@@ -1853,7 +1871,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             msg += f';{len(res["skipped"])} 份大流水按你的选择跳过了整理'
         msg += '。'
         if res.get('pending'):
-            msg += (f'\n\n还有 {res["pending"]} 份大流水没整理,已记在待整理清单里。以后点「🩺 体检 / 补做」'
+            msg += (f'\n\n还有 {res["pending"]} 份大流水没整理,已记在待整理清单里。以后点「🩺 整理已有文件夹」'
                     '或结果栏的「整理跳过的大流水」,只整理这几份。')
         elif res.get('kind') == 'pending':
             msg += '\n\n待整理清单已清空。'
@@ -1861,6 +1879,8 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             msg += f'\n{len(res["no_flow"])} 个没有认出流水(可能是 PDF / 扫描件 / 回函)。'
         if res['failed']:
             msg += f'\n{len(res["failed"])} 个生成失败,详见日志。'
+        if res.get('backup'):
+            msg += f'\n\n改写前的文件存在「{os.path.basename(res["backup"])}」;不满意可以在体检窗口点「↩ 退回上次整理」。'
         if len(res['summaries']) == 1:
             msg += f'\n\n{res["summaries"][0]}'
         elif res['summaries']:
@@ -2261,7 +2281,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                     '每人一行(手机号、住址去重,注明来源),另有逐条明细和「号码反查」'
                     '(同一个手机号 / 住址登记在几个人名下)。在别人材料里出现的家属、法定代表人等单独列为关联人。</p>'
                     '<p><b>以后</b>:收到新材料,拖进来再点「开始归档」,并进同一个归档库,导入过的自动跳过,'
-                    '账户汇总表和人员信息表按累计的材料重做。手动往归档库里放了文件、挪动过的,点「🩺 体检 / 补做」。'
+                    '账户汇总表和人员信息表按累计的材料重做。旧版整理的、自己分好的文件夹,或手动往归档库里放了文件的,点「🩺 整理已有文件夹」:先体检,确认后再动。'
                     '「👥 人员往来」要你选人,所以不自动做。</p>'
                     '<p>勾着「先预览清单」时,开始后先弹出「哪个文件 → 哪个文件夹」的清单,确认后才动文件,'
                     '分错的可以在清单里直接改。</p>')
@@ -2461,7 +2481,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         t.setAlternatingRowColors(True)
         lay.addWidget(t, 1)
         lay.addWidget(self._hint('跳过的流水不整理(原文件不动;正在做的会停下并恢复原样),账户汇总照常把它算进去;'
-                                 '以后想整理,点「🩺 体检 / 补做」,会列出来。'))
+                                 '以后想整理,点「🩺 整理已有文件夹」,会列出来。'))
         box = QDialogButtonBox()
         b1 = box.addButton('跳过勾选的', QDialogButtonBox.ActionRole)
         b1.setToolTip('勾选的大流水不整理了:还没开始的直接跳过,正在做的停下来、文件恢复原样。')
@@ -2842,7 +2862,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             return
         self._result_dialog('归档完成', self._person_result_rows(summary),
                             '以后收到新材料:拖进来再点「开始归档」,会并进同一个归档库,导入过的自动跳过。'
-                            '手动往归档库里放了文件、挪动过的,点「🩺 体检 / 补做」。')
+                            '手动往归档库里放了文件、挪动过的,点「🩺 整理已有文件夹」。')
 
     @staticmethod
     def _chip(n, label, color='#1D4ED8'):

@@ -46,6 +46,17 @@ def _norm(rel):
     return os.path.normcase(os.path.normpath(rel))
 
 
+def _original(person_dir, path):
+    """整理过的流水 → 「流水原件」里的原件(内容不随整理变,Case Intel 按它认是不是同一份);没有就是文件自己。"""
+    from .accounts import FLOW_EXTS, ORIG_DIR
+    from .layout import flow_dir
+    fd = flow_dir(person_dir)
+    base = os.path.splitext(os.path.join(fd, ORIG_DIR, os.path.relpath(path, long_path(fd))))[0]
+    if not path.lower().endswith('.xlsx') or base.startswith('..'):
+        return path
+    return next((base + e for e in FLOW_EXTS if os.path.isfile(long_path(base + e))), path)
+
+
 def _file_rows(lib, recs, used):
     """归档文件.csv:归档记录里还在的文件,加上手动放进来、没有记录的(编号留空)。"""
     from .accounts import COPY_DIR, DUP_KIND, FLOW_SUB, is_generated
@@ -54,7 +65,8 @@ def _file_rows(lib, recs, used):
     from .library import Library, SPECIAL_FOLDERS, UNCLS_DIR
     from .util import sha1_of
     opened = {_norm(r['file']) for r in recs if r.get('source') == '银行开户信息'}
-    L = Library(lib)
+    from . import layout
+    L, in_place = Library(lib), layout.in_place(lib)
     items, seen = [], set()
     for rid, st in L.current_files().items():
         rel = _norm(st['path'])
@@ -63,15 +75,19 @@ def _file_rows(lib, recs, used):
             continue
         seen.add(rel)
         items.append((st['folder'], rid, st.get('sha1') or '', st['unit'], st['name'], st['path']))
-    for folder in sorted(L.existing) + [UNCLS_DIR]:
-        for root, dirs, files in os.walk(long_path(os.path.join(lib, folder))):
+    if layout.in_place(lib):
+        dirs_ = [(layout.label(d), d) for d in layout.people(lib)]
+    else:
+        dirs_ = [(f, os.path.join(lib, f)) for f in sorted(L.existing) + [UNCLS_DIR]]
+    for folder, pdir in dirs_:
+        for root, dirs, files in layout.walk(pdir):
             dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
             for f in sorted(files):
                 rel = os.path.relpath(os.path.join(root, f), long_path(lib))
                 if f.startswith(('~$', '.')) or is_generated(rel) or _norm(rel) in seen:
                     continue
                 try:
-                    items.append((folder, '', sha1_of(os.path.join(root, f)), '', f, rel))
+                    items.append((folder, '', sha1_of(_original(pdir, os.path.join(root, f))), '', f, rel))
                 except OSError:
                     continue
     out = []
@@ -81,6 +97,8 @@ def _file_rows(lib, recs, used):
         fi = used.get(_norm(path))
         why = ''
         fkind = (fi or {}).get('kind', '')
+        if in_place and kind == CAT_OTHER and (fkind in ('交易流水', DUP_KIND, '开户信息') or _norm(path) in opened):
+            kind = FLOW_SUB
         if COPY_DIR in parts[1:-1] or fkind == DUP_KIND:
             state = '重复副本'
         elif kind == BUCKET_EMPTY:
@@ -139,6 +157,42 @@ def _swap(new, final):
     shutil.rmtree(long_path(old), ignore_errors=True)
 
 
+def made_at(lib):
+    """归档库里的数据包是什么时候导出的;没有返回 0。"""
+    try:
+        return os.path.getmtime(long_path(os.path.join(lib, PKG_DIR, 'manifest.json')))
+    except OSError:
+        return 0
+
+
+def is_stale(lib):
+    """数据包和归档库对不上了(文件有增减、改名、改动)。没有数据包的返回 (True, '还没有案件数据包')。"""
+    import csv
+    from . import layout
+    from .accounts import is_generated
+    from .info_extract import _person_folders, newest
+    from .library import UNCLS_DIR
+    t = made_at(lib)
+    if not t:
+        return True, '还没有案件数据包'
+    try:
+        with open(long_path(os.path.join(lib, PKG_DIR, '归档文件.csv')), encoding='utf-8-sig', newline='') as fp:
+            had = {_norm(r['归档路径']) for r in csv.DictReader(fp) if not is_generated(r['归档路径'])}
+    except (OSError, KeyError, csv.Error):
+        return True, '案件数据包是旧格式'
+    now, unc = set(), os.path.join(lib, UNCLS_DIR)
+    for d in _person_folders(lib) + ([unc] if os.path.isdir(long_path(unc)) else []):
+        for r, dirs, files in layout.walk(d):
+            dirs[:] = [x for x in dirs if not x.startswith('.')]
+            now |= {_norm(rel) for rel in (os.path.relpath(os.path.join(r, f), long_path(lib)) for f in files if not f.startswith(('~$', '.')))
+                    if not is_generated(rel)}
+    if now != had:
+        return True, f'上次导出以后,多了 {len(now - had)} 个文件,少了 {len(had - now)} 个(改名的两边都算)'
+    if newest(lib) > t + 1:
+        return True, '上次导出以后有文件改动过'
+    return False, ''
+
+
 def refresh(lib, log=print, progress=None, cancel=None):
     """归档库变了:以前导出过数据包的,跟着更新。"""
     if os.path.isdir(long_path(os.path.join(lib, PKG_DIR))):
@@ -147,6 +201,53 @@ def refresh(lib, log=print, progress=None, cancel=None):
         except Exception as e:  # noqa: BLE001
             log(f'[提示] 案件数据包没更新:{e}')
     return None
+
+
+def _name_folders(lib, rows, head, cancel=None):
+    """你自己起名的文件夹(「1.张三」「李四的材料」)是谁:姓名、证号写进人员.csv,Case Intel 才能对上人,不会另建一个。
+
+    证号只取材料里和这个姓名写在一起的,而且只有一个;文件夹名看不出是谁的,所有材料说的是同一个人才认。"""
+    from . import layout, subject
+    from .library import parse_folder
+    from .accounts import COPY_DIR, _SKIP_DIRS, is_generated
+    from .flowcore.names import is_person_name
+    i_name, i_code, i_kind = head.index('姓名 / 名称'), head.index('证件号 / 信用代码'), head.index('类型')
+    rows = [list(r) for r in rows]
+    mine = {r[0]: r for r in rows if not str(r[i_kind]).startswith('关联')}
+    for d in layout.people(lib):
+        if cancel is not None and cancel.is_set():
+            break
+        folder, holder = layout.label(d), layout.holder_name(d)
+        code0 = parse_folder(folder)[1]
+        who = set()
+        for r, dirs, files in (layout.walk(d) if not code0 or not holder else ()):
+            dirs[:] = [x for x in dirs if x not in _SKIP_DIRS and x != COPY_DIR and not x.startswith('.')]
+            for f in files:
+                p = os.path.join(r, f)
+                if f.startswith(('~$', '.')) or is_generated(f):
+                    continue
+                s = subject.from_name(f)
+                if s and s['name']:
+                    who.add((s['name'], s['code']))
+                got = subject.from_table(p) if f.lower().endswith(('.xlsx', '.xls', '.xlsm', '.csv')) else None
+                if got and got != subject.UNKNOWN:
+                    who |= {(n, c) for _f, n, c in got if n}
+        names = {n for n, _c in who}
+        name = holder or (next(iter(names)) if len(names) == 1 else '')
+        if not name:
+            continue
+        codes = {c for n, c in who if n == name and subject.is_code(c)}
+        code = code0 or (next(iter(codes)) if len(codes) == 1 else '')
+        row = mine.get(folder)
+        if row is None:
+            row = [''] * len(head)
+            row[0], row[i_kind] = folder, '个人' if is_person_name(name) else '企业'
+            rows.append(row)
+        rest = [x for x in str(row[i_name] or '').split('、') if x and x != name]
+        row[i_name] = '、'.join([name] + rest)
+        if code:
+            row[i_code] = '、'.join([code] + [x for x in str(row[i_code] or '').split('、') if x and x != code])
+    return rows
 
 
 def _export(lib, out, log, progress, cancel, books=False):
@@ -158,7 +259,7 @@ def _export(lib, out, log, progress, cancel, books=False):
     from . import info_extract as IE
     from . import accounts as A
     from . import profile
-    from .library import Library, SPECIAL_FOLDERS
+    from . import layout
 
     def step(msg, i, n):
         if progress:
@@ -170,6 +271,8 @@ def _export(lib, out, log, progress, cancel, books=False):
     recs = IE.collect(lib, log=lambda *_a: None, materials=items)
     index = profile.Index(assets.facts_of(items), IE.people_of(recs)) if books else None
     people_rows, _rev = IE.summarize(recs) if recs else ([], [])
+    if layout.in_place(lib):
+        people_rows = _name_folders(lib, people_rows, IE.HEAD_SUM, cancel)
     n_people = _w(os.path.join(out, '人员.csv'), IE.HEAD_SUM, people_rows)
 
     det_head = ['人员文件夹'] + IE.HEAD_DETAIL
@@ -199,17 +302,13 @@ def _export(lib, out, log, progress, cancel, books=False):
     leads = LD.Leads(items) if books else None
     in_group = {m['folder'] for g in FB.load_groups(lib) for m in g['members']} if books else set()
     in_group = {FB._find_folder(lib, f) for f in in_group}
-    try:
-        folders = sorted(f for f in Library(lib).existing if f not in SPECIAL_FOLDERS)
-    except Exception:
-        folders = []
-    folders = [f for f in folders if os.path.isdir(os.path.join(lib, f, A.FLOW_SUB))]
+    folders = layout.folders(lib)
     for i, f in enumerate(folders):
         if cancel is not None and cancel.is_set():
             return {'kind': 'package', 'out': '', 'cancelled': True}
         step(f'案件数据包:{f}', i, len(folders))
         try:
-            d = FV.load_person(os.path.join(lib, f), cancel=cancel)
+            d = FV.load_person(layout.dir_of(lib, f), cancel=cancel)
         except A.Cancelled:
             return {'kind': 'package', 'out': '', 'cancelled': True}
         except Exception as e:  # noqa: BLE001 —— 一个人读不了不影响别人
@@ -218,7 +317,7 @@ def _export(lib, out, log, progress, cancel, books=False):
         known.merge(d['facts'])
         own_accts[f] = FB.accounts_of(d)
         if books:                        # 写在归档库里的时候,顺带更新流水总表
-            FB.write_person(os.path.join(lib, f), d, log, index)
+            FB.write_person(layout.dir_of(lib, f), d, log, index)
             common.add(f, d)
             leads.add(f, d)
             if f in in_group:
@@ -244,7 +343,7 @@ def _export(lib, out, log, progress, cancel, books=False):
         for s in d['suspicious']:
             sus_rows.append([f, s['kind'], s['date'], s['time'], s['own'], s['dir'], f"{s['amount']:.2f}",
                              s['counterpart'], s['cp_account'], s['remark'], s['why'], s['file'], s['row']])
-        paths = {os.path.basename(p): p for p in A.flow_files(os.path.join(lib, f, A.FLOW_SUB))}
+        paths = {os.path.basename(p): p for p in A.flow_files(layout.flow_dir(layout.dir_of(lib, f)))}
         for fi in d['files']:
             if paths.get(fi['file']):
                 used[_norm(os.path.relpath(paths[fi['file']], lib))] = fi

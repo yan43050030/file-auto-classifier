@@ -60,11 +60,13 @@ def _one_sheet_flow(path):
 
 
 def _files(folder):
-    from .accounts import _SKIP_DIRS, COPY_DIR, FLOW_SUB, MADE
+    from .accounts import _SKIP_DIRS, COPY_DIR, MADE
     from .info_extract import _flow_names
-    for r, dirs, files in os.walk(long_path(folder)):
+    from .layout import walk
+    below = {}
+    for r, dirs, files in walk(folder):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and d != COPY_DIR and not d.startswith('.'))
-        flows = _flow_names(r) if os.path.basename(r) == FLOW_SUB else set()
+        flows = below[r] = below.get(os.path.dirname(r), set()) | (_flow_names(r) if any(f.startswith(MADE) for f in files) else set())
         for f in sorted(files):
             p = os.path.join(r, f)
             if f.startswith(('~$', '.', *MADE)) or not f.lower().endswith(SHEET_EXTS):
@@ -341,11 +343,11 @@ def send_rows(facts):
 
 def bank_accounts(root, folders):
     """各人《账户汇总》里的账户 → HEAD_BANK 的行。"""
-    from .accounts import FLOW_SUB
+    from .layout import dir_of, flow_dir
     from .own_account import summary_accounts
     return [[f, a.get('银行', ''), a.get('户名', ''), a.get('账号', ''), a.get('卡号', ''), a.get('币种', ''), a.get('情况', ''),
              a.get('当前余额', ''), a.get('余额日期', ''), a.get('账户状态', '')]
-            for f in folders for a in summary_accounts(os.path.join(root, f, FLOW_SUB))]
+            for f in folders for a in summary_accounts(flow_dir(dir_of(root, f)))]
 
 
 def _dec(v):

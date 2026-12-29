@@ -221,6 +221,8 @@ def _collect_inputs(inputs, auto_pw_txt, log, out_dir=None):
                 log(f'  [提示] {p} 是归档库(分类结果),不能当输入,已跳过。')
                 continue
             root_name = os.path.basename(root_abs)
+            from . import layout
+            tool_top = layout._is_tool if layout.in_place(p) else (lambda _f: False)     # 就地整理时生成的表不是材料
             # 输入本身在归档库里(体检时手动放进来的材料):下面的子文件夹不能按「输出目录」跳过
             ra = os.path.normcase(root_abs)
             skip_out = '' if out_abs and ra.startswith(out_abs + os.sep) else out_abs
@@ -233,7 +235,7 @@ def _collect_inputs(inputs, auto_pw_txt, log, out_dir=None):
                 unit = _unit_from_path(parts, root_name)
                 ctx = ' '.join(parts + [root_name])
                 for f in sorted(files):
-                    if f.startswith(('账户汇总_', '流水总表_')):
+                    if f.startswith(('账户汇总_', '流水总表_')) or (not parts and tool_top(f)):
                         continue
                     if _is_junk(f):
                         res.junk.append((os.path.join(root, f), root_abs))
@@ -372,6 +374,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
     flow_touched = set()  # 本次放入了银行流水的人员 / 企业文件夹(之后重做账户汇总)
     # 归档库:输出目录里已有的人员/企业文件夹 + 历次归档记录(支持反复导入新反馈)
     lib = Library(opts.out_dir, log=tee)
+    new_lib = [not lib.current_files()]                 # 新建的归档库:记下是按哪一版规则归的
 
     kicker = None
     if opts.kick_dups:
@@ -453,6 +456,10 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         else:
             retry_io(shutil.copy2, long_path(src), long_path(dst))
         rel = os.path.relpath(dst, opts.out_dir)
+        if new_lib[0]:
+            from .tidyup import RULES
+            new_lib[0] = False
+            lib._append({'type': 'rules', 'v': RULES})
         lib.record(folder, unit or '', fname, digest, cat, sub == BUCKET_EMPTY,
                    rel, auto_folder=auto, ckey=ckey)
         if kicker is not None:

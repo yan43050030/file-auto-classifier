@@ -115,7 +115,7 @@ def _library_accounts(root, log):
     return acc
 
 
-def plan(root, log=print, by_name=True):
+def plan(root, log=print, by_name=True, lib=None):
     """by_name:内容认不出的,按文件名里的证号认。
     返回 {'items': [...], 'left': [...], 'people': {...}}。
     item:{'src', 'rel', 'kind'(银行流水 / 开户信息), 'name', 'id', 'basis', 'folder', 'dest'}
@@ -182,8 +182,8 @@ def plan(root, log=print, by_name=True):
         for a in y['accts']:
             by_acct.setdefault(a, set()).add(k)
 
-    lib = Library(root)
-    lib_acct = _library_accounts(root, log)
+    lib = lib or Library(root)
+    lib_acct = {a: {lib.renames.get(f, f) for f in fs} for a, fs in _library_accounts(root, log).items()}
     layout_cat = any(os.path.isdir(long_path(os.path.join(root, n, sub)))
                      for n in lib.existing for sub in (FLOW_SUB, '其他数据', '疑似空值'))
     if not lib.existing:

@@ -21,11 +21,11 @@ def _keys(scan):
     return {i['key']: i['n'] for i in scan['items'] if i['n']}
 
 
-def test_plain_folder_is_material(tmp_path):
+def test_plain_folder_tidied_in_place(tmp_path):
     d = tmp_path / 'x'
     (d / '张三').mkdir(parents=True)
     (d / '张三' / 'a.csv').write_bytes(icbc_csv())
-    assert CK.inspect(str(d))['kind'] == 'material'
+    assert CK.inspect(str(d))['kind'] == 'folder'
     assert CK.inspect(str(tmp_path / 'nope'))['kind'] == 'missing'
 
 
@@ -132,7 +132,7 @@ def test_regroup_unit_subfolders(tmp_path):
     from fac.library import Library
     st = Library(str(out)).sync()
     assert st['gone'] == 0 and st['moved'] == 0                 # 归档记录已经跟着走了
-    assert set(_keys(CK.inspect(str(out)))) <= {'claim', 'extract'}
+    assert set(_keys(CK.inspect(str(out)))) <= {'claim', 'extract', 'package'}
 
 
 def test_folder_name_in_archive_identifies_person(tmp_path):
