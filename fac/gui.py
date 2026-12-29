@@ -501,8 +501,8 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         self.btn_between = QPushButton('👥 人员往来…')
         self.btn_between.clicked.connect(self._person_flows)
         self.btn_fix = QPushButton('🩺 整理已有文件夹…')
-        self.btn_fix.setToolTip('看看归档库和归档时的状态是否一致:手动放进来的新材料、没清洗的流水、过期的账户汇总表、'
-                                '人员信息表……列出全部检查项,勾选后一键补做')
+        self.btn_fix.setToolTip('旧版整理过的归档库、你自己分好的文件夹、整理后又放了新文件的,都用这个:先列出要改什么,'
+                                '勾选后一键处理,没变的跳过,可以退回。自己分好的不搬动、不改名')
         self.btn_fix.clicked.connect(lambda: self._open_fix())
         pl.addLayout(ar)
         self._stack_out.addWidget(pw)
@@ -603,7 +603,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         gb = QGroupBox('其他工具(要时再用,都作用于左边的归档库)')
         gl = QGridLayout(gb); gl.setHorizontalSpacing(8); gl.setVerticalSpacing(2)
         for i, (btn, short, where) in enumerate([
-                (self.btn_fix, '以前的归档库:查漏、补做',
+                (self.btn_fix, '旧归档库、自己分好的都行',
                  '以前分好的归档库:手动放进新文件、挪动过,或以前版本没做全的,检查并补做'),
                 (self.btn_accounts, '补做账户汇总、整理页、透视表',
                  '对归档库里的银行流水补做账户汇总表、整理页、透视表;已经做过的自动略过'),
