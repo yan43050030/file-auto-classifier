@@ -785,14 +785,16 @@ def write(root, recs, out_path=None, notes=(), facts=None, briefs=None):
     if facts:
         from . import assets
         for title, head, data, wrap in (('关联人', assets.HEAD_REL, assets.relation_rows(facts), ('说明',)),
-                                        ('行程', assets.HEAD_TRIP, assets.trip_rows(facts), ())):
+                                        ('行程', assets.HEAD_TRIP, assets.trip_rows(facts), ('说明',)),
+                                        ('交通违章', assets.HEAD_FINE, assets.fine_rows(facts), ('违章行为',)),
+                                        ('寄递外卖', assets.HEAD_SEND, assets.send_rows(facts), ('寄出地址', '收件地址', '物品 / 菜品', '说明'))):
             if not data:
                 continue
             w = wb.create_sheet(title)
             w.append(head)
             for r in data:
                 w.append(r)
-            QT._style(w, text_cols={j for j, h in enumerate(head, 1) if '证件号' in h or h == '电话'},
+            QT._style(w, text_cols={j for j, h in enumerate(head, 1) if '证件号' in h or '电话' in h or h == '单号'},
                       wrap_cols={head.index(h) + 1 for h in wrap}, max_width=50)
             for row in w.iter_rows(min_row=2):
                 for c in row:

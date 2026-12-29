@@ -39,7 +39,7 @@ import unicodedata
 from datetime import date as _date
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 import pandas as pd
 
@@ -157,7 +157,7 @@ def _norm(s: Any) -> str:
     """表头归一：全角转半角、去空白、去单位括号、英文小写。"""
     t = unicodedata.normalize("NFKC", str(s or "")).strip()
     t = re.sub(r"\s+", "", t)
-    t = re.sub(r"[\(\[（【](元|人民币|rmb|cny|万元)[\)\]）】]$", "", t, flags=re.I)
+    t = re.sub(r"[\(\[（【](元|人民币|rmb|cny|万元|分)[\)\]）】]$", "", t, flags=re.I)
     return t.lower()
 
 
@@ -580,6 +580,12 @@ def parse_datetime(v: str) -> tuple[Optional[str], Optional[str]]:
         if tm == "00:00:00" and re.search(r"\s00:00(:00)?$", t):
             tm = None          # Excel 把纯日期读成 "2023-01-05 00:00:00"，不是真的零点
         return date, tm
+    # 时间写坏了（「2023010519:54:」缺秒、15 位数字多一位），日期是好的：留住日期，时刻认得出才写
+    m = re.fullmatch(r"(\d{4})(\d{2})(\d{2})(?:\s*(\d{1,2}):(\d{1,2}):?|\d{7})", t)
+    if m:
+        d8, _ = parse_datetime(t[:8])
+        if d8:
+            return d8, parse_time(f"{m[4]}:{m[5]}") if m[4] else None
     # Excel 序列号（单元格设成了数字格式）
     if re.fullmatch(r"\d{5}(\.\d+)?", t):
         f = float(t)
@@ -604,6 +610,52 @@ def parse_time(v: str) -> Optional[str]:
 def _norm_acct(s: str) -> str:
     """见 acct_norm：去掉"_156"这类人民币后缀，只留字母数字和打码星号。"""
     return _acct_norm.norm_acct(s)
+
+
+# ── 财付通（微信支付）调取的流水 ────────────────────────────────────────
+# 和银行流水差别很大：金额、余额的单位是分，多数文件的表头不写；对手写在「对手侧账户名称 / 对手方ID」；
+# 用银行卡直接付的（快捷支付）不经过零钱，余额不变。
+_TENPAY_NEED = ("用户侧账号名称", "借贷类型", "交易金额", "对手侧账户名称")
+_TENPAY_MAP = {"交易时间": "tx_date", "交易金额": "amount", "账户余额": "balance_after", "借贷类型": "direction",
+               "交易用途类型": "tx_type", "交易业务类型": "channel", "用户ID": "own_account", "用户侧账号名称": "own_name",
+               "对手侧账户名称": "counterpart", "对手方ID": "counterpart_account", "对手侧银行名称": "cp_bank", "备注1": "remark"}
+_INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+
+
+def is_tenpay(headers: Iterable[Any]) -> bool:
+    hs = {_norm(h) for h in headers}
+    return all(_norm(x) in hs for x in _TENPAY_NEED)
+
+
+def _tenpay_map(headers: list[str]) -> dict[str, str]:
+    want = {_norm(k): f for k, f in _TENPAY_MAP.items()}
+    out: dict[str, str] = {}
+    for h in headers:
+        f = want.pop(_norm(h), None)            # 「第三方账户名称」「网联/银联」会出现两次，只认第一次
+        if f:
+            out[h] = f
+    return out
+
+
+def _tenpay_row(rec: dict) -> None:
+    """把财付通一行里的对手、渠道、备注整理成和银行流水一样的意思。原值都在原始数据里。"""
+    raw = {_norm(k): _INVISIBLE.sub("", str(v)).strip() for k, v in rec["raw"].items()}
+    kind, use = raw.get("交易业务类型", ""), raw.get("交易用途类型", "")
+    card = _norm_acct(raw.get("用户银行卡号", ""))
+    name, cid = raw.get("对手侧账户名称", ""), raw.get(_norm("对手方ID"), "")
+    m = re.fullmatch(r"(\d{12,21})([\u4e00-\u9fa5·]{2,})", name)      # 银行卡转入：卡号和户名连在一起写
+    if m:
+        cid, name = m.group(1), m.group(2)
+    elif use == "提现" and rec["amount"] < 0 and raw.get("对手方银行卡号"):
+        cid = raw["对手方银行卡号"]
+    elif re.search(r"[\u4e00-\u9fa5]", cid):                         # 商户：「名称(商户号)」，不是账户
+        cid = ""
+    by_card = bool(card) or (rec["amount"] < 0 and kind == "快捷支付")
+    rec["counterpart"], rec["counterpart_account"] = name, cid
+    rec["channel"] = (f"银行卡({card[-4:]})" if card else "银行卡") if by_card else "零钱"
+    rec["remark"] = "；".join(dict.fromkeys(x for x in (raw.get("备注1", ""), raw.get("备注2", "")) if x)) or use
+    if by_card:
+        rec["balance_after"] = None                                  # 钱没经过零钱，这一行的余额不能拿来核对
 
 
 # ── 主流程 ────────────────────────────────────────────────────────────
@@ -1084,7 +1136,8 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
     # 2. 列映射：手动 > 模板 > 自动
     body = df.iloc[hr + 1:]
     filled = {h: int((body[i] != "").sum()) if i in body.columns else 0 for i, h in enumerate(headers)}
-    auto = auto_mapping(headers, filled)
+    tenpay = is_tenpay(headers)
+    auto = _tenpay_map(headers) if tenpay else auto_mapping(headers, filled)
     tpl = (templates or {}).get(sig)
     mapping = dict(auto)
     source = "auto"
@@ -1104,7 +1157,7 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
                         mapping.pop(other)
                 mapping[h] = f
         source = "manual"
-    if source == "auto":
+    if source == "auto" and not tenpay:
         _prefer_split_amounts(mapping, headers, body_parts)
     bad = {f for f in mapping.values() if f not in FIELDS}
     if bad:
@@ -1148,6 +1201,18 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
     if scale:
         res.warnings.append("金额单位是「万元」（" + "、".join(str(headers[col_of[f]]) for f in scale)
                             + "），已乘以 10000 换算成元")
+    fen = {f for f in ("amount", "amount_in", "amount_out", "balance_after")
+           if f in col_of and re.search(r"[（(]分[)）]$", str(headers[col_of[f]]).strip())}
+    if tenpay and not fen and not scale:
+        # 财付通给的都是分；有小数的是别人已经换算成元的，不再动
+        vals = [str(x).strip() for _, part in body_parts for f in ("amount", "balance_after") if f in col_of and col_of[f] in part.columns
+                for x in part[col_of[f]] if str(x).strip()]
+        if vals and all(re.fullmatch(r"-?\d+(\.0+)?", v) for v in vals):
+            fen = {f for f in ("amount", "balance_after") if f in col_of}
+    if fen:
+        scale.update({f: Decimal("0.01") for f in fen})
+        res.warnings.append("金额单位是「分」" + ("（财付通调取的流水，表里没写单位，金额全是整数）" if tenpay else "")
+                            + "，已除以 100 换算成元。请抽一两笔核对")
     party_flip = 0
     for part_name, part in body_parts:
         for idx, row in part.iterrows():
@@ -1165,7 +1230,7 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
                 res.skipped.setdefault("failed", []).append(row_no)
                 continue
             date, tm = parse_datetime(g("tx_date"))
-            odd_time = date and not tm and not re.search(r"[ T]0?0:00(:00)?$", g("tx_date")) and re.fullmatch(r"\d{14}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[ T]\S+", g("tx_date"))
+            odd_time = date and not tm and not re.search(r"[ T]0?0:00(:00)?$", g("tx_date")) and re.fullmatch(r"\d{14,15}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}[ T]\S+", g("tx_date"))
             if "tx_time" in col_of:
                 t2 = parse_time(g("tx_time")) or parse_datetime(g("tx_time"))[1]
                 tm = t2 or tm
@@ -1200,6 +1265,7 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
             if d == 0:
                 res.skipped.setdefault("neutral", []).append(row_no)
                 continue
+            red = "amount" in col_of and d in (1, -1) and amt < 0       # 标了收或支，金额又是负数：可能是红字冲正
             if "amount" in col_of and d in (1, -1, None):
                 if d == -1:
                     amt = -abs(amt)
@@ -1236,7 +1302,7 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
                 if not o["name"] and g("own_name"):
                     o["name"] = g("own_name")
                 for key, v in (("_cards", card if card != oa else ""), ("_ids", g("own_id")),
-                               ("_banks", g("own_bank"))):
+                               ("_banks", g("own_bank") if re.search(r"[\u4e00-\u9fa5]", g("own_bank")) else "")):      # 有的只写机构代码
                     if v:
                         o[key][v] = o[key].get(v, 0) + 1
             raw = {h: c for h, c in zip(headers, cells) if c}
@@ -1281,12 +1347,14 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
                 "own_card": card,
                 "counterpart_phone": g("counterpart_phone"),
                 "counterpart_id_card": g("counterpart_id_card"),
-                "own_account": oa, "raw": raw, "_cf": cf, "_dc": dcode,
+                "own_account": oa, "raw": raw, "_cf": cf, "_dc": dcode, "_red": red,
                 "_fx": _fx_code(cur),
                 "_sub": _norm_acct(g("sub_account")), "_dkind": g("deposit_kind"), "_tlen": g("term_len"),
                 # 旧版指纹用的原始字符串，重复导入同一文件时也能认出来
                 "legacy_date": g("tx_date")[:32], "legacy_time": g("tx_time")[:16],
             })
+            if tenpay:
+                _tenpay_row(res.records[-1])
     coded = _coded_direction(res, " ".join([filename, name, *headers, *(str(x) for x in df.iloc[:hr].values.ravel())]))
     unknown_dir -= coded
     _merge_lost_precision(res, own)
@@ -1301,6 +1369,9 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
     if sci:
         res.warnings.append(f"有 {sci} 笔的对方账号是科学计数法（如 6.22E+18）—— 在 Excel 里被当成数字存了，"
                             "后几位已经丢失，无法据此匹配账户。请向银行要原始导出文件，或把该列设成文本后重新导出")
+    if res.skipped.get("no_date"):
+        nd = res.skipped["no_date"]
+        res.warnings.append(f"有 {len(nd)} 行的日期认不出（没写，或是不存在的日期），没有导入，请核对原表（行号 {'、'.join(map(str, nd[:10]))}" + (" 等）" if len(nd) > 10 else "）"))
     if bad_time:
         res.warnings.append(f"有 {bad_time} 笔的交易时刻不合法（如 09:43:62），只保留了日期")
     if type_dir and dir_source == "金额正负号":
@@ -1326,6 +1397,7 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
     res.meta["direction_source"] = dir_source
 
     _flip_accounts(res)
+    _red_sign(res)
     _refund_sign(res)
     _same_account_twice(res)
     # 4. 余额体检 / 方向推断
@@ -1483,6 +1555,32 @@ class _DayBalances:
             return 0
         s = self.by.get(day, set()) | self.by.get(self.prev.get(day, ""), set())
         return (b - a in s) - (b + a in s)
+
+
+def _red_sign(res: "ParseResult") -> None:
+    """红字冲正：标着「出」、金额是负数。多数银行的支出本来就写负数，所以只看少数写成负数的，
+    而且紧挨着的余额正好说明是反方向，才改过来；证明不了的不动。"""
+    groups: dict[tuple, list] = {}
+    for r in res.records:
+        groups.setdefault(r.get("own_account") or "", []).append(r)
+    rows = []
+    for g in groups.values():
+        for way in (1, -1):
+            same = [r for r in g if (r["amount"] > 0) == (way > 0)]
+            red = [r for r in same if r.get("_red")]
+            if not red or len(red) * 5 > len(same):
+                continue
+            ids, flip = {id(r) for r in red}, {}
+            for seq in (g, g[::-1]):
+                for p, q in zip(seq, seq[1:]):
+                    if id(q) in ids and None not in (p["balance_after"], q["balance_after"]) and q["balance_after"] - p["balance_after"] == -q["amount"]:
+                        flip[id(q)] = q
+            for r in flip.values():
+                r["amount"] = -r["amount"]
+                rows.append(r["row_no"])
+    if rows:
+        res.warnings.append(f"有 {len(rows)} 笔红字冲正（标着原来的收支方向、金额是负数），余额说明钱退回来了，已按反方向记（行号 {'、'.join(map(str, rows[:10]))}"
+                            + (" 等）" if len(rows) > 10 else "）"))
 
 
 def _refund_sign(res: "ParseResult") -> None:
@@ -1740,6 +1838,8 @@ def name_from_filename(filename: str) -> str:
 
 
 def detect_source(headers: list[str], header_rows: Optional[pd.DataFrame] = None) -> str:
+    if is_tenpay(headers):
+        return "微信支付账单"
     text = " ".join(headers)
     if header_rows is not None and not header_rows.empty:
         text += " " + " ".join(str(x) for x in header_rows.values.ravel())
@@ -1826,6 +1926,8 @@ def _clean_val(field: str, v: str) -> str:
             return "信用卡"
         if re.fullmatch(r"[0-9A-Za-z]{1,3}", v):   # 11、DC 这类内部代码，不认识就不写
             return {"DC": "借记卡"}.get(v.upper(), "")
+    if field == "bank_name" and re.fullmatch(r"[0-9A-Z]{8,}", v):      # 查控平台的机构代码（C004H…），不是银行名
+        return ""
     return v
 
 
@@ -1970,6 +2072,10 @@ def parse_opening_file(file_bytes: bytes, filename: str = "") -> list[dict]:
     if not recs:
         raise ValueError("没有在文件里认出开户信息（需要有 户名 / 证件号码 / 账号 这类列，"
                          "或 \"户名：张三\" 这样的键值）")
+    bank = bank_from_text(filename)
+    for r in recs:
+        if bank and not r.get("bank_name"):
+            r["bank_name"] = bank
     return recs
 
 

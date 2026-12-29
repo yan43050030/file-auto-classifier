@@ -683,8 +683,17 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         # ---- 3.7 查询对象:协查平台的规范文件名、表格里写明的姓名 / 证件号码 ----
         subjects = None
         if opts.auto_id:
-            from .subject import Subjects
+            from .subject import Subjects, is_dossier
             subjects = Subjects([(fp, tidy_of[fp][0] if fp in tidy_of else f) for fp, f, _u in all_files])
+            # 「2.张三户籍信息和银行交易流水等」这样按人放的文件夹不是来源单位:来源看文件名写的,也不加在文件名前面
+            from .doctype import source_of
+            for k, (fp, f, u) in enumerate(all_files):
+                if any(n in x for x in (label_of.get(fp) or '', u if _unit_like(u) else '') for n in subjects.names):
+                    all_files[k] = (fp, f, source_of(f) or '其他来源')
+                    label_of[fp] = ''
+            for fp, _f, _u in all_files:
+                if is_dossier(fp):
+                    label_of[fp] = '公安电子档案'
 
         plan = []
         id_off = 0
@@ -738,7 +747,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 got_s = subjects.match(fp, read_table=False)
                 if got_s:
                     pi = PlanItem(fp, fname, unit, 'place', [got_s[0]], via=got_s[1])
-                    pi.doubt = got_s[2] or id_note
+                    pi.doubt = got_s[2] or ('' if subjects.by_file[fp]['code'] else id_note)
                     plan.append(pi)
                     continue
             # 智能识别:name↔ID 映射(先按文件名,再按内容兜底)

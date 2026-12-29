@@ -9,7 +9,7 @@
 
   read_book(内容, 文件名)  → Book：records 逐行记录、unknown 没认出的表、bank 交给流水 / 开户链路的表
   from_row(类型, 表, 行号, 内容) → 同样的记录（案件数据包「协查资料.csv」用）
-  facts(records)          → {assets, limits, relations, trips, info}
+  facts(records)          → {assets, limits, relations, trips, info, sends}
 
 记录的标识只按「类型 + 这一行的内容」算，查询文书号、反馈单位、反馈时间不算在内：同一行放在哪个文件里、
 从哪条路导入，标识都一样，导入时据此不重复。同一文件里真有几行一模一样的，按第几次出现区分。
@@ -27,10 +27,10 @@ from typing import Iterable, Optional
 
 from . import statement_parser as SP
 
-G_HOUSE, G_CAR, G_INS, G_TRUST, G_CORP, G_TAX, G_CREDIT, G_PHONE, G_CDR, G_TRIP, G_UPAY, G_BANK, G_ID, G_OTHER = (
+G_HOUSE, G_CAR, G_INS, G_TRUST, G_CORP, G_TAX, G_CREDIT, G_PHONE, G_CDR, G_TRIP, G_UPAY, G_BANK, G_ID, G_SEND, G_OTHER = (
     "房产土地", "车辆", "保险", "理财信托证券", "企业登记", "税务发票", "征信", "通信登记", "话单", "出行住宿",
-    "银联", "银行附加信息", "户籍婚姻社保", "其他")
-GROUPS = (G_ID, G_HOUSE, G_CAR, G_INS, G_TRUST, G_CORP, G_TAX, G_CREDIT, G_PHONE, G_CDR, G_TRIP, G_UPAY, G_BANK, G_OTHER)
+    "银联", "银行附加信息", "户籍婚姻社保", "寄递外卖", "其他")
+GROUPS = (G_ID, G_HOUSE, G_CAR, G_INS, G_TRUST, G_CORP, G_TAX, G_CREDIT, G_PHONE, G_CDR, G_TRIP, G_SEND, G_UPAY, G_BANK, G_OTHER)
 
 
 @dataclass(frozen=True)
@@ -49,7 +49,9 @@ class T:
 
 
 _Q, _QID = ("名称",), ("证件号码",)          # 协查平台每行开头的查询对象
+_DOC = ("身份证号", "身份证号码", "公民身份号码", "证件号码")            # 「证件号码」可能是护照号，先认身份证
 _PLATE = ("号牌号码", "车牌号码", "车牌号", "号牌", "机动车号牌号码")
+_HOTEL = ("旅馆名称", "酒店名称", "宾馆名称", "旅店名称", "住宿场所名称")
 _VIN = ("车辆识别代号", "车架号", "车辆识别代码", "车架号码", "VIN", "识别代码")
 _NAME = ("姓名", "名称", "人员姓名", "对象名称")
 _ID = ("证件号码", "身份证号", "身份证号码", "公民身份号码", "证件号", "身份号码")
@@ -65,10 +67,13 @@ TYPES: tuple[T, ...] = (
       ("证件号码", "权利人证件号码", "权利人证件号", "产权人证件号码", "身份证号", "买受人证件号码")),
     T("mortgage", "不动产抵押", G_HOUSE, ("抵押人", ("被担保主债权数额", "债权数额", "抵押方式"), ("坐落", "不动产单元号")), _Q, _QID),
     T("seizure", "不动产查封", G_HOUSE, ("查封机关", ("查封文号", "查封类型"), ("坐落", "不动产单元号")), _Q, _QID),
-    # 车辆（这类表没有拿到过样表，按车管登记常见列名认）
+    # 车辆
     T("vehicle", "机动车登记", G_CAR, (_PLATE, ("车辆品牌", "品牌型号", "中文品牌", "车辆型号", "厂牌型号", "品牌", *_VIN, "发动机号")),
       ("机动车所有人", "所有人", "车主", "车主姓名", "所有权人", "名称", "姓名"),
       ("所有人证件号码", "身份证明号码", "车主证件号码", "证件号码", "身份证号", "身份证号码")),
+    T("driver", "驾驶证", G_CAR, ("准驾车型", ("初次领证日期", "有效期止", "驾驶证状态")), ("姓名",), _ID),
+    T("violation", "交通违章", G_CAR, (("违法时间", "违章时间"), ("违法行为", "违章行为"), ("违法地址", "违法地点", "违章地点", "违章地址")),
+      ("当事人", "驾驶人", "姓名"), ("驾驶证号", *_ID)),
     # 保险
     T("policy", "保险保单", G_INS, ("保单号", "保险公司名称", ("保险产品名称", "险种名称")),
       ("自然人对象名称", "机构名称", "投保人", "投保人名称"), ("自然人证件号码", "统一社会信用代码", "投保人证件号码")),
@@ -125,6 +130,12 @@ TYPES: tuple[T, ...] = (
     T("phone_reg", "手机号登记", G_PHONE, (("号码", "电话号码", "手机号码"), "使用人姓名", "使用人证件号码"), ("使用人姓名",), ("使用人证件号码",)),
     T("cdr", "话单", G_CDR, (("本机号码", "本方号码", "用户号码"), ("对方号码", "对端号码"), ("呼叫开始时间", "通话开始时间", "开始时间", "通话时间"))),
     # 出行住宿
+    T("flight_log", "航班进出港", G_TRIP, (("旅客中文姓名", "旅客姓名"), "航班号", "起飞机场三字码", "到达机场三字码"), ("旅客中文姓名", "旅客姓名"),
+      ("旅客证件号", "旅客证件号码", "证件号码")),
+    T("flight_leave", "民航离港", G_TRIP, (("旅客中文姓名", "旅客姓名"), "航班号", "起飞港站", "到达航站"), ("旅客中文姓名", "旅客姓名"), _DOC),
+    T("flight_book", "民航订票", G_TRIP, (("旅客中文名", "旅客中文姓名"), "航班号", "起飞机场", "到达机场", "客票状态"), ("旅客中文名", "旅客中文姓名"), _DOC),
+    T("rail_sale", "铁路售票", G_TRIP, ("姓名", ("车号", "车次"), "发站", "到站", "车票状态"), ("姓名",), _DOC),
+    T("exit_doc", "出入境证件", G_TRIP, ("姓名", "证件种类", "签发日期", ("前往地国家/地区", "签发机关"), ("截止日期", "有效期至")), ("姓名",), _DOC),
     T("flight", "航班", G_TRIP, (("乘机人中文名", "旅客姓名", "乘机人"), ("承运航班号", "市场航班号", "航班号")), ("乘机人中文名", "旅客姓名", "乘机人"),
       ("乘机人证件号码", "证件号码", "旅客证件号码")),
     T("train_with", "铁路同行客票", G_TRIP, ("同行人姓名", "同行车次"), ("同行人姓名",), ("证件号码",)),
@@ -134,7 +145,10 @@ TYPES: tuple[T, ...] = (
     T("rail_reg", "12306 注册", G_TRIP, ("注册人姓名", "手机号码"), ("注册人姓名",), ("证件号码",)),
     T("rail_contact", "12306 常用联系人", G_TRIP, ("注册序号", "乘客姓名"), ("乘客姓名",), ("证件号码",), "注册序号", "rail_reg", ("注册人姓名",)),
     T("border", "出入境", G_TRIP, (("出入境日期", "出入境时间", "出境时间"), ("口岸", "出入口岸", "出入境口岸", "前往国家地区", "前往地")), _NAME, _ID),
-    T("hotel", "住宿", G_TRIP, (("旅馆名称", "酒店名称", "宾馆名称"), ("入住时间", "入住日期")), _NAME, _ID),
+    T("hotel", "住宿", G_TRIP, (_HOTEL, ("入住时间", "入住日期")), _NAME, _DOC),
+    # 寄递、外卖：表里不写查的是谁，按文件名
+    T("express", "寄递", G_SEND, (("运单号", "快递单号", "邮件号"), ("收货人姓名", "收件人姓名", "收件人"), ("收货人地址", "收件人地址", "收件地址"))),
+    T("takeout", "外卖订单", G_SEND, (("外卖订单号", "订单号"), "收货人", "收货地址", "商家名称")),
     # 银联
     T("upay_tx", "银联交易", G_UPAY, ("受理机构代码", "系统跟踪号", "交易金额", "商户代码")),
     T("upay_card", "银联卡", G_UPAY, ("银行卡号", "所属发卡银行", "卡属性")),
@@ -145,7 +159,11 @@ TYPES: tuple[T, ...] = (
     T("bank_measure", "账户强制措施", G_BANK, ("措施序号", "冻结开始日"), ("查询对象名称", "名称"), _QID),
     T("bank_right", "账户共有权优先权", G_BANK, ("权利序号", "权利人姓名"), ("查询对象名称", "名称"), _QID),
     T("bank_sub", "关联子账户", G_BANK, ("子账户序号", "子账户账号"), ("查询对象名称", "名称"), _QID),
-    # 户籍婚姻社保（没有拿到过样表，按常见列名认）
+    # 公安电子档案、关系人评分
+    T("profile", "人员电子档案", G_ID, ("人员电子档案",), ("姓名",), ("身份证号码", "身份证号", "公民身份号码")),
+    T("closeness", "关系人评分", G_ID, ("姓名", "综合评分", ("同住址", "同户号", "铁路同乘车", "同乘机", "同住宿")), ("姓名",), _DOC),
+    T("degree", "学历学位", G_ID, ("姓名", "最高学历", "最高学位"), ("姓名",), _DOC),
+    # 户籍婚姻社保（户籍、社保、公积金没有拿到过样表，按常见列名认）
     T("hukou", "户籍", G_ID, (("姓名", "人员姓名"), _ID, ("户籍地址", "户籍所在地", "户籍地", "户口所在地", "住址", "户号", "与户主关系"), ("民族", "与户主关系", "出生日期", "户号")),
       _NAME, _ID),
     T("marriage", "婚姻登记", G_ID, (("男方姓名", "男方"), ("女方姓名", "女方"), ("登记日期", "登记时间", "结婚登记日期", "业务类型"))),
@@ -263,6 +281,9 @@ def _fill_who(r: Record) -> None:
     if t.parent and not r.name and not r.id_no:
         r.name = r.get("自然人对象名称", "名称", "机构名称", "乘车人姓名", "注册人姓名")
         r.id_no = clean_id(r.get("自然人证件号码", "证件号码", "机构证件号码"))
+    if t.group == G_SEND and not r.file_name:
+        who = r.get("收货人") if t.key == "takeout" else ""
+        r.name = who if len(who) >= 2 and not re.search(r"先生|女士|小姐|同学|老师", who) else ""
     if t.group == G_CREDIT or t.key == "tax_job":
         r.name = r.get("被查询者姓名", "企业名称", "税务登记人")
         r.id_no = clean_id(r.get("被查询者证件号码", "税务登记人证件号码"))
@@ -283,13 +304,27 @@ def from_row(type_name: str, sheet: str, row, data: dict, file_name: str = "", f
     return r
 
 
+_DOC_WORDS = re.compile(r"美团|外卖|饿了么|京东|快递|寄递|物流|微信|支付宝|信息|记录|订单|数据|资料|流水|反馈|查询|明细|的")
+
+
 def name_from_file(filename: str) -> tuple[str, str]:
-    """协查平台的文件名：对象_证件号或查询条件_文书号_资料类型。对象是号码、编码的不当姓名。"""
-    parts = re.sub(r"\.\w+$", "", (filename or "").replace("\\", "/").split("/")[-1]).split("_")
+    """文件名里写的查询对象（名称，证件号）。对象是号码、编码的不当姓名。
+
+    协查平台：对象_证件号或查询条件_文书号_资料类型；公安档案：姓名_证件号；关系人评分：云搜-综合分析-姓名-证件号；
+    寄递、外卖常是「姓名 + 资料名」。
+    """
+    stem = re.sub(r"\.\w+$", "", (filename or "").replace("\\", "/").split("/")[-1])
+    for m in re.finditer(r"(?:^|(?<=[-_ ]))([\u4e00-\u9fa5·]{2,15})[-_ ]([1-9]\d{13,20}[\dXx])(?=$|[-_ (（])", stem):
+        if not re.search(r"银行|平台|查询", m[1]):
+            return m[1], clean_id(m[2]) if len(m[2]) in (15, 18) else ""     # 位数不对的号码不拿来认人
+    if _DOC_WORDS.search(stem) and "_" not in stem:
+        left = [x for x in re.split(r"[-\s()（）\d]+", _DOC_WORDS.sub(" ", stem)) if re.fullmatch(r"[\u4e00-\u9fa5·]{2,4}", x)]
+        return (left[0], "") if len(left) == 1 else ("", "")
+    parts = stem.split("_")
     if len(parts) < 3:
         return "", ""
     name, code = parts[0].strip(), clean_id(parts[1])
-    if name.startswith("【") or re.search(r"\d{5,}|编码|代码|单号|卡号|签购单|号$", name) or not re.search(r"[\u4e00-\u9fa5A-Za-z]", name):
+    if name.startswith("【") or re.search(r"^.{2,8}银行$|\d{5,}|编码|代码|单号|卡号|签购单|号$", name) or not re.search(r"[\u4e00-\u9fa5A-Za-z]", name):
         return "", ""
     return name, code if re.fullmatch(r"[0-9A-Z\-]{8,20}", code) and not re.fullmatch(r"1\d{10}", code) else ""
 
@@ -308,6 +343,21 @@ def _rows(df) -> list[tuple[int, list[str]]]:
     return [(int(i) + 1, [str(c).strip() for c in row.tolist()]) for i, row in df.iterrows()]
 
 
+def _profile(name: str, rows) -> Optional[Record]:
+    """一人一页的电子档案：「标签：」后面一格是值。"""
+    data: dict[str, str] = {}
+    first = 0
+    for no, cells in rows[:60]:
+        for k, v in zip(cells, cells[1:]):
+            m = re.fullmatch(r"([\u4e00-\u9fa5/（）()]{2,12})[:：]", k)
+            if m and v and not re.search(r"[:：]$", v):
+                data.setdefault(m[1], v)
+                first = first or no
+    if len(data) >= 5 and "姓名" in data and any(x in data for x in ("身份证号码", "身份证号", "公民身份号码")):
+        return Record("profile", name, first, {k: v for k, v in data.items() if not v.startswith("=")})
+    return None
+
+
 def _plain_sheet(name: str, rows) -> tuple[list[Record], Optional[T], bool]:
     """普通表：一张表里可以上下叠几段，各有各的表头。返回 (记录, 首个类型, 是不是银行流水 / 账户表)。"""
     out, first, heads, cur = [], None, [], None
@@ -323,7 +373,7 @@ def _plain_sheet(name: str, rows) -> tuple[list[Record], Optional[T], bool]:
             if i < 15 and any({_h(x) for x in need} <= heads_here for need in _BANK_ACCT):
                 return [], None, True
             continue
-        if not filled:
+        if not filled or (len(filled) == 1 and re.search(r"无记录|未查到|没有查到|无数据|查无", filled[0])):
             continue
         data = {h: c for h, c in zip(heads, cells) if c}
         if all(_h(k) in {_h(x) for x in _ADMIN} | {_h("名称"), _h("证件类型"), _h("证件号码"), _h("查询对象名称"), _h("查询卡号")}
@@ -407,6 +457,10 @@ def read_sheets(sheets, filename: str = "") -> Book:
             if df is None or df.empty or SP.is_generated_sheet(name):
                 continue
             rows = _rows(df)
+            page = _profile(name, rows)
+            if page is not None:
+                book.records.append(page)
+                continue
             recs, t, bank = _plain_sheet(name, rows)
             if t is None and (bank or SP._is_flow_sheet(df)):
                 book.bank.append(name)
@@ -498,13 +552,45 @@ def _moment(*vals) -> str:
     return f"{day} {tm[:5]}".strip() or next((v for v in vals if v), "")
 
 
+def _num(v: str) -> str:
+    return re.sub(r"\.0+$", "", str(v or ""))
+
+
+def _flight_no(airline: str, no: str) -> str:
+    """有的写 CA1362，有的航空公司和号分两列（CA、1362）。"""
+    no = re.sub(r"\s", "", no).upper()
+    return f"{airline.strip().upper()}{no}" if re.fullmatch(r"\d{2,4}[A-Z]?", no) and re.fullmatch(r"[0-9A-Za-z]{2}", airline.strip()) else no
+
+
+def _late(start: str, end: str) -> str:
+    e = _moment(end)
+    return e if e >= start[:10] else ""                 # 有的表进港时间写成了订票时间，比航班日期还早
+
+
+_CLOSE = ("同住址", "同户号", "婚姻", "邻居", "同机构", "铁路同乘车", "同乘机", "同出入境", "同车违章", "同案人员", "同住宿", "在逃同案人员", "在逃同撤销",
+          "同订票", "同值机")
+
+
+def closeness_ties(r: Record) -> dict[str, str]:
+    """关系人评分里不是 0 的各项：{同住宿: 5, ……}。表里有、这里没列出的新项目也带上。"""
+    seen = False
+    out = {}
+    for k, v in r.data.items():
+        if _h(k) == _h("综合评分"):
+            seen = True
+            continue
+        if (k in _CLOSE or seen) and re.fullmatch(r"\d+(\.\d+)?", str(v).strip()) and float(v):
+            out[k] = _num(v)
+    return out
+
+
 def _unit(header_has: str, v: str) -> str:
     return f"{v}{header_has}" if v and re.fullmatch(r"-?[\d.,]+", v) else v
 
 
 def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
-    """assets 财产、limits 抵押查封、relations 人和人 / 人和企业、trips 行程、info 电话住址单位等。每条带记录标识 key 和来源。"""
-    out: dict[str, list[dict]] = {"assets": [], "limits": [], "relations": [], "trips": [], "info": []}
+    """assets 财产、limits 抵押查封、relations 人和人 / 人和企业、trips 行程、info 电话住址单位等、sends 寄递和外卖。每条带记录标识 key 和来源。"""
+    out: dict[str, list[dict]] = {"assets": [], "limits": [], "relations": [], "trips": [], "info": [], "sends": []}
     recs = list(records)
     policies: dict[str, Record] = {r.get("保单号"): r for r in recs if r.type == "policy" and r.get("保单号")}
     corps = {r.get("主体身份代码"): r.get("统一社会信用代码") for r in recs if r.type == "corp" and r.get("统一社会信用代码")}
@@ -536,8 +622,10 @@ def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
                                         "field": f, "value": v, "date": date, **src})
 
         def trip(kind, no, frm, to, start, end="", **k):
+            if end and end[:10] < start[:10]:
+                end = ""                        # 到达写得比出发还早：表里写错了，不带
             out["trips"].append({"kind": kind, "name": name, "id_no": idn, "no": no, "from": frm, "to": to, "start": start, "end": end,
-                                 "seat": k.get("seat", ""), "status": k.get("status", ""), "note": k.get("note", ""), **src})
+                                 "seat": k.get("seat", ""), "status": k.get("status", ""), "note": k.get("note") or "", "place": k.get("place", ""), **src})
 
         if t == "house":
             asset("house", g("房地坐落", "坐落", "房屋坐落", "不动产坐落", "房产地址", "房屋地址") or f"坐落未写（{g('不动产权证号', '不动产单元号') or '也没有证号'}）", no=g("不动产权证号", "产权证号", "房产证号", "合同编号"),
@@ -561,7 +649,7 @@ def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
         elif t == "vehicle":
             asset("vehicle", g(*_PLATE), no=g(*_VIN), model=g("品牌型号", "厂牌型号", "车辆品牌", "中文品牌", "品牌", "车辆型号"),
                   start=_day(g("初次登记日期", "注册登记日期", "登记日期", "购买日期")), status=g("机动车状态", "车辆状态", "状态"),
-                  amount=g("购置价格", "成交价格", "销售价格"), note="；".join(x for x in (g("车辆类型"), g("车身颜色"), g("抵押标记", "抵押状态")) if x))
+                  amount=g("购置价格", "成交价格", "销售价格"), note="；".join(x for x in (g("车辆类型"), g("车身颜色"), g("抵押标记", "抵押状态", "是否抵押/质押")) if x))
             info(phone=g("手机号码", "联系电话"), address=g("住所地址", "联系地址", "住址"))
         elif t == "policy":
             asset("insurance", g("保险产品名称", "险种名称"), no=g("保单号"), place=g("保险公司名称"), amount=g("保险账户价值") or g("累计缴纳保费"),
@@ -640,6 +728,29 @@ def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
             trip("航班", g("承运航班号", "市场航班号", "航班号"), g("起飞机场", "出发地", "起飞城市"), g("到达机场", "目的地", "到达城市"),
                  _moment(g("预计起飞日期", "起飞日期", "航班日期"), g("预计起飞时间", "起飞时间")), _moment(g("预计到达日期", "到达日期"), g("预计到达时间", "到达时间")),
                  seat=g("座位号"), note=g("行李总重(kg)") and f"行李 {g('行李总数')} 件 {g('行李总重(kg)')} 公斤")
+        elif t == "flight_log":
+            done = "未成行" not in r.sheet
+            trip("航班", _flight_no(g("航空公司"), g("航班号")), g("起飞机场", "起飞机场三字码"), g("到达机场", "到达机场三字码"),
+                 _moment(g("起飞日期"), g("起飞时间")), _moment(g("到达日期"), g("到达时间")), seat=f"{g('座位行号')}{g('座位号')}",
+                 status="已成行" if done else "未成行", note="；".join(x for x in (g("票面总价") and f"票价 {g('票面总价')}", g("行李件数") not in ("", "0") and f"行李 {g('行李件数')} 件",
+                                                                       g("订票处名字", "出票处office")) if x))
+            info(phone=g("手机号"))
+            if g("关联目标人"):
+                rel(name, idn, g("同行人类别") or "同机", g("关联目标人"), note=f"{_flight_no(g('航空公司'), g('航班号'))} {_day(g('起飞日期'))}")
+        elif t == "flight_leave":
+            trip("航班", _flight_no(g("航空公司"), g("航班号")), g("起飞港站"), g("到达航站"), _moment(g("航班日期"), g("离港时间")),
+                 _late(_moment(g("航班日期"), g("离港时间")), g("进港时间")), seat=g("旅客座位"), status="已成行")
+        elif t == "flight_book":
+            trip("航班", _flight_no(g("承运航空公司"), g("航班号")), g("起飞机场"), g("到达机场"), _moment(g("出发日期时间") or g("出发日期"), g("出发时间")),
+                 _moment(g("到达日期"), g("到达时间")), status="订票取消" if "取消" in g("客票状态") else "已订票",
+                 note=g("证件类型") not in ("", "居民身份证") and f"用{g('证件类型')} {g('证件号码')} 订票")
+        elif t == "rail_sale":
+            st = g("车票状态")
+            trip("铁路", g("车号", "车次"), g("发站"), g("到站"), _moment(g("发车日期")), seat=" ".join(x for x in (g("车厢号"), g("座位号")) if x),
+                 status="已退票" if "退" in st else "已改签" if "改" in st else "")
+        elif t == "exit_doc":
+            info(doc=" ".join(x for x in (g("证件种类"), g("证件号码"), _day(g("截止日期", "有效期至")) and f"有效期至 {_day(g('截止日期', '有效期至'))}") if x),
+                 date=_day(g("签发日期")))
         elif t in ("train", "train_with"):
             trip("铁路", g("列车车次", "同行车次"), g("发站", "乘车起始站"), g("到站", "乘车终止站"),
                  _moment(g("发车日期", "乘车时间"), g("发车时间")), seat=" ".join(x for x in (g("车厢号"), g("席位号"), g("席别")) if x),
@@ -662,7 +773,53 @@ def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
             trip("出入境", g("航班号", "交通工具", "证件号"), g("口岸", "出入口岸", "出入境口岸"), g("前往国家地区", "前往地"),
                  _moment(g("出入境日期", "出入境时间", "出境时间")), status=g("出入境类型", "出入境状态", "出入标识"))
         elif t == "hotel":
-            trip("住宿", g("房间号", "房号"), "", g("旅馆名称", "酒店名称", "宾馆名称"), _moment(g("入住时间", "入住日期")), _moment(g("退房时间", "离店时间")))
+            trip("住宿", g("房间号", "房间号码", "房号"), "", g(*_HOTEL), _moment(g("入住时间", "入住日期")), _moment(g("退房时间", "离店时间", "退房日期")),
+                 place=g("旅店地址", "旅馆地址", "酒店地址", "地址") or g("旅店区划", "旅馆区划"))
+        elif t == "driver":
+            info(address=g("登记住所详址", "登记住址"), mail_address=g("联系住所详址", "联系地址"), phone=g("手机号码", "联系电话"), date=_day(g("初次领证日期")))
+        elif t == "violation":
+            trip("交通违章", g(*_PLATE), "", g("违法地址", "违法地点", "违章地点", "违章地址"), _moment(g("违法时间", "违章时间")), note=g("违法行为", "违章行为"),
+                 place=g("违法地址", "违法地点", "违章地点", "违章地址"), status=g("处理机关"))
+            info(car=g(*_PLATE), date=_day(g("违法时间", "违章时间")))
+        elif t == "profile":
+            info(phone=g("手机号码", "电话号码", "联系电话"), address=g("户籍地址"), mail_address=g("其它地址", "其他地址", "现住址"), work_unit=g("从业单位", "工作单位"),
+                 occupation=g("职业"), gender=_SEX.get(g("性别"), ""), birthdate=_day(g("出生日期")), marriage=g("婚姻状况"), degree=g("最高学历"),
+                 politics=g("政治面貌"), ethnic=g("民族"), native=g("籍贯"), alias="、".join(x for x in (g("曾用名"), g("别名绰号")) if x), tag=g("行为标签"))
+        elif t == "degree":
+            info(degree=" ".join(x for x in (g("最高学历"), g("最高学位")) if x))
+        elif t == "closeness":
+            who, who_id = g("被查询人姓名") or r.file_name, r.file_id if r.file_name and g("被查询人姓名") in ("", r.file_name) else ""
+            ties = closeness_ties(r)
+            text = "、".join(f"{k} {v}" for k, v in ties.items())
+            kind = "婚姻关系" if ties.get("婚姻") else "同户" if ties.get("同户号") else "同住址" if ties.get("同住址") else "公安关系人"
+            rel(who, who_id, kind, name, idn, note=f"评分 {_num(g('综合评分'))}" + (f"：{text}" if text else "") + (f"；背景 {g('背景')}" if g("背景") else ""))
+            if g("背景"):
+                info(tag=g("背景"))
+        elif t == "express":
+            me = r.file_name
+            phone_ = lambda v: re.sub(r"\.0$", "", v)  # noqa: E731
+            send = {"name": g("发货人姓名", "寄件人姓名", "寄件人"), "phone": phone_(g("发货人手机", "寄件人手机", "寄件人电话")), "address": g("发货人地址", "寄件人地址", "寄件地址")}
+            recv = {"name": g("收货人姓名", "收件人姓名", "收件人"), "phone": phone_(g("收货人手机", "收件人手机", "收件人电话")), "address": g("收货人地址", "收件人地址", "收件地址")}
+            when = _day(g("揽件时间", "寄件时间", "收件时间", "下单时间", "签收时间", "预计到达时间"))
+            out["sends"].append({"kind": "寄递", "name": me, "id_no": r.file_id, "time": when, "from": send, "to": recv, "no": g("运单号", "快递单号", "邮件号"),
+                                 "item": " ".join(x for x in (g("物品名称", "寄递物品", "内件品名"), g("物品数量") not in ("", "1", "1.0") and f"{_num(g('物品数量'))} 件") if x),
+                                 "company": g("公司名称", "快递公司", "寄递企业"), "amount": "", "status": "", "extra": "", **src})
+            for p_ in (send, recv):
+                if p_["name"]:
+                    info(who=p_["name"], who_id="", phone=p_["phone"], mail_address=p_["address"], date=when)
+            if send["name"] and recv["name"]:
+                rel(send["name"], "", "寄递", recv["name"], "", recv["phone"], f"{when} {g('物品名称', '寄递物品', '内件品名')}".strip())
+        elif t == "takeout":
+            clean = lambda v: re.sub(r"^[`^\s]+|[`^\s]+$", "", v)  # noqa: E731
+            when = _moment(g("支付时间", "创建订单时间", "下单时间"))
+            to = {"name": g("收货人"), "phone": g("收货手机号", "收货人手机号"), "address": clean(g("收货地址"))}
+            city = "".join(dict.fromkeys(x for x in (g("省份"), g("城市")) if x))
+            pos = "".join(dict.fromkeys(x for x in (g("定位省份"), g("定位城市"), g("定位区县")) if x))
+            out["sends"].append({"kind": "外卖", "name": name, "id_no": idn, "time": when, "from": {"name": g("商家名称"), "phone": g("商家电话"), "address": g("商家地址"), "city": city},
+                                 "to": to, "no": clean(g("外卖订单号", "订单号")), "item": g("菜品", "商品"), "company": g("app") or "外卖",
+                                 "amount": g("实付金额"), "status": g("订单状态"), "at": pos,
+                                 "extra": "；".join(x for x in (g("设备型号") and f"设备 {g('设备型号')}", g("下单IP") and f"IP {g('下单IP')}", pos and f"下单定位 {pos}") if x), **src})
+            info(phone=g("绑定手机号"), date=when[:10])
         elif t == "bank_customer":
             info(phone="、".join(x for x in (g("联系手机"), g("联系电话")) if x), address=g("住宅地址"), work_unit=g("工作单位"), email=g("邮箱地址"),
                  tel=g("住宅电话"))
@@ -678,8 +835,8 @@ def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
                 rel(name, idn, f"户主的{g('与户主关系')}", g("户主姓名"), g("户主证件号码", "户主身份证号"))
         elif t == "marriage":
             st = g("业务类型", "登记类型", "婚姻状态")
-            rel(g("男方姓名", "男方"), g("男方证件号码", "男方身份证号", "男方证件号"), "前配偶" if "离" in st else "配偶", g("女方姓名", "女方"),
-                g("女方证件号码", "女方身份证号", "女方证件号"), note=f"{st} {_day(g('登记日期', '登记时间', '结婚登记日期'))}".strip())
+            rel(g("男方姓名", "男方"), g("男方证件号码", "男方身份证号", "男方证件号", "男方公民身份号码"), "前配偶" if "离" in st else "配偶", g("女方姓名", "女方"),
+                g("女方证件号码", "女方身份证号", "女方证件号", "女方公民身份号码"), note=f"{st} {_day(g('登记日期', '登记时间', '结婚登记日期'))}".strip())
         elif t == "social":
             info(work_unit=g("参保单位", "缴费单位", "单位名称"), date=_day(g("缴费年月", "缴费月份", "起始日期")))
         elif t == "housing_fund":

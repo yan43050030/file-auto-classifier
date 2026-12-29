@@ -34,6 +34,8 @@ def _person_key(name, pid):
 
 def _good_name(n):
     n = (n or '').strip()
+    if n in ('性别', '姓名', '名称', '户名', '民族', '证件号码', '身份证号', '出生日期', '联系电话', '住址', '本人'):     # 表头字,不是人名
+        return ''
     return n if n and 2 <= len(n) <= 40 and not re.search(r'\d{4,}', n) else ''
 
 

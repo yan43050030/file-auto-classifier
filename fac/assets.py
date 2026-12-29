@@ -3,12 +3,13 @@
 
 认表用 Case Intel 同一套规则(flowcore/materials.py,按列名认,不看文件名)。得出:
   《资产信息表.xlsx》(归档库根目录):按人汇总、财产明细、抵押查封、银行账户;
-  《人员信息表.xlsx》里的「关联人」「行程」两页,以及电话、住址、单位等(见 info_extract);
+  《人员信息表.xlsx》里的「关联人」「行程」「交通违章」「寄递外卖」几页,以及电话、住址、单位等(见 info_extract);
   案件数据包的 协查资料.csv(见 export_pkg)。
 只读,不改动材料。金额按原表写的,不换算、不取整。
 """
 
 import os
+import re
 from decimal import Decimal, InvalidOperation
 
 from .util import long_path
@@ -125,13 +126,18 @@ def collect(root, log=None, progress=None, cancel=None):
 
 
 def facts_of(items):
-    """→ {assets, limits, relations, trips, info}:每条多了 person(人员文件夹)和 file(归档路径)。
+    """→ {assets, limits, relations, trips, info, sends}:每条多了 person(人员文件夹)和 file(归档路径)。
     同一行放在几份文件里的只算一次。"""
     from .flowcore import materials as M
-    out = {k: [] for k in ('assets', 'limits', 'relations', 'trips', 'info')}
+    out = {k: [] for k in ('assets', 'limits', 'relations', 'trips', 'info', 'sends')}
     seen = set()
     for it in items:
         got = M.facts(it.records)
+        if it.person:                               # 文件名里证号写错了位、没写证号的:名字就是文件夹的人,用文件夹的证号
+            fname, fid = name_of(it.person), id_of(it.person)
+            for x in (x for k in ('relations', 'trips', 'info', 'sends') for x in got.get(k, ())):
+                if fid and not x['id_no'] and x['name'] == fname:
+                    x['id_no'] = fid
         mine = set()
         for k, lst in got.items():
             for x in lst:
@@ -156,6 +162,17 @@ def who_of(person, name, pid):
     return _who_raw({'person': person, 'name': name or '', 'id': pid or ''})
 
 
+def name_of(folder):
+    from .library import parse_folder
+    return parse_folder(folder)[0] or folder
+
+
+def id_of(folder):
+    from .library import parse_folder
+    code = parse_folder(folder)[1] or ''
+    return '' if '*' in code else code
+
+
 HEAD = ['人员 / 企业', '类别', '名称 / 坐落 / 号牌', '编号(证号 / 保单号 / 识别代号)', '机构', '规格 / 用途', '数量 / 面积 / 比例', '金额', '币种',
         '起始日期', '截止日期', '数据日期', '状态', '抵押 / 查封', '说明', '权利人', '权利人证件号', '在谁的材料里', '来源文件', '工作表', '行号']
 HEAD_LIMIT = ['人员 / 企业', '类别', '坐落', '不动产单元号', '内容', '来源文件', '工作表', '行号']
@@ -163,6 +180,9 @@ HEAD_REL = ['人员 / 企业', '证件号', '关系', '关联人 / 单位', '关
             '工作表', '行号']
 HEAD_TRIP = ['人员', '证件号', '类别', '班次 / 房号', '出发 / 口岸', '到达 / 地点', '开始时间', '结束时间', '座位', '状态', '说明', '在谁的材料里',
              '来源文件', '工作表', '行号']
+HEAD_FINE = ['人员', '证件号', '号牌', '时间', '地点', '违章行为', '处理机关', '在谁的材料里', '来源文件', '工作表', '行号']
+HEAD_SEND = ['人员', '类别', '时间', '寄出人 / 商家', '寄出电话', '寄出地址', '收件人', '收件电话', '收件地址', '物品 / 菜品', '快递公司 / 平台',
+             '金额', '状态', '单号', '说明', '在谁的材料里', '来源文件', '工作表', '行号']
 HEAD_BANK = ['人员 / 企业', '银行', '户名', '账号', '卡号', '币种', '情况', '当前余额', '余额日期', '账户状态']
 NOTE = '备注'
 
@@ -187,6 +207,12 @@ def limit_rows(facts):
              x['row']] for x in facts['limits']]
 
 
+def score_of(note):
+    """公安关系人的综合评分(写在说明开头),没有就是 -1。"""
+    m = re.search(r'评分 (\d+(?:\.\d+)?)', note or '')
+    return float(m.group(1)) if m else -1.0
+
+
 def relation_rows(facts):
     rows = [[x['name'], x['id_no'], x['relation'], x['other'], x['other_id'], x['phone'], x['note'], x['type'], x['person'] or '未分类',
              x['file'], x['sheet'], x['row']] for x in facts['relations']]
@@ -201,12 +227,65 @@ def relation_rows(facts):
                 o[6] = '\n'.join(x for x in (o[6], r[6]) if x)
         else:
             out[k] = r
-    return sorted(out.values(), key=lambda r: (r[8], r[0], r[2], r[3]))
+    # 有评分的(公安关系人)排在一起,从高到低
+    return sorted(out.values(), key=lambda r: (r[8], r[0], score_of(r[6]) >= 0, -score_of(r[6]), r[2], r[3]))
+
+
+_DONE = ('已成行', '未成行', '已订票', '订票取消')
+
+
+def merged_trips(facts):
+    """行程:同一个人同一天同一个航班(铁路还要同一段、同样状态),订票、离港、进出港、票面各有一条的
+    并成一条,sources 写明几处。交通违章不在里面。"""
+    out, flights = [], {}
+    for t in facts['trips']:
+        if t['kind'] == '交通违章':
+            continue
+        x = dict(t, sources=[t['type']])
+        no = re.sub(r'\W', '', str(t['no'])).upper()
+        if t['kind'] in ('航班', '铁路') and no and str(t['start'])[:10]:
+            k = (t['person'], t['id_no'] or t['name'], no, str(t['start'])[:10])
+            if t['kind'] == '铁路':
+                k += (t['from'], t['to'], t['status'])
+            o = flights.get(k)
+            if o is not None:
+                for f in ('start', 'end'):                     # 写到几点几分的比只写日期的好
+                    if len(str(x[f])) > len(str(o[f])):
+                        o[f] = x[f]
+                for f in ('from', 'to'):                       # 写站名的比三字码好
+                    if x[f] and (not o[f] or re.fullmatch(r'[A-Z]{3}', o[f])):
+                        o[f] = x[f]
+                o['seat'] = o['seat'] or x['seat']
+                for f, sep in (('status', '、'), ('note', ';')):
+                    o[f] = sep.join(dict.fromkeys(v for v in o[f].split(sep) + x[f].split(sep) if v))
+                o['status'] = '、'.join(sorted(filter(None, o['status'].split('、')), key=lambda v: _DONE.index(v) if v in _DONE else 9))
+                o['sources'] = list(dict.fromkeys(o['sources'] + x['sources']))
+                continue
+            flights[k] = x
+        out.append(x)
+    return out
 
 
 def trip_rows(facts):
-    return sorted([[x['name'], x['id_no'], x['kind'], x['no'], x['from'], x['to'], x['start'], x['end'], x['seat'], x['status'], x['note'],
-                    x['person'] or '未分类', x['file'], x['sheet'], x['row']] for x in facts['trips']], key=lambda r: (r[11], r[0], r[6]))
+    rows = []
+    for x in merged_trips(facts):
+        note = ';'.join(v for v in (x['note'], x['kind'] == '住宿' and x.get('place'),
+                                    len(x['sources']) > 1 and f'{"、".join(x["sources"])}都有') if v)
+        rows.append([x['name'], x['id_no'], x['kind'], x['no'], x['from'], x['to'], x['start'], x['end'], x['seat'], x['status'], note,
+                     x['person'] or '未分类', x['file'], x['sheet'], x['row']])
+    return sorted(rows, key=lambda r: (r[11], r[0], r[6]))
+
+
+def fine_rows(facts):
+    return sorted([[x['name'], x['id_no'], x['no'], x['start'], x['to'] or x.get('place', ''), x['note'], x['status'], x['person'] or '未分类',
+                    x['file'], x['sheet'], x['row']] for x in facts['trips'] if x['kind'] == '交通违章'], key=lambda r: (r[7], r[0], r[3]))
+
+
+def send_rows(facts):
+    return sorted([[who_of(x['person'], x['name'], x['id_no']), x['kind'], x['time'], x['from']['name'], x['from']['phone'],
+                    x['from']['address'] or x['from'].get('city', ''), x['to']['name'], x['to']['phone'], x['to']['address'], x['item'],
+                    x['company'], x['amount'], x['status'], x['no'], x['extra'], x['person'] or '未分类', x['file'], x['sheet'], x['row']]
+                   for x in facts.get('sends', ())], key=lambda r: (r[15], r[0], r[1], r[2]))
 
 
 def bank_accounts(root, folders):
@@ -318,6 +397,8 @@ def write(root, facts, out_path=None):
 
 # 户籍、车辆这些表原来的通用摘录读得更全(法定代表人、联系人……),照旧
 _GENERIC = ('户籍婚姻社保', '车辆', '其他')
+# 这几种虽然在上面的组里,通用摘录会把表里的关系人当成一个个人员来列:按资料识别的结果来
+_OURS = ('profile', 'closeness', 'degree', 'exit_doc', 'violation')
 _FIELD = {'phone': 'phones', 'tel': 'phones', 'address': 'address', 'mail_address': 'address', 'work_unit': 'work', 'occupation': 'job',
           'legal': 'legal', 'email': 'email', 'gender': 'gender', 'birthdate': 'birth'}
 
@@ -325,13 +406,13 @@ _FIELD = {'phone': 'phones', 'tel': 'phones', 'address': 'address', 'mail_addres
 def info_groups(item):
     """一份材料里的人员信息:[(行号, 工作表, 资料类型, 姓名, 证号, {字段: 值})];通用摘录来读的返回 None。"""
     from .flowcore import materials as M
-    recs = [r for r in item.records if r.spec.group not in _GENERIC]
-    if not recs:
+    if all(r.spec.group in _GENERIC and r.type not in _OURS for r in item.records):
         return None
+    own = {r.key: r.file_name for r in item.records if r.type == 'express'}
     out = {}
-    for x in M.facts(recs)['info']:
+    for x in M.facts(item.records)['info']:
         f = _FIELD.get(x['field'])
-        if not f:
+        if not f or x['key'] in own and x['name'] != own[x['key']]:       # 寄件人、收件人只在「寄递外卖」页列,不当成登记的人员
             continue
         base = (x['key'], x['name'], x['id_no'])
         k, n = base + (0,), 0
