@@ -125,17 +125,19 @@ def collect(root, log=None, progress=None, cancel=None):
     return out
 
 
-def facts_of(items):
-    """→ {assets, limits, relations, trips, info, sends}:每条多了 person(人员文件夹)和 file(归档路径)。
-    同一行放在几份文件里的只算一次。"""
+def facts_of(items, flow_people=None):
+    """→ {assets, limits, relations, trips, info, sends, pool, pool_note}:每条多了 person(人员文件夹)和 file(归档路径)。
+    同一行放在几份文件里的只算一次。
+    pool 是云搜关系人的整份名单(可能几千人,绝大部分没用),只有挑出来的才进 relations,见 _pick_pool。
+    flow_people(人员文件夹) → 这个人流水里的对手 [{name, id_no, phone, src}],给了就一起对照。"""
     from .flowcore import materials as M
-    out = {k: [] for k in ('assets', 'limits', 'relations', 'trips', 'info', 'sends')}
+    out = {k: [] for k in ('assets', 'limits', 'relations', 'trips', 'info', 'sends', 'pool')}
     seen = set()
     for it in items:
         got = M.facts(it.records)
         if it.person:                               # 文件名里证号写错了位、没写证号的:名字就是文件夹的人,用文件夹的证号
             fname, fid = name_of(it.person), id_of(it.person)
-            for x in (x for k in ('relations', 'trips', 'info', 'sends') for x in got.get(k, ())):
+            for x in (x for k in ('relations', 'trips', 'info', 'sends', 'pool') for x in got.get(k, ())):
                 if fid and not x['id_no'] and x['name'] == fname:
                     x['id_no'] = fid
         mine = set()
@@ -153,7 +155,56 @@ def facts_of(items):
             limits.setdefault(x['unit_no'], []).append(f'{x["what"]}:{x["text"]}' if x['text'] else x['what'])
     for a in out['assets']:
         a['limit'] = '\n'.join(dict.fromkeys(limits.get(a.get('unit_no') or '-', [])))
+    _pick_pool(out, flow_people)
     return out
+
+
+POOL = '云搜关系人'
+
+
+def _pick_pool(facts, flow_people=None):
+    """云搜关系人名单里只挑两种人放进 relations:疑似近亲属(写明依据),和在别的资料里也出现过的(写明在哪)。
+    其余的不列,pool_note 记下 {人员文件夹: (名单共几人, 列出几人)}。"""
+    from .flowcore import materials as M
+    facts['pool_note'] = {}
+    by = {}
+    for x in facts['pool']:
+        by.setdefault(x['person'], []).append(x)
+    if not by:
+        return
+    folders = {x['person'] for k in ('relations', 'trips', 'info', 'sends', 'pool', 'assets') for x in facts[k] if x['person']}
+    for person, pool in by.items():
+        M.mark_kin(pool)
+        others = [{'name': name_of(f), 'id_no': id_of(f), 'phone': '', 'src': '本案人员'} for f in sorted(folders) if f != person]
+        for x in facts['relations']:
+            if x['person'] == person:
+                others.append({'name': x['other'], 'id_no': x['other_id'], 'phone': x['phone'], 'src': x['type']})
+                others.append({'name': x['name'], 'id_no': x['id_no'], 'phone': '', 'src': x['type']})
+        for x in facts['sends']:
+            if x['person'] == person:
+                others += [{'name': x[s]['name'], 'id_no': '', 'phone': x[s]['phone'], 'src': x['kind']}
+                           for s in ('from', 'to') if s == 'to' or x['kind'] == '寄递']
+        if flow_people and person:
+            others += flow_people(person)
+        me = name_of(person) if person else ''
+        got = M.pool_pick(pool, [o for o in others if o['name'] != me])
+        for x in got['kin'] + got['seen']:
+            sure = any(h['by'] != '仅同名' for h in x['hits'])
+            seen = '、'.join(dict.fromkeys(h['src'] + ('(仅同名,待核实)' if h['by'] == '仅同名' else f'({h["by"]}相同)') for h in x['hits']))
+            ties = '、'.join(f'{k} {v}' for k, v in x['ties'].items())
+            note = ';'.join(t for t in (f'评分 {x["score"]}' + (f':{ties}' if ties else ''), x['kin'] and f'依据:{x["kin_why"]}',
+                                        seen and f'别处出现:{seen}', x['bg'] and f'背景 {x["bg"]}') if t)
+            facts['relations'].append({
+                'name': x['name'], 'id_no': x['id_no'], 'relation': x['kin'] or POOL, 'other': x['other'], 'other_id': x['other_id'],
+                'phone': x['phone'], 'note': note, 'company': False, 'rank': x['kin_rank'] or (4 if sure else 5),
+                **{k: x[k] for k in ('key', 'type', 'sheet', 'row', 'person', 'file')}})
+        facts['pool_note'][person] = (got['total'], len(got['kin']) + len(got['seen']))
+
+
+def pool_text(facts):
+    """名单没有全列的说明:[一句话]。"""
+    return [f'{p or "未分类"}:{POOL}名单共 {n} 人,这里只列疑似近亲属和在别的资料里也出现过的 {k} 人,其余 {n - k} 人请看原文件'
+            for p, (n, k) in sorted(facts.get('pool_note', {}).items())]
 
 
 def who_of(person, name, pid):
@@ -208,14 +259,14 @@ def limit_rows(facts):
 
 
 def score_of(note):
-    """公安关系人的综合评分(写在说明开头),没有就是 -1。"""
+    """云搜关系人的综合评分(写在说明开头),没有就是 -1。"""
     m = re.search(r'评分 (\d+(?:\.\d+)?)', note or '')
     return float(m.group(1)) if m else -1.0
 
 
 def relation_rows(facts):
     rows = [[x['name'], x['id_no'], x['relation'], x['other'], x['other_id'], x['phone'], x['note'], x['type'], x['person'] or '未分类',
-             x['file'], x['sheet'], x['row']] for x in facts['relations']]
+             x['file'], x['sheet'], x['row'], x.get('rank', 0)] for x in facts['relations']]
     # 同一对人、同一种关系只列一行:同行、代买票往往几十条,说明合在一起
     out = {}
     for r in rows:
@@ -227,8 +278,8 @@ def relation_rows(facts):
                 o[6] = '\n'.join(x for x in (o[6], r[6]) if x)
         else:
             out[k] = r
-    # 有评分的(公安关系人)排在一起,从高到低
-    return sorted(out.values(), key=lambda r: (r[8], r[0], score_of(r[6]) >= 0, -score_of(r[6]), r[2], r[3]))
+    # 云搜名单里挑出来的排在一起:近亲属按把握大小在前,同样的按评分从高到低
+    return [r[:-1] for r in sorted(out.values(), key=lambda r: (r[8], r[0], r[-1], -score_of(r[6]), r[2], r[3]))]
 
 
 _DONE = ('已成行', '未成行', '已订票', '订票取消')

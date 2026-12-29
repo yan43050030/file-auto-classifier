@@ -110,7 +110,8 @@ def test_people_table_and_profile(tmp_path):
     assert not any(r[2] == '交通违章' for r in A.trip_rows(facts))
     assert [r[2:7] for r in A.fine_rows(facts)] == [['京A00001', '2025-02-03 10:00', '某路口', '违反禁止标线', '某支队']]
     rel = [r for r in A.relation_rows(facts) if '评分' in r[6]]
-    assert [r[3] for r in rel] == ['李大明', '钱小三', '赵小二'] and {r[1] for r in rel} == {BAD}      # 评分高的在前,证号用文件夹的
+    assert [r[3] for r in rel] == ['李大明'] and {r[1] for r in rel} == {BAD}      # 没用的两个不列,证号用文件夹的
+    assert facts['pool_note'][who] == (3, 1)
     assert len(A.send_rows(facts)) == 2
     b = P.briefs(items, facts)[who]
     assert b['关联人'].startswith('李大明(') and '评分 38' in b['关联人'].split('\n')[0] and '寄递' in b['关联人'].split('\n')[0]
@@ -121,6 +122,58 @@ def test_people_table_and_profile(tmp_path):
     people = {r['name'] for r in recs}
     assert people == {'王小芳'}, people                       # 评分表里的关系人、寄件人不当成一个个登记的人员
     assert {t for t, *_x in P.sections(items, facts, who)} >= {'关联人', '行程', '交通违章', '寄递外卖'}
+
+
+def fake_id(area, ymd, seq):
+    from fac.idcard import valid_id18 as ok
+    return next(x for x in (f'{area}{ymd}{seq:03d}{c}' for c in '0123456789X') if ok(x))
+
+
+def test_big_pool_keeps_only_useful_people(tmp_path):
+    """云搜名单几千人:只列疑似近亲属和在流水、寄递里也出现过的,其余只写人数,不进任何一张表。"""
+    import random
+    import time
+    from fac import assets as A, info_extract as IE, profile as P
+    me = fake_id('110101', '19850101', 2)
+    d, out, who, rnd = tmp_path / 'in', tmp_path / 'out', f'王小芳_{me}', random.Random(7)
+    head = ['被查询人姓名', '姓名', '身份证号', '综合评分', '婚姻', '同户号', '同住址', '铁路同乘车', '背景']
+    rows = [['王小芳', '李大明', fake_id('110101', '19830101', 1), 38, 1, 1, 1, 0, ''],
+            ['王小芳', '王老汉', fake_id('110101', '19580101', 1), 20, 0, 1, 1, 0, ''],
+            ['王小芳', '王小宝', fake_id('110101', '20120101', 1), 19, 0, 1, 1, 0, ''],
+            ['王小芳', '周小五', fake_id('320101', '19900101', 1), 2, 0, 0, 0, 1, ''],          # 寄递里有
+            ['王小芳', '钱对手', fake_id('330101', '19900101', 1), 2, 0, 0, 0, 1, '']]          # 流水里有
+    for i in range(4000):
+        rows.append(['王小芳', '赵钱孙吴郑冯陈褚卫蒋'[i % 10] + chr(0x4e00 + i % 3000) + chr(0x5e00 + i // 10),
+                     fake_id(f'{rnd.choice((13, 21, 32, 37, 44, 51))}0{rnd.randint(1, 9)}{rnd.randint(10, 29)}', f'{rnd.randint(1950, 2005)}0{rnd.randint(1, 9)}1{rnd.randint(0, 9)}', i % 999),
+                     2, 0, 0, 0, 1, ''])
+    book(d / f'云搜-综合分析-王小芳-{me}.xlsx', {'Sheet1': [head] + rows})
+    book(d / '王小芳寄递信息.xlsx', {'Sheet1': [['发货人姓名', '发货人手机', '发货人地址', '收货人姓名', '收货人手机', '收货人地址', '运单号', '物品名称', '揽件时间'],
+                                      ['周小五', '13900000005', '甲市某路5号', '王小芳', '13800000001', '乙市某路2号', 'SF2', '书', '2025-01-06']]})
+    book(d / f'建设银行交易流水_王小芳_{me}.xlsx', {'交易流水': [['本方账号', '借贷标志', '交易金额', '交易余额', '交易时间', '交易对方名称', '交易对方账号'],
+                                             ['6217000000000000019', '进', '100', '100', '20240101100000', '钱对手', '6217000000000000027'],
+                                             ['6217000000000000019', '出', '30', '70', '20240102100000', '某超市', '6217000000000000035']]})
+    run(d, out)
+    t = time.time()
+    said = []
+    IE.run(str(out), log=said.append)
+    assert time.time() - t < 60
+    wb = openpyxl.load_workbook(out / '人员信息表.xlsx')
+    rel = [[str(c or '') for c in r] for r in wb['关联人'].iter_rows(min_row=2, values_only=True)]
+    pool = [r for r in rel if '评分' in r[6]]
+    assert [r[3] for r in pool][:3] and {r[3] for r in pool} == {'李大明', '王老汉', '王小宝', '周小五', '钱对手'}, [r[3] for r in pool][:20]
+    by = {r[3]: r for r in pool}
+    assert '疑似配偶' in by['李大明'][2] and '父母辈' in by['王老汉'][2] and '子女辈' in by['王小宝'][2]
+    assert '依据' in by['王老汉'][6] and '寄递' in by['周小五'][6] and '流水对手(仅同名,待核实)' in by['钱对手'][6]
+    tip = next(r[0] for r in rel if '名单共' in r[0])
+    assert '名单共 4005 人' in tip and '的 5 人,其余 4000 人' in tip and any('名单共 4005 人' in x for x in said)
+    assert wb['按人汇总'].max_row < 12 and wb['逐条明细'].max_row < 12
+    items = A.collect(str(out))
+    facts = A.facts_of(items)
+    ix = P.Index(facts)
+    assert '云搜关系人名单里有同名的' in ix.look(who, {'counterpart': rows[50][1]}) and ix.look(who, {'counterpart': '某超市'}) == ''
+    assert sum(len(r) for _t, _h, r in P.sections(items, facts, who)) < 50
+    # 整份名单照样逐行进数据包,给 Case Intel 存成底册
+    assert sum(1 for r in A.csv_rows(items) if r[2] == '关系人评分') == 4005
 
 
 def test_header_words_are_not_people():

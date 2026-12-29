@@ -9,7 +9,8 @@
 
   read_book(内容, 文件名)  → Book：records 逐行记录、unknown 没认出的表、bank 交给流水 / 开户链路的表
   from_row(类型, 表, 行号, 内容) → 同样的记录（案件数据包「协查资料.csv」用）
-  facts(records)          → {assets, limits, relations, trips, info, sends}
+  facts(records)          → {assets, limits, relations, trips, info, sends, pool}
+  pool_pick(pool, others) → 关系人名单里值得列出来的人（疑似近亲属、别处也出现过的）
 
 记录的标识只按「类型 + 这一行的内容」算，查询文书号、反馈单位、反馈时间不算在内：同一行放在哪个文件里、
 从哪条路导入，标识都一样，导入时据此不重复。同一文件里真有几行一模一样的，按第几次出现区分。
@@ -23,6 +24,7 @@ import json
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Iterable, Optional
 
 from . import statement_parser as SP
@@ -571,6 +573,14 @@ _CLOSE = ("同住址", "同户号", "婚姻", "邻居", "同机构", "铁路同�
           "同订票", "同值机")
 
 
+def about(r: Record) -> tuple[str, str]:
+    """这一行归在谁名下。关系人评分是一份名单，归查询对象，不归名单里的人。"""
+    if r.type != "closeness":
+        return r.name, r.id_no
+    who = r.get("被查询人姓名") or r.file_name
+    return who, r.file_id if r.file_name and who == r.file_name else ""
+
+
 def closeness_ties(r: Record) -> dict[str, str]:
     """关系人评分里不是 0 的各项：{同住宿: 5, ……}。表里有、这里没列出的新项目也带上。"""
     seen = False
@@ -588,9 +598,143 @@ def _unit(header_has: str, v: str) -> str:
     return f"{v}{header_has}" if v and re.fullmatch(r"-?[\d.,]+", v) else v
 
 
+def _born(id_no: str) -> Optional[date]:
+    m = re.fullmatch(r"[\d*]{6}(\d{8})[\d*]{3}[\dX*]", id_no) or re.fullmatch(r"[\d*]{6}(\d{6})[\d*]{3}", id_no)
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m[1] if len(m[1]) == 8 else f"19{m[1]}", "%Y%m%d").date()
+    except ValueError:
+        return None
+
+
+def _male(id_no: str, sex: str = "") -> Optional[bool]:
+    """证件号优先，没有再看性别列。"""
+    c = id_no[16:17] if len(id_no) == 18 else id_no[14:15] if len(id_no) == 15 else ""
+    return int(c) % 2 == 1 if c.isdigit() else True if "男" in sex else False if "女" in sex else None
+
+
+_COMPOUND = ("欧阳", "司马", "上官", "诸葛", "皇甫", "尉迟", "公孙", "慕容", "令狐", "宇文", "长孙", "司徒", "夏侯", "轩辕", "端木", "东方", "南宫", "独孤", "百里", "呼延")
+_surname = lambda n: n[:2] if n[:2] in _COMPOUND and len(n) > 2 else n[:1]  # noqa: E731
+CROWD = 15                                  # 同户、同住址超过这么多人的，当集体户、宿舍看，单凭这一项不算
+
+
+def mark_kin(pool: list[dict]) -> list[dict]:
+    """关系人名单里疑似近亲属的，标上称呼和依据（kin、kin_why、kin_rank：1 把握较大、2 一般、3 较弱、0 不是）。只是推测，要人核实。
+
+    只同姓、只同籍贯、只同住址、只一起坐过车的都不算：名单常有几千人，绝大部分没有用。
+    """
+    crowd: Counter = Counter()
+    for x in pool:
+        for k in ("同户号", "同住址"):
+            if x["ties"].get(k):
+                crowd[(x["name"], x["id_no"], k)] += 1
+    for x in pool:
+        x.update(kin="", kin_why="", kin_rank=0)
+        ties, me, he = x["ties"], x["id_no"], x["other_id"]
+        house = "同户号" in ties
+        packed = {k: crowd[(x["name"], x["id_no"], k)] > CROWD for k in ("同户号", "同住址")}
+        fam = bool(x["name"] and x["other"]) and _surname(x["name"]) == _surname(x["other"])
+        area = len(me) >= 15 and len(he) >= 15 and me[:6].isdigit() and me[:6] == he[:6]
+        together = [k for k in ("同住宿", "同订票", "同车违章") if ties.get(k)]
+        why = []
+        if ties.get("婚姻"):
+            rank = 1
+            why.append("公安登记有婚姻关系")
+        elif house and not packed["同户号"]:
+            rank = 1
+            why.append("同一户号")
+        elif (house or "同住址" in ties) and fam and area:
+            rank = 2
+        elif "同住址" in ties and not packed["同住址"] and (fam or area):
+            rank = 2
+        elif fam and area and together:
+            rank = 3
+        else:
+            continue
+        if rank > 1 or not ties.get("婚姻"):
+            why += [f"同户的有 {crowd[(x['name'], x['id_no'], '同户号')]} 人，像集体户"] if house and packed["同户号"] else []
+            why += ["同住址"] if "同住址" in ties else []
+            why += [k.replace("同", "一起", 1) if k != "同车违章" else k for k in together] if rank == 3 else []
+        why += ["同姓"] if fam else []
+        why += ["证件号前 6 位相同（原户籍同县区）"] if area else []
+        a, b = _born(me), _born(he)
+        gap = round((b - a).days / 365.25, 1) if a and b else None          # 正数：对方年纪小
+        if gap is not None:
+            why.append(f"对方{'小' if gap > 0 else '大'} {abs(gap):.0f} 岁" if abs(gap) >= 1 else "年龄相仿")
+        sa, sb = _male(me), _male(he, x["gender"])
+        if ties.get("婚姻"):
+            kin = "疑似配偶或前配偶"
+        elif gap is None:
+            kin = "同户，关系不明" if house else "疑似亲属，关系不明"
+        elif abs(gap) < 16:
+            kin = "疑似兄弟姐妹" if fam else "疑似配偶" if None not in (sa, sb) and sa != sb else "疑似同辈亲属"
+        elif abs(gap) <= 45:
+            kin = "疑似子女辈" if gap > 0 else "疑似父母辈"
+        else:
+            kin = "疑似孙辈" if gap > 0 else "疑似祖辈"
+        x.update(kin=kin, kin_why="，".join(why), kin_rank=rank)
+    return pool
+
+
+def _same_id(a: str, b: str) -> Optional[bool]:
+    """两个证件号是不是同一个；看不出来（有一边没写、打码露得太少）返回 None。"""
+    if not a or not b:
+        return None
+    if "*" not in a + b:
+        return a == b if len(a) == len(b) else None
+    if len(a) != len(b):
+        return None
+    seen = [(x, y) for x, y in zip(a, b) if "*" not in (x, y)]
+    return False if any(x != y for x, y in seen) else True if len(seen) >= 6 else None
+
+
+def pool_hits(pool: list[dict], others: Iterable[dict]) -> None:
+    """名单里的人在别的资料里出现过的，写上 hits：[{src, by}]，by 是 证件号 / 电话 / 仅同名。证件号对不上的同名不算。
+
+    others：[{name, id_no, phone, src}]，不要把名单自己放进来。
+    """
+    clean = lambda v: re.sub(r"\s", "", str(v or ""))  # noqa: E731
+    by_name: dict[str, list] = {}
+    by_id: dict[str, list] = {}
+    by_phone: dict[str, list] = {}
+    for o in others:
+        o = {"name": clean(o.get("name")), "id_no": clean_id(o.get("id_no") or ""), "phone": clean(o.get("phone")), "src": o.get("src") or ""}
+        for idx, k in ((by_name, o["name"]), (by_id, o["id_no"] if "*" not in o["id_no"] else ""), (by_phone, o["phone"])):
+            if k:
+                idx.setdefault(k, []).append(o)
+    for x in pool:
+        hits: dict[str, str] = {}
+        nm, idn, ph = clean(x["other"]), x["other_id"], clean(x["phone"])
+        for o in by_id.get(idn, ()) if idn else ():
+            hits[o["src"]] = "证件号"
+        for o in by_phone.get(ph, ()) if ph else ():
+            if _same_id(idn, o["id_no"]) is not False:
+                hits.setdefault(o["src"], "电话")
+        for o in by_name.get(nm, ()):
+            same = _same_id(idn, o["id_no"])
+            if same is not False:
+                hits.setdefault(o["src"], "证件号" if same else "仅同名")
+        x["hits"] = [{"src": s, "by": b} for s, b in sorted(hits.items(), key=lambda h: (("证件号", "电话", "仅同名").index(h[1]), h[0]))]
+
+
+def pool_pick(pool: list[dict], others: Iterable[dict]) -> dict:
+    """关系人名单里值得列出来的人：kin 疑似近亲属；seen 其余在别处也出现过的。没列的只留在原文件和底册里。"""
+    pool_hits(pool, others)
+    kin = [x for x in pool if x["kin"]]
+    seen = [x for x in pool if not x["kin"] and x["hits"]]
+    kin.sort(key=lambda x: (x["name"], x["kin_rank"], -len(x["hits"]), -x["score"], x["other"]))
+    sure = lambda x: x["hits"][0]["by"] == "仅同名"  # noqa: E731
+    seen.sort(key=lambda x: (sure(x), -len(x["hits"]), -x["score"], x["name"], x["other"]))
+    return {"total": len(pool), "kin": kin, "seen": seen}
+
+
 def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
-    """assets 财产、limits 抵押查封、relations 人和人 / 人和企业、trips 行程、info 电话住址单位等、sends 寄递和外卖。每条带记录标识 key 和来源。"""
-    out: dict[str, list[dict]] = {"assets": [], "limits": [], "relations": [], "trips": [], "info": [], "sends": []}
+    """assets 财产、limits 抵押查封、relations 人和人 / 人和企业、trips 行程、info 电话住址单位等、sends 寄递和外卖。每条带记录标识 key 和来源。
+
+    pool 是关系人评分名单，常有几千人、多数没用，单独一组：不要当成 relations 用，用 pool_pick 挑。
+    """
+    out: dict[str, list[dict]] = {"assets": [], "limits": [], "relations": [], "trips": [], "info": [], "sends": [], "pool": []}
     recs = list(records)
     policies: dict[str, Record] = {r.get("保单号"): r for r in recs if r.type == "policy" and r.get("保单号")}
     corps = {r.get("主体身份代码"): r.get("统一社会信用代码") for r in recs if r.type == "corp" and r.get("统一社会信用代码")}
@@ -788,13 +932,12 @@ def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
         elif t == "degree":
             info(degree=" ".join(x for x in (g("最高学历"), g("最高学位")) if x))
         elif t == "closeness":
-            who, who_id = g("被查询人姓名") or r.file_name, r.file_id if r.file_name and g("被查询人姓名") in ("", r.file_name) else ""
+            who, who_id = about(r)
             ties = closeness_ties(r)
-            text = "、".join(f"{k} {v}" for k, v in ties.items())
-            kind = "婚姻关系" if ties.get("婚姻") else "同户" if ties.get("同户号") else "同住址" if ties.get("同住址") else "公安关系人"
-            rel(who, who_id, kind, name, idn, note=f"评分 {_num(g('综合评分'))}" + (f"：{text}" if text else "") + (f"；背景 {g('背景')}" if g("背景") else ""))
-            if g("背景"):
-                info(tag=g("背景"))
+            if r.name and not (name == who and idn in ("", who_id)):
+                sc = re.match(r"\d+", g("综合评分"))
+                out["pool"].append({"name": who, "id_no": clean_id(who_id), "other": name, "other_id": idn, "phone": re.sub(r"\.0$", "", g("手机号码", "联系电话", "手机号")),
+                                    "gender": g("性别"), "score": int(sc[0]) if sc else 0, "ties": ties, "bg": g("背景"), **src})
         elif t == "express":
             me = r.file_name
             phone_ = lambda v: re.sub(r"\.0$", "", v)  # noqa: E731
@@ -877,4 +1020,5 @@ def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
         else:
             keep.append(a)
     out["assets"] = keep + list(last.values())
+    mark_kin(out["pool"])
     return out

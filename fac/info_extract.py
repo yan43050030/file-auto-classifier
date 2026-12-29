@@ -784,7 +784,7 @@ def write(root, recs, out_path=None, notes=(), facts=None, briefs=None):
     wr.cell(wr.max_row, 1).font = Font(color='666666')
     if facts:
         from . import assets
-        for title, head, data, wrap in (('关联人', assets.HEAD_REL, assets.relation_rows(facts), ('说明',)),
+        for title, head, data, wrap in (('关联人', assets.HEAD_REL, assets.relation_rows(facts) or ([[''] * len(assets.HEAD_REL)] if facts.get('pool_note') else []), ('说明',)),
                                         ('行程', assets.HEAD_TRIP, assets.trip_rows(facts), ('说明',)),
                                         ('交通违章', assets.HEAD_FINE, assets.fine_rows(facts), ('违章行为',)),
                                         ('寄递外卖', assets.HEAD_SEND, assets.send_rows(facts), ('寄出地址', '收件地址', '物品 / 菜品', '说明'))):
@@ -802,6 +802,10 @@ def write(root, recs, out_path=None, notes=(), facts=None, briefs=None):
             w.freeze_panes = 'B2'
             w.auto_filter.ref = w.dimensions
             _grid(w)
+            tips = assets.pool_text(facts) if title == '关联人' else []
+            for t in (tips and ['', *tips, '「疑似」是按证件号年龄差、同户、同住址等推算的,没有核实过。']):
+                w.append([t])
+                w.cell(w.max_row, 1).font = Font(color='666666')
     tmp = out_path + '.tmp'
     wb.save(long_path(tmp))
     try:
@@ -841,6 +845,18 @@ def is_stale(root):
     return False, ''
 
 
+def _flow_people(root, folder, cancel=None):
+    """这个人流水里的对手(去重):[{name, id_no, phone, src}],给云搜名单对照用。"""
+    from .flow_view import load_person
+    try:
+        recs = load_person(os.path.join(root, folder), cancel=cancel)['records']
+    except Exception:  # noqa: BLE001 —— 流水读不了,就只和别的资料对照
+        return []
+    got = {(x['counterpart'], str((x.get('_src') or {}).get('counterpart_id_card') or ''),
+            str((x.get('_src') or {}).get('counterpart_phone') or '')) for x in recs}
+    return [{'name': n, 'id_no': i, 'phone': p, 'src': '流水对手'} for n, i, p in sorted(got) if n or i or p]
+
+
 def run(root, log=print, progress=None, cancel=None):
     """摘录并写表。返回 {'out', 'people', 'records', 'reverse', 'kind': 'extract'}。"""
     notes = []
@@ -849,7 +865,9 @@ def run(root, log=print, progress=None, cancel=None):
     recs = collect(root, log, progress, cancel, notes, materials=items)
     if cancel is not None and cancel.is_set():
         return {'kind': 'extract', 'out': '', 'people': 0, 'records': 0, 'reverse': 0, 'cancelled': True}
-    facts = assets.facts_of(items)
+    facts = assets.facts_of(items, lambda f: _flow_people(root, f, cancel))
+    for t in assets.pool_text(facts):
+        log(f'  {t}')
     aout, na = '', 0
     try:
         aout, na = assets.write(root, facts)
