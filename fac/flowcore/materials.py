@@ -149,8 +149,8 @@ TYPES: tuple[T, ...] = (
     T("border", "出入境", G_TRIP, (("出入境日期", "出入境时间", "出境时间"), ("口岸", "出入口岸", "出入境口岸", "前往国家地区", "前往地")), _NAME, _ID),
     T("hotel", "住宿", G_TRIP, (_HOTEL, ("入住时间", "入住日期")), _NAME, _DOC),
     # 寄递、外卖：表里不写查的是谁，按文件名
-    T("express", "寄递", G_SEND, (("运单号", "快递单号", "邮件号"), ("收货人姓名", "收件人姓名", "收件人"), ("收货人地址", "收件人地址", "收件地址"))),
-    T("takeout", "外卖订单", G_SEND, (("外卖订单号", "订单号"), "收货人", "收货地址", "商家名称")),
+    T("express", "寄递", G_SEND, (("运单号", "快递单号", "邮件号"), ("收货人姓名", "收件人姓名", "收件姓名", "收件人"), ("收货人地址", "收件人地址", "收件地址"))),
+    T("takeout", "外卖订单", G_SEND, (("外卖订单号", "订单号", "虚拟身份类型"), ("收货人", "收货人姓名"), "收货地址", ("商家名称", "卖家名称"))),
     # 银联
     T("upay_tx", "银联交易", G_UPAY, ("受理机构代码", "系统跟踪号", "交易金额", "商户代码")),
     T("upay_card", "银联卡", G_UPAY, ("银行卡号", "所属发卡银行", "卡属性")),
@@ -165,7 +165,7 @@ TYPES: tuple[T, ...] = (
     T("profile", "人员电子档案", G_ID, ("人员电子档案",), ("姓名",), ("身份证号码", "身份证号", "公民身份号码")),
     T("closeness", "关系人评分", G_ID, ("姓名", "综合评分", ("同住址", "同户号", "铁路同乘车", "同乘机", "同住宿")), ("姓名",), _DOC),
     T("degree", "学历学位", G_ID, ("姓名", "最高学历", "最高学位"), ("姓名",), _DOC),
-    # 户籍婚姻社保（户籍、社保、公积金没有拿到过样表，按常见列名认）
+    # 户籍婚姻社保（户籍基本信息在公安电子档案第一页，走 profile；单独反馈的户籍表和社保、公积金没有拿到过样表，按常见列名认）
     T("hukou", "户籍", G_ID, (("姓名", "人员姓名"), _ID, ("户籍地址", "户籍所在地", "户籍地", "户口所在地", "住址", "户号", "与户主关系"), ("民族", "与户主关系", "出生日期", "户号")),
       _NAME, _ID),
     T("marriage", "婚姻登记", G_ID, (("男方姓名", "男方"), ("女方姓名", "女方"), ("登记日期", "登记时间", "结婚登记日期", "业务类型"))),
@@ -254,6 +254,7 @@ class Book:
     unknown: list[str] = field(default_factory=list)      # 有内容、没认出的表
     bank: list[str] = field(default_factory=list)         # 流水、账户表：走流水导入
     empty: list[str] = field(default_factory=list)        # 认出了类型，但没有数据行
+    empty_types: list[str] = field(default_factory=list)  # 上面这些表是什么类型：反馈了、查无记录
     subject: tuple[str, str] = ("", "")                   # 这份反馈查的是谁（名称，证件号）
 
     @property
@@ -284,7 +285,7 @@ def _fill_who(r: Record) -> None:
         r.name = r.get("自然人对象名称", "名称", "机构名称", "乘车人姓名", "注册人姓名")
         r.id_no = clean_id(r.get("自然人证件号码", "证件号码", "机构证件号码"))
     if t.group == G_SEND and not r.file_name:
-        who = r.get("收货人") if t.key == "takeout" else ""
+        who = r.get("收货人", "收货人姓名") if t.key == "takeout" else ""
         r.name = who if len(who) >= 2 and not re.search(r"先生|女士|小姐|同学|老师", who) else ""
     if t.group == G_CREDIT or t.key == "tax_job":
         r.name = r.get("被查询者姓名", "企业名称", "税务登记人")
@@ -472,6 +473,7 @@ def read_sheets(sheets, filename: str = "") -> Book:
                 book.records += recs
             else:
                 book.empty.append(name)
+                book.empty_types.append(t.key)
         # 协查平台的反馈里没见过的新表：原样收下，不丢
         by = dict(sheets)
         for name in maybe:
@@ -928,7 +930,7 @@ def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
         elif t == "profile":
             info(phone=g("手机号码", "电话号码", "联系电话"), address=g("户籍地址"), mail_address=g("其它地址", "其他地址", "现住址"), work_unit=g("从业单位", "工作单位"),
                  occupation=g("职业"), gender=_SEX.get(g("性别"), ""), birthdate=_day(g("出生日期")), marriage=g("婚姻状况"), degree=g("最高学历"),
-                 politics=g("政治面貌"), ethnic=g("民族"), native=g("籍贯"), alias="、".join(x for x in (g("曾用名"), g("别名绰号")) if x), tag=g("行为标签"))
+                 politics=g("政治面貌"), ethnic=g("民族"), native=g("籍贯"), birthplace=g("出生地区划", "出生地"), army=g("兵役状况", "兵役情况"), alias="、".join(x for x in (g("曾用名"), g("别名绰号")) if x), tag=g("行为标签"))
         elif t == "degree":
             info(degree=" ".join(x for x in (g("最高学历"), g("最高学位")) if x))
         elif t == "closeness":
@@ -941,26 +943,33 @@ def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
         elif t == "express":
             me = r.file_name
             phone_ = lambda v: re.sub(r"\.0$", "", v)  # noqa: E731
-            send = {"name": g("发货人姓名", "寄件人姓名", "寄件人"), "phone": phone_(g("发货人手机", "寄件人手机", "寄件人电话")), "address": g("发货人地址", "寄件人地址", "寄件地址")}
-            recv = {"name": g("收货人姓名", "收件人姓名", "收件人"), "phone": phone_(g("收货人手机", "收件人手机", "收件人电话")), "address": g("收货人地址", "收件人地址", "收件地址")}
-            when = _day(g("揽件时间", "寄件时间", "收件时间", "下单时间", "签收时间", "预计到达时间"))
+            # 有的平台另给「规整」「智能补全」列：地址用规整过的，姓名、号码缺了才用补全的
+            send = {"name": g("发货人姓名", "发件人姓名", "寄件人姓名", "寄件姓名", "寄件人", "智能补全发件人姓名"),
+                    "phone": phone_(g("发货人手机", "发件人手机", "寄件人手机", "寄件手机", "寄件人电话", "发货人电话", "智能补全发件人手机")),
+                    "address": g("规整发件人地址", "发货人地址", "发件人地址", "寄件人地址", "寄件地址")}
+            recv = {"name": g("收货人姓名", "收件人姓名", "收件姓名", "收件人", "智能补全收件人姓名"),
+                    "phone": phone_(g("收货人手机", "收件人手机", "收件手机", "收件人电话", "收货人电话", "智能补全收件人手机")),
+                    "address": g("规整收件人地址", "收货人地址", "收件人地址", "收件地址")}
+            when = _day(g("揽件时间", "寄件时间", "发货时间", "收件时间", "下单时间", "事件发生时间", "签收时间", "预计到达时间"))
             out["sends"].append({"kind": "寄递", "name": me, "id_no": r.file_id, "time": when, "from": send, "to": recv, "no": g("运单号", "快递单号", "邮件号"),
                                  "item": " ".join(x for x in (g("物品名称", "寄递物品", "内件品名"), g("物品数量") not in ("", "1", "1.0") and f"{_num(g('物品数量'))} 件") if x),
-                                 "company": g("公司名称", "快递公司", "寄递企业"), "amount": "", "status": "", "extra": "", **src})
-            for p_ in (send, recv):
+                                 "company": g("公司名称", "快递公司", "寄递企业", "虚拟身份类型"), "amount": "", "status": "",
+                                 "insured": g("保价金额", "声明价值", "保价"), "extra": "；".join(f"{k} {v}" for k, v in (("保价", g("保价金额", "声明价值", "保价")), ("重量", g("物品重量", "重量")), ("寄件网点", g("寄件网点"))) if v), **src})
+            ids_ = (clean_id(g("寄件人证件号码", "发件人证件号码")), clean_id(g("收件人证件号码", "收货人证件号码")))
+            for p_, id_ in zip((send, recv), ids_):
                 if p_["name"]:
-                    info(who=p_["name"], who_id="", phone=p_["phone"], mail_address=p_["address"], date=when)
+                    info(who=p_["name"], who_id=id_, phone=p_["phone"], mail_address=p_["address"], date=when)
             if send["name"] and recv["name"]:
-                rel(send["name"], "", "寄递", recv["name"], "", recv["phone"], f"{when} {g('物品名称', '寄递物品', '内件品名')}".strip())
+                rel(send["name"], ids_[0], "寄递", recv["name"], ids_[1], recv["phone"], f"{when} {g('物品名称', '寄递物品', '内件品名')}".strip())
         elif t == "takeout":
             clean = lambda v: re.sub(r"^[`^\s]+|[`^\s]+$", "", v)  # noqa: E731
             when = _moment(g("支付时间", "创建订单时间", "下单时间"))
-            to = {"name": g("收货人"), "phone": g("收货手机号", "收货人手机号"), "address": clean(g("收货地址"))}
+            to = {"name": g("收货人", "收货人姓名"), "phone": g("收货手机号", "收货人手机号"), "address": clean(g("收货地址"))}
             city = "".join(dict.fromkeys(x for x in (g("省份"), g("城市")) if x))
             pos = "".join(dict.fromkeys(x for x in (g("定位省份"), g("定位城市"), g("定位区县")) if x))
-            out["sends"].append({"kind": "外卖", "name": name, "id_no": idn, "time": when, "from": {"name": g("商家名称"), "phone": g("商家电话"), "address": g("商家地址"), "city": city},
-                                 "to": to, "no": clean(g("外卖订单号", "订单号")), "item": g("菜品", "商品"), "company": g("app") or "外卖",
-                                 "amount": g("实付金额"), "status": g("订单状态"), "at": pos,
+            out["sends"].append({"kind": "外卖", "name": name, "id_no": idn, "time": when, "from": {"name": g("商家名称", "卖家名称"), "phone": g("商家电话"), "address": g("商家地址"), "city": city},
+                                 "to": to, "no": clean(g("外卖订单号", "订单号")), "item": g("菜品", "商品", "物品内容"), "company": g("app", "虚拟身份类型") or "外卖",
+                                 "amount": g("实付金额", "订单金额"), "status": g("订单状态"), "at": pos,
                                  "extra": "；".join(x for x in (g("设备型号") and f"设备 {g('设备型号')}", g("下单IP") and f"IP {g('下单IP')}", pos and f"下单定位 {pos}") if x), **src})
             info(phone=g("绑定手机号"), date=when[:10])
         elif t == "bank_customer":
