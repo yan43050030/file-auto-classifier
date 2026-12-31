@@ -484,10 +484,19 @@ CSV_HEAD = ['标识', '人员文件夹', '资料类型', '来源单位', '来源
 
 
 def csv_rows(items):
+    """协查资料.csv 的各行。同一个人的两份文件里内容一样的行只写一次。
+
+    Case Intel 按每份文件重新编「#2」,所以一份文件里几行一模一样的,要么都写、要么都不写:
+    乙文件比甲文件多一行同样的,乙的几行都留。"""
     import json
     from .util import sha1_of
+    seen = {}                                   # 人员文件夹 → 写过的标识
     for it in items:
         sha = it.sha1 or sha1_of(it.path)
+        done = seen.setdefault(it.person, set())
+        new = {r.key.split('#')[0] for r in it.records if r.key not in done}
+        done.update(r.key for r in it.records)
         for r in it.records:
-            yield [r.key, it.person or '未分类', r.spec.name, it.unit, it.name, it.rel, sha, r.sheet, r.row, r.name, r.id_no,
-                   json.dumps(r.data, ensure_ascii=False)]
+            if r.key.split('#')[0] in new:
+                yield [r.key, it.person or '未分类', r.spec.name, it.unit, it.name, it.rel, sha, r.sheet, r.row, r.name, r.id_no,
+                       json.dumps(r.data, ensure_ascii=False)]
