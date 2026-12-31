@@ -88,9 +88,10 @@ def test_all_outputs_carry_every_note(tmp_path):
     assert not [w for w in everything(0) if w not in text]
 
 
-def test_unknown_text_columns_fold_and_nothing_is_hidden():
+def test_unknown_text_columns_fold_and_nothing_is_hidden(monkeypatch):
     """像文字说明的列也折行;很长的备注,行高给足。"""
     from fac import screen
+    monkeypatch.setenv(screen.ENV, '1')                       # 别的测试可能关过换行
     ws = openpyxl.Workbook().active
     ws.append(['户名', '交易金额', '余额', '备注', '', '资料栏'])
     for i in range(4):
