@@ -19,7 +19,7 @@ from decimal import Decimal
 
 from . import acctmerge as AM
 from . import flow_tags as FT
-from . import keep
+from . import keep, screen
 from .accounts import BOOK_PREFIX, FLOW_SUB
 from .own_account import plain
 from .util import long_path
@@ -27,12 +27,12 @@ from .util import long_path
 GROUPS = '流水组合.json'
 COMMON = '共同对手_软件生成.xlsx'
 PER_SHEET = 100_000
-_FMT = '2'                         # 表的样子变了就加一,旧表会重写
+_FMT = '3'                         # 表的样子变了就加一,旧表会重写
 _MARK = 'FAC流水总表'
 
 HEAD = ['日期', '时间', '人员', '户名', '银行', '本方账户', '收付', '收入', '支出', '余额', '币种', '对方户名', '对方类型',
-        '对方账号', '摘要', '提示', '资料对照', '来源文件', '行号', '合并说明', '两份不一致']
-_W = [11, 9, 12, 12, 14, 22, 6, 14, 14, 15, 7, 24, 10, 22, 30, 22, 26, 30, 7, 30, 30]
+        '对方账号', '摘要', '提示', '资料对照', '来源文件', '行号', '合并说明', '两份不一致', '本方账号']
+_W = [11, 9, 9, 9, 10, 22, 5, 14, 14, 15, 7, 22, 9, 22, 34, 20, 20, 24, 7, 24, 24, 24]
 _MONEY = (7, 8, 9)
 
 
@@ -142,7 +142,7 @@ def totals(recs):
 # ---------- 写表 ----------
 
 def _digest(rows):
-    h = hashlib.sha1(_FMT.encode())
+    h = hashlib.sha1((_FMT + ('w' if screen.wrap_on() else '')).encode())
     for r in rows:
         h.update(repr(r).encode('utf-8', 'replace'))
     return h.hexdigest()
@@ -187,6 +187,8 @@ def _sheet(wb, title, head, widths, note=''):
         cells.append(c)
     ws.append(cells)
     n = [1]
+    wrap = screen.wrap_on()
+    folded = screen.aligned(True)
 
     def put(row, money=(), style=None):
         out = []
@@ -201,6 +203,9 @@ def _sheet(wb, title, head, widths, note=''):
                     c = WriteOnlyCell(ws, v)
                     c.data_type = 's'
                     v = c
+                elif v and wrap and j < len(widths) and len(v) * 2 > widths[j] - 1 and screen.lines(v, widths[j]) > 1:
+                    v = WriteOnlyCell(ws, v)
+                    v.alignment = folded
             out.append(v)
         ws.append(out)
         n[0] += 1
@@ -226,12 +231,14 @@ def _text(v):
     return _clean_text(v)[:32000]
 
 
-def _row(x):
+def _row(x, cards=None):
     a = x['amount']
-    return [x['date'][:10], x['time'], x['person'], x['holder'], x['bank'], x['own'], '收' if a > 0 else '付',
+    card = (x.get('_src') or {}).get('own_card') or (cards or {}).get(FT.norm(x['own'])) or ''
+    return [x['date'][:10], x['time'], x['person'], x['holder'], x['bank'], card or x['own'], '收' if a > 0 else '付',
             a if a > 0 else None, -a if a < 0 else None, x['balance'] if x['balance'] not in (None, '') else None,
             x.get('fx') or '人民币', x['counterpart'], x['cptype'], x['cp_account'], x['remark'], '、'.join(x['tags']), x.get('seen') or '', x.get('files') or x['file'],
-            str(x['row'] or ''), x.get('merged') or '', x.get('clash') or '']
+            str(x['row'] or ''), x.get('merged') or '', x.get('clash') or '',
+            x['own'] if card and FT.norm(card) != FT.norm(x['own']) else '']
 
 
 def _pages(rows):
@@ -249,7 +256,7 @@ def _pages(rows):
 
 
 _BOOK = ['日期', '时间', '收付', '收入', '支出', '余额', '对方户名', '对方账号', '摘要', '来源', '行号', '合并说明', '两份不一致', '可能是同一笔']
-_BOOK_W = [11, 9, 6, 14, 14, 15, 24, 22, 30, 34, 12, 30, 30, 26]
+_BOOK_W = [11, 9, 5, 14, 14, 15, 24, 22, 34, 24, 12, 30, 30, 26]
 
 
 def _merged_accounts(recs, label):
@@ -304,7 +311,12 @@ def write(path, title, got):
         for k in ('account', 'card'):
             if a.get(k):
                 label[FT.norm(a[k])] = ' '.join(x for x in (a['person'], a.get('bank'), a.get('card') or a.get('account')) if x)
-    rows = [_row(x) for x in recs]
+    by_acct = {}
+    for a in got['accounts']:                 # 账号 → 卡号:只有一张卡的才对得上
+        if a.get('account') and a.get('card'):
+            by_acct.setdefault(FT.norm(a['account']), set()).add(a['card'])
+    cards = {k: next(iter(v)) for k, v in by_acct.items() if len(v) == 1}
+    rows = [_row(x, cards) for x in recs]
     tot = totals(recs)
     accts = [[a['person'], a.get('name') or '', a.get('bank') or '', a.get('account') or '', a.get('card') or '', a.get('currency') or '',
               a.get('first') or '', a.get('last') or '', a.get('count') or 0, a.get('balance') or None] for a in got['accounts']]

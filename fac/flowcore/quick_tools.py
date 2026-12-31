@@ -982,7 +982,7 @@ def _style(ws, header_row: int = 1, money_cols: set = frozenset(), text_cols: se
             if in_out_col < len(row):
                 row[in_out_col].font = f
         ws.row_dimensions[row[0].row].height = 16 * lines + 4
-    ws.freeze_panes = ws.cell(row=header_row + 1, column=min(3, ncol) if ncol > 3 else 1)
+    ws.freeze_panes = ws.cell(row=header_row + 1, column=1)
     ws.page_setup.orientation = "landscape"          # 打印：横向，每页都带表头
     ws.print_title_rows = f"{header_row}:{header_row}"
     if ws.max_row > header_row:
