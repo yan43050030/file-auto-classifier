@@ -54,7 +54,7 @@ class JobOptions:
                  empty_max_kb=DEFAULT_MAX_KB, short_names=False,
                  account_summary=False, tidy_flows=False, lib_roster=False,
                  extract_info=False, case_package=False, auto_claim=False, kick_dups=False,
-                 defer_big=False, batch_mark=False):
+                 defer_big=False, batch_mark=False, wrap_text=False):
         self.inputs = list(inputs)
         self.out_dir = out_dir
         self.roster = roster
@@ -66,6 +66,7 @@ class JobOptions:
         self.split_excel = split_excel
         self.dedup = dedup
         self.kick_dups = kick_dups      # 重复的踢出去(见 kickdup)
+        self.wrap_text = wrap_text      # 只跟着设置存取;实际由 screen 的环境变量决定(要传给子进程)
         self.batch_mark = batch_mark    # 新放进来的文件名末尾标「_第3批」
         self.defer_big = defer_big      # 大流水先搁置:不整理,记进待整理清单
         self.auto_pw_txt = auto_pw_txt

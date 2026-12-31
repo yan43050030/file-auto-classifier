@@ -34,7 +34,7 @@ from .organize import LAYOUT_PRESETS
 from .rules import Rule
 from . import config as conf
 from . import extract as ex
-from . import keep, marks
+from . import keep, marks, screen
 
 from .gui_style import QSS, TEXT_SEC, CARD_BG, BORDER, PRIMARY, apply_theme  # noqa: F401
 from .gui_style import fit_tree_columns, roomy_dialog
@@ -748,6 +748,14 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
                       '只记进待整理清单,账户汇总照常算进去;以后在「工作台」或「🩺 整理已有文件夹」里接着整理。\n'
                       '不勾也可以在处理过程中点「⏸ 大流水先搁置」。')
         self._ck['defer_big'] = cb
+        gl.addWidget(cb)
+        cb = QCheckBox('流水表里长的内容自动换行')
+        cb.setChecked(False)
+        cb.setToolTip('不勾:一笔一行,放不下的内容点格子能看全。\n'
+                      '勾上:摘要、对方、账号这些放不下的内容折成几行,全部看得见,行会变高。\n'
+                      '改了以后,对以前整理过的再点一次「🩺 整理已有文件夹」就会跟着变。')
+        cb.toggled.connect(screen.set_wrap)
+        self._ck['wrap_text'] = cb
         gl.addWidget(cb)
         gl.addWidget(self._hint('账户汇总表、流水整理、人员信息表、先预览清单这几项在主界面右边直接勾。'))
         r = QHBoxLayout(); r.setSpacing(6)

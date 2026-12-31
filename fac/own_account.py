@@ -351,12 +351,18 @@ def tables_hook(flow_bytes, name, bank='', parsed=None, pairs=(), facts=None, st
     return on_tables
 
 
-def finish_book(wb, tables, facts):
+_CP_KIND = {'进出相抵（转入−转出）': '金额', '首次': '时间', '末次': '时间', '往来次数': '类型', '转入次数': '类型', '转出次数': '类型'}
+
+
+def finish_book(wb, tables, facts, widths=None):
     """整理页标出补的格子;对方户名补过、账号清洗过的,「对手透视」按补全后的重做。"""
     from . import fillin as FI
+    from . import screen
     for ws in wb.worksheets:                  # 以前整理过的,左边两列也冻结着:只留表头行
         if ws.title.startswith((TIDY, CPS)) and ws.freeze_panes:
             ws.freeze_panes = 'A' + ws.freeze_panes.lstrip('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+        if ws.title.startswith(TIDY):
+            screen.to_back(ws)
     for sname, res in tables or []:
         suffix = '' if len(tables) == 1 else f'-{sname}'
         for t in (TIDY, f'{TIDY}{suffix}'[:31]):
@@ -366,6 +372,11 @@ def finish_book(wb, tables, facts):
                 break
         if res is not None:
             _redo_counterparts(wb, (f'{CPS}{suffix}'[:31], f'{CPS}-{sname}'[:31]), res, facts)
+    for ws in wb.worksheets:
+        if ws.title.startswith(TIDY):
+            screen.fit(ws, keep=(widths or {}).get(ws.title))
+        elif ws.title.startswith(CPS):
+            screen.fit(ws, _CP_KIND)
 
 
 def _color(ws):
@@ -411,14 +422,19 @@ def _redo_counterparts(wb, titles, res, facts):
 TIDY, CPS = '整理后流水', '对手透视'
 MARK = 'FAC本方账号'                          # 写在工作簿自定义属性里:这份已经补过
 _VER = '4'                                    # 1:本方户名、账号、卡号;2:清洗账号后缀、补全、只整理流水表;3:收付、提示;4:微信从分换成元、对手透视跟着重做
-_OPEN = _VER + '?'                            # 还有写了账号没写户名的,以后知道了再补
+
+
+def _ver():
+    """标记:版本 + 是否自动换行(改了开关,以前整理的要重做)。末尾的「?」:还有写了账号没写户名的,以后知道了再补。"""
+    from . import screen
+    return _VER + ('w' if screen.wrap_on() else '')
 
 
 def mark(wb, unknown=False):
     from openpyxl.packaging.custom import StringProperty
     if MARK in wb.custom_doc_props.names:
         del wb.custom_doc_props[MARK]
-    wb.custom_doc_props.append(StringProperty(name=MARK, value=_OPEN if unknown else _VER))
+    wb.custom_doc_props.append(StringProperty(name=MARK, value=_ver() + ('?' if unknown else '')))
 
 
 def _mark_of(book):
@@ -435,7 +451,7 @@ def _mark_of(book):
 
 
 def is_current(book):
-    return _mark_of(book).startswith(_VER)
+    return _mark_of(book).rstrip('?') == _ver()
 
 
 def has_unknown(res, facts=None):
@@ -446,7 +462,7 @@ def has_unknown(res, facts=None):
 
 
 def can_fill_more(book, res, facts):
-    return _mark_of(book) == _OPEN and has_unknown(res, facts)
+    return _mark_of(book).endswith('?') and has_unknown(res, facts)
 
 
 def _cell_key(v):
@@ -466,8 +482,10 @@ def add_to_book(wb, flow_bytes, name, bank='', parsed=None, pairs=(), facts=None
     from openpyxl import Workbook
     from . import fillin as FI
     from . import flow_tags as FT
+    from . import screen
     from .flowcore import quick_tools as QT
     live = (FI.NOTE, FT.SIDE, FT.TIPS)           # 每次重算的列
+    widths = {ws.title: screen.by_hand(ws) for ws in wb.worksheets if ws.title.startswith(TIDY)}
     old = QT._tables(flow_bytes, name)
     new = plan_tables(flow_bytes, name, old, bank, parsed, pairs, facts)
     flows = [t for t in new if t[5] is not None]
@@ -527,7 +545,7 @@ def add_to_book(wb, flow_bytes, name, bank='', parsed=None, pairs=(), facts=None
             pos = head.index(before[-1]) + 2 if before else 1
             _insert_cols(ws, pos, [h], vals)
             head.insert(pos - 1, h)
-    finish_book(wb, [(t[0], t[5]) for t in flows], facts or FI.Facts())
+    finish_book(wb, [(t[0], t[5]) for t in flows], facts or FI.Facts(), widths)
 
 
 def _insert_cols(ws, pos, titles, rows):
