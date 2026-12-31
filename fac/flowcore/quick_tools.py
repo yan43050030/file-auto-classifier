@@ -26,6 +26,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Callable, Optional
 
+from . import flow_layout as FL
 from . import fund_kinds as FK
 from . import statement_parser as SP
 from .acct_norm import split_suffix
@@ -388,6 +389,8 @@ def stats_xlsx(r: dict) -> bytes:
                "原始流入流出是全部交易的合计；互转指对方账号是本次所列另一个账户；外币账户单列，不计入人民币合计。"])
     _style(ws, header_row=1, money_cols={i + 1 for i, (k, _) in enumerate(STAT_COLS) if k in _MONEY_KEYS},
            text_cols={3, 4})
+    at = [k for k, _ in STAT_COLS]
+    paint_flow(ws, 1, None, in_cols=[at.index("in") + 1], out_cols=[at.index("out") + 1])
     if r.get("between"):
         wb2 = wb.create_sheet("账户之间往来")
         wb2.append(["付款人", "付款账户", "收款人", "收款账户", "笔数", "金额", "首次", "末次"])
@@ -410,7 +413,9 @@ _STD_FIELDS = {"tx_date", "tx_time", "tx_type", "amount", "income", "expense", "
 _CLEAN_SKIP = re.compile(r"证件类型|^币种$|交易是否成功|是否成功|^序号$|^行号$")
 _KEEP_GROUPS = ("对方银行", "摘要附言", "网点地点", "商户", "柜员终端", "凭证流水", "对方其他", "类型")
 
-CLEAN_HEAD = ["交易时间", "本方户名", "本方账号", "银行", "收付", "金额", "余额", "对方户名", "对方账号", "交易类型"]
+# 要紧的放前面，中间接摘要附言各列，余额、银行、类型往后放（用户 2026-12-31 定）
+CLEAN_HEAD = ["本方户名", "本方账号", "交易时间", "收付", "金额", "对方户名", "对方账号"]
+CLEAN_BACK = ["余额", "银行", "交易类型"]
 
 
 def quick_clean(files: list[tuple[str, bytes]]) -> tuple[bytes, dict]:
@@ -459,17 +464,21 @@ def quick_clean(files: list[tuple[str, bytes]]) -> tuple[bytes, dict]:
     wb = Workbook()
     ws = wb.active
     ws.title = "清洗后流水"
-    ws.append(CLEAN_HEAD + cols + ["来源文件", "原表行号"])
+    memo = [h for h in cols if group_of(h) == "摘要附言"]
+    rest = [h for h in cols if h not in memo]
+    head = CLEAN_HEAD + memo + CLEAN_BACK + rest + ["来源文件", "原表行号"]
+    ws.append(head)
     for r, fn, name, acct, bank, ex in recs:
         amt = r["amount"]
-        ws.append([_dt(r), name, acct, bank, "收" if amt > 0 else "付", _num(abs(amt)), _num(r.get("balance_after")),
-                   r.get("counterpart") or "", r.get("counterpart_account") or "", r.get("tx_type") or ""]
-                  + [ex.get(h, "") for h in cols] + [fn, r["row_no"]])
+        ws.append([name, acct, _dt(r), "收" if amt > 0 else "付", _num(abs(amt)),
+                   r.get("counterpart") or "", r.get("counterpart_account") or ""] + [ex.get(h, "") for h in memo]
+                  + [_num(r.get("balance_after")), bank, r.get("tx_type") or ""] + [ex.get(h, "") for h in rest] + [fn, r["row_no"]])
     n0 = len(CLEAN_HEAD)
-    _style(ws, header_row=1, money_cols={6, 7}, text_cols={3, 9} | {n0 + i + 1 for i, h in enumerate(cols)
-                                                                   if group_of(h) in ("对方其他", "凭证流水", "柜员终端")},
-           wrap_cols={n0 + i + 1 for i, h in enumerate(cols) if group_of(h) == "摘要附言"},
-           in_out_col=5)
+    n1 = n0 + len(memo)
+    money = {5, n1 + 1}
+    _style(ws, header_row=1, money_cols=money, text_cols={2, 7} | {n1 + len(CLEAN_BACK) + i + 1 for i, h in enumerate(rest)
+                                                                 if group_of(h) in ("对方其他", "凭证流水", "柜员终端")},
+           wrap_cols={6} | {n0 + i + 1 for i in range(len(memo))}, key_cols=n1, in_out_col=4)
     # 说明页
     info = wb.create_sheet("说明")
     info.append(["项目", "内容"])
@@ -487,9 +496,9 @@ def quick_clean(files: list[tuple[str, bytes]]) -> tuple[bytes, dict]:
         else:
             info.append([p.filename, f"认不出 —— {p.error}"])
     _style(info, header_row=1, wrap_cols={2}, max_width=100)
-    summary = {"rows": len(recs), "columns": CLEAN_HEAD + cols + ["来源文件", "原表行号"], "kept_raw": cols,
+    summary = {"rows": len(recs), "columns": head, "kept_raw": cols,
                "constant": const, "files": _file_report(parsed),
-               "preview": [[(f"{Decimal(str(c.value)):,.2f}" if c.column in (6, 7) and i and isinstance(c.value, (int, float))
+               "preview": [[(f"{Decimal(str(c.value)):,.2f}" if c.column in money and i and isinstance(c.value, (int, float))
                              else c.value) for c in row]
                            for i, row in enumerate(ws.iter_rows(min_row=1, max_row=min(ws.max_row, 21)))]}
     return _save(wb), summary
@@ -536,12 +545,38 @@ def tidy_plan(headers: list[str], data: list[list[str]]) -> dict:
         else:
             why = ""
         cols.append({"index": j, "header": h, "group": group_of(h), "filled": filled, "drop": why})
-    rank = {g: i for i, g in enumerate(GROUP_NAMES)}
-    keep = sorted([c for c in cols if not c["drop"]], key=lambda c: (rank[c["group"]], c["index"]))
-    return {"keep": keep, "drop": [c for c in cols if c["drop"]]}
+    # 列顺序两个软件共用一份规则（flow_layout）：不滑动就能看到要紧的，其余往后放
+    keep = [c for c in cols if not c["drop"]]
+    val = lambda j: [r[keep[j]["index"]] if keep[j]["index"] < len(r) else "" for r in data]      # noqa: E731
+    order, front = FL.tidy_order([c["header"] for c in keep], val, group_of)
+    return {"keep": [keep[j] for j in order], "front": front, "drop": [c for c in cols if c["drop"]]}
 
 
-def _write_tidy(ws, headers, data, drop_mode: str, sort_time: bool) -> dict:
+def _paint_tidy(ws, order: list[dict], res) -> None:
+    """整理后流水的金额涂色。有收付、借贷这类列的，哪个字是收、哪个是付以识别结果为准（同一个字两种都有的不用）；没有的看金额正负或收入、支出列。"""
+    money = [(k + 1, _n(c["header"])) for k, c in enumerate(order) if c["group"] == "金额"]
+    heads = [c["header"] for c in order]
+    if FL.SIDE in heads:
+        return paint_flow(ws, 1, heads.index(FL.SIDE) + 1, [j for j, _ in money])
+    ins = [j for j, h in money if _has(h, "收入", "存入", "贷方")]
+    outs = [j for j, h in money if _has(h, "支出", "取出", "借方") and j not in ins]
+    if ins and outs:
+        return paint_flow(ws, 1, None, in_cols=ins, out_cols=outs)
+    for k, c in enumerate(order):
+        if c["group"] != "类型" or res is None:
+            continue
+        sign = defaultdict(set)
+        for r in res.records:
+            v = str((r.get("raw") or {}).get(c["header"], "") or "").strip()
+            if v and r["amount"]:
+                sign[v].add(r["amount"] > 0)
+        if sign and len(sign) <= 6 and all(len(x) == 1 for x in sign.values()):
+            return paint_flow(ws, 1, k + 1, [j for j, _ in money], [v for v, x in sign.items() if True in x] or ["收"],
+                              [v for v, x in sign.items() if False in x] or ["付"])
+    paint_flow(ws, 1, None, [j for j, _ in money])
+
+
+def _write_tidy(ws, headers, data, drop_mode: str, sort_time: bool, res=None) -> dict:
     plan = tidy_plan(headers, data)
     order = plan["keep"] + (plan["drop"] if drop_mode == "hide" else [])
     ws.append([c["header"] for c in order])
@@ -563,13 +598,18 @@ def _write_tidy(ws, headers, data, drop_mode: str, sort_time: bool) -> dict:
                 v = _num(as_decimal(v))
             line.append(v)
         ws.append(line)
+    widths, wrap = {}, set()
+    for k, c in enumerate(order, 1):
+        g = FL.group_for(c["header"], group_of)
+        widths[k] = FL.fit_width(c["header"], g, *_measure(ws, k, 2, ws.max_row))
+        if g in FL.WRAP:
+            wrap.add(k)
     _style(ws, header_row=1, money_cols=money,
            text_cols={k + 1 for k, c in enumerate(order) if c["group"] in ("账号", "对方账号", "凭证流水", "柜员终端", "对方其他")
                       or "证件" in c["header"]},
-           wrap_cols={k + 1 for k, c in enumerate(order) if c["group"] == "摘要附言"},
-           hidden_cols={k + 1 for k, c in enumerate(order) if c["drop"]},
-           key_cols=sum(1 for c in plan["keep"] if c["group"] != "其他" and
-                        GROUP_NAMES.index(c["group"]) <= GROUP_NAMES.index("摘要附言")))
+           wrap_cols=wrap, wrap_only=True, widths=widths,
+           hidden_cols={k + 1 for k, c in enumerate(order) if c["drop"]}, key_cols=plan["front"])
+    _paint_tidy(ws, order, res)
     if marks:
         from openpyxl.styles import PatternFill
         light = PatternFill("solid", fgColor="FFF2CC")
@@ -818,7 +858,7 @@ def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = 
         suffix = "" if len(tables) == 1 else f"-{sname}"
         ws = wb.create_sheet(_free_title(wb, f"整理后流水{suffix}"))
         first_new = first_new or ws.title
-        plan = _write_tidy(ws, headers, data, drop_mode, sort_time)
+        plan = _write_tidy(ws, headers, data, drop_mode, sort_time, parsed[sname])
         piv_title, piv_n = None, 0
         try:
             res = parsed[sname]
@@ -841,8 +881,8 @@ def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = 
         report.append({"file": fname, "ok": True, "sheet": ws.title, "rows": len(data), "pivot": piv_title,
                        "pivot_rows": piv_n, "converted": converted, "original_sheets": [n for n in wb.sheetnames
                                                                                        if not n.startswith(("整理后流水", "对手透视"))],
-                       "front": [c["header"] for c in plan["keep"] if c["group"] != "其他"],
-                       "back": [c["header"] for c in plan["keep"] if c["group"] == "其他"],
+                       "front": [c["header"] for c in plan["keep"][:plan["front"]]],
+                       "back": [c["header"] for c in plan["keep"][plan["front"]:]],
                        "dropped": [{"header": c["header"], "why": c["drop"]} for c in plan["drop"]],
                        "mode": drop_mode})
     if first_new:
@@ -924,69 +964,126 @@ def _cell(v, money: bool):
     return v
 
 
+IN_COLOR, OUT_COLOR = "C00000", "00703C"          # 收款红、支出绿（用户 2026-12-31 定；界面 index.css 的 money-in / money-out 同一套）
+LINE_H = 15
+MONEY_FMT = "#,##0.00_ "          # 右边留一点空，不贴着后面的户名
+
+
+def paint_flow(ws, header_row: int, side_col: Optional[int], money_cols=(), words_in=("收",), words_out=("付",),
+               in_cols=(), out_cols=()) -> None:
+    """收款红、支出绿：用条件格式，几十万行也不慢，排序、筛选后仍然对。公式里都带 ="收" 或 ="付"，重做时靠它认出是软件加的。
+    有收付（借贷）一列的按那一列；没有的，side_col 传 None，按金额正负。
+    收入、支出各占一列的，列号放 in_cols / out_cols。"""
+    from openpyxl.formatting.rule import FormulaRule
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter as L
+    first, last = header_row + 1, max(ws.max_row, header_row + 1)
+    esc = lambda w: str(w).replace('"', '""')      # noqa: E731
+    for words, mark, rgb, sign in ((words_in, "收", IN_COLOR, ">0"), (words_out, "付", OUT_COLOR, "<0")):
+        for j in sorted({side_col, *money_cols} - {None}):
+            if side_col:
+                every = [mark] + [w for w in words if w != mark]
+                f = "OR(" + ",".join(f'${L(side_col)}{first}="{esc(w)}"' for w in every) + ")"
+            else:
+                f = f'AND(ISNUMBER({L(j)}{first}),{L(j)}{first}{sign},"{mark}"="{mark}")'
+            ws.conditional_formatting.add(f"{L(j)}{first}:{L(j)}{last}", FormulaRule(formula=[f], font=Font(color=rgb)))
+    for cols, mark, rgb in ((in_cols, "收", IN_COLOR), (out_cols, "付", OUT_COLOR)):
+        for j in sorted(cols):
+            ws.conditional_formatting.add(f"{L(j)}{first}:{L(j)}{last}", FormulaRule(
+                formula=[f'AND(ISNUMBER({L(j)}{first}),"{mark}"="{mark}")'], font=Font(color=rgb)))
+
+
+def _measure(ws, j: int, first: int, last: int) -> tuple[int, int]:
+    """一列内容有多宽 →（数字最宽, 文字最宽）。"""
+    num = txt = 0
+    for (v,) in ws.iter_rows(min_row=first, max_row=last, min_col=j, max_col=j, values_only=True):
+        if v is None or v == "":
+            continue
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            num = max(num, len(f"{v:,.2f}"))
+        elif len(str(v)) * 2 > txt:
+            txt = max(txt, _w(str(v)))
+    return num, txt
+
+
 def _style(ws, header_row: int = 1, money_cols: set = frozenset(), text_cols: set = frozenset(),
            wrap_cols: set = frozenset(), hidden_cols: set = frozenset(), key_cols: int = 0,
-           in_out_col: Optional[int] = None, max_width: int = 46) -> None:
+           in_out_col: Optional[int] = None, max_width: int = 46, widths: Optional[dict] = None,
+           wrap_only: bool = False) -> None:
+    """列宽按内容定，表头长就折行；放不下的文字换行，行高跟着内容走。widths：{列号: 宽}，已经定好的照用；
+    wrap_only：只有 wrap_cols 换行，别的列放不下就截住，不把行撑高。"""
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
     thin = Side(style="thin", color="D0D7E2")
     head_fill = PatternFill("solid", fgColor="DCE6F1")
     key_fill = PatternFill("solid", fgColor="C5D9F1")
-    widths: dict[int, int] = defaultdict(int)
-    for row in ws.iter_rows(min_row=header_row, max_row=min(ws.max_row, header_row + 2000)):
-        for c in row:
-            if c.value not in (None, ""):
-                v = c.value
-                s = f"{v:,.2f}" if c.column in money_cols and isinstance(v, (int, float)) else str(v)
-                widths[c.column] = max(widths[c.column], _w(s))
-    ncol = ws.max_column
+    ncol, last = ws.max_column, ws.max_row
+    wide: dict[int, int] = {}
+    long_cols = set()                    # 有内容放不下的列，才逐格看要不要换行
     for j in range(1, ncol + 1):
         letter = get_column_letter(j)
-        w = min(max(widths[j] + (4 if j in money_cols else 2), 12 if j in money_cols else 8), 30 if j in wrap_cols else max_width)
+        num, txt = _measure(ws, j, header_row + 1, last)
+        w = (widths or {}).get(j)
+        if w is None:
+            body = max(num + 2 if num else 0, txt + 2 if txt else 0, FL.fit_width(str(ws.cell(header_row, j).value or ""), "", 0, 0))
+            w = max(min(body, 34 if j in wrap_cols else max_width), num + 2 if num else 0)
+        wide[j] = w
+        if txt > w - 1 and j not in hidden_cols and (j in wrap_cols or not wrap_only):
+            long_cols.add(j)
         ws.column_dimensions[letter].width = w
         if j in hidden_cols:
             ws.column_dimensions[letter].hidden = True
+    head_lines = 1
     for c in ws[header_row]:
         c.font = Font(bold=True)
         c.fill = key_fill if c.column <= key_cols else head_fill
         c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         c.border = Border(top=thin, bottom=thin, left=thin, right=thin)
-    ws.row_dimensions[header_row].height = 30
-    red, green = Font(color="C00000"), Font(color="00703C")
-    # 几万行的流水逐格加边框、对齐要好几分钟:前 2000 行完整排版,后面只设金额 / 文本格式
-    full_to = min(ws.max_row, header_row + 2000)
-    if ws.max_row > full_to:
+        if c.value and c.column not in hidden_cols:
+            head_lines = max(head_lines, min(4, FL.lines(c.value, wide[c.column])))
+    ws.row_dimensions[header_row].height = max(30, LINE_H * head_lines + 6)
+    # 几万行的流水逐格加边框、对齐要好几分钟:前 2000 行完整排版,后面只设金额 / 文本格式和换行
+    full_to = min(last, header_row + 2000)
+    if last > full_to:
         fmt_cols = sorted(money_cols | text_cols)
         for j in fmt_cols:
-            fmt = "#,##0.00" if j in money_cols else "@"
-            for (c,) in ws.iter_rows(min_row=full_to + 1, max_row=ws.max_row, min_col=j, max_col=j):
+            fmt = MONEY_FMT if j in money_cols else "@"
+            for (c,) in ws.iter_rows(min_row=full_to + 1, max_row=last, min_col=j, max_col=j):
                 if j in text_cols or isinstance(c.value, (int, float)):
                     c.number_format = fmt
+    top, wrap = Alignment(vertical="top"), Alignment(wrap_text=True, vertical="top")
+    hair = Border(bottom=Side(style="hair", color="E0E0E0"))
+    lines: dict[int, int] = {}
+    for j in sorted(long_cols - set(money_cols)):
+        for (c,) in ws.iter_rows(min_row=header_row + 1, max_row=last, min_col=j, max_col=j):
+            v = c.value
+            if v is None or len(str(v)) * 2 <= wide[j] - 1:
+                continue
+            n = FL.lines(v, wide[j])
+            if n > 1:
+                c.alignment = wrap
+                lines[c.row] = max(lines.get(c.row, 1), min(FL.MAX_LINES, n))
     for row in ws.iter_rows(min_row=header_row + 1, max_row=full_to):
-        lines = 1
         for c in row:
             j = c.column
             if j in money_cols and isinstance(c.value, (int, float)):
-                c.number_format = "#,##0.00"
+                c.number_format = MONEY_FMT
             elif j in text_cols:
                 c.number_format = "@"
-            if j in wrap_cols and c.value:
-                c.alignment = Alignment(wrap_text=True, vertical="top")
-                lines = max(lines, min(4, math.ceil(_w(c.value) / max(1, ws.column_dimensions[get_column_letter(j)].width - 1))))
-            else:
-                c.alignment = Alignment(vertical="top")
-            c.border = Border(bottom=Side(style="hair", color="E0E0E0"))
-        if in_out_col and row[in_out_col - 1].value in ("收", "付"):
-            f = green if row[in_out_col - 1].value == "收" else red
-            row[in_out_col - 1].font = f
-            if in_out_col < len(row):
-                row[in_out_col].font = f
-        ws.row_dimensions[row[0].row].height = 16 * lines + 4
-    ws.freeze_panes = ws.cell(row=header_row + 1, column=1)
+            if not c.alignment.wrap_text:
+                c.alignment = top
+            c.border = hair
+        ws.row_dimensions[row[0].row].height = LINE_H * lines.get(row[0].row, 1) + 4
+    for r, n in lines.items():
+        if r > full_to:
+            ws.row_dimensions[r].height = LINE_H * n + 4
+    if in_out_col:
+        paint_flow(ws, header_row, in_out_col, {in_out_col + 1} & set(money_cols))
+    ws.freeze_panes = ws.cell(row=header_row + 1, column=1)          # 只冻结首行，左边的列不冻结（用户 2026-12-31 定）
     ws.page_setup.orientation = "landscape"          # 打印：横向，每页都带表头
     ws.print_title_rows = f"{header_row}:{header_row}"
-    if ws.max_row > header_row:
-        ws.auto_filter.ref = f"A{header_row}:{get_column_letter(ncol)}{ws.max_row}"
+    if last > header_row:
+        ws.auto_filter.ref = f"A{header_row}:{get_column_letter(ncol)}{last}"
 
 
 def _files_sheet(wb, files: list[dict]) -> None:

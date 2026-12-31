@@ -61,6 +61,10 @@ def main(ci: Path) -> None:
     assert "backend." not in tm, "tx_merge 里还有未替换的 backend 依赖"
     (DST / "tx_merge.py").write_text(HEADER + tm, "utf-8")
 
+    fl = (svc / "flow_layout.py").read_text("utf-8")
+    assert "backend." not in fl
+    (DST / "flow_layout.py").write_text(HEADER + fl, "utf-8")
+
     ki = (svc / "known_info.py").read_text("utf-8")
     ki = ki.replace("from backend.services.acct_norm import", "from .acct_norm import")
     assert "backend." not in ki, "known_info 里还有未替换的 backend 依赖"
@@ -111,11 +115,12 @@ def main(ci: Path) -> None:
                     "from . import statement_parser as SP")
     qt = qt.replace("from backend.services import fund_kinds as FK",
                     "from . import fund_kinds as FK")
+    qt = qt.replace("from backend.services import flow_layout as FL",
+                    "from . import flow_layout as FL")
     qt = qt.replace("from backend.services.acct_norm import", "from .acct_norm import")
     qt = qt.replace("from backend.services.known_info import", "from .known_info import")
-    # 只冻结表头行,左边的列不冻结(用户要求;Case Intel 也会这样改,改了以后这里就不用替换了)
+    # 只冻结表头行,左边的列不冻结(用户要求)
     good = "ws.freeze_panes = ws.cell(row=header_row + 1, column=1)"
-    qt = qt.replace("ws.freeze_panes = ws.cell(row=header_row + 1, column=min(3, ncol) if ncol > 3 else 1)", good)
     assert good in qt, "quick_tools._style 冻结的写法变了,请更新 sync_flowcore.py"
     # tidy_one 保存前留一个钩子:本工具在同一个工作簿里加数据透视表,省一次读写
     t = ("def tidy_one(fname: str, b: bytes, drop_mode: str = \"delete\", sort_time: bool = False,\n"

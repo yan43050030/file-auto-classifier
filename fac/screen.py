@@ -5,7 +5,7 @@
 import math
 import os
 
-from . import flow_layout as FL
+from .flowcore import flow_layout as FL
 
 ENV = 'FAC_WRAP'
 LINE, ONE = 15, 19

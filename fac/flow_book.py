@@ -19,7 +19,7 @@ from decimal import Decimal
 
 from . import acctmerge as AM
 from . import flow_tags as FT
-from . import flow_layout as FL
+from .flowcore import flow_layout as FL
 from . import keep, screen
 from .accounts import BOOK_PREFIX, FLOW_SUB
 from .own_account import plain
