@@ -750,9 +750,9 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
         self._ck['defer_big'] = cb
         gl.addWidget(cb)
         cb = QCheckBox('流水表里长的内容自动换行')
-        cb.setChecked(False)
-        cb.setToolTip('不勾:一笔一行,放不下的内容点格子能看全。\n'
-                      '勾上:摘要、对方、账号这些放不下的内容折成几行,全部看得见,行会变高。\n'
+        cb.setChecked(True)
+        cb.setToolTip('勾上:摘要、对方户名、提示说明放不下的折成几行,全部看得见,行会变高。\n'
+                      '不勾:一笔一行,放不下的内容点格子能看全。\n'
                       '改了以后,对以前整理过的再点一次「🩺 整理已有文件夹」就会跟着变。')
         cb.toggled.connect(screen.set_wrap)
         self._ck['wrap_text'] = cb

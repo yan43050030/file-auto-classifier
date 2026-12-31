@@ -19,6 +19,7 @@ from decimal import Decimal
 
 from . import acctmerge as AM
 from . import flow_tags as FT
+from . import flow_layout as FL
 from . import keep, screen
 from .accounts import BOOK_PREFIX, FLOW_SUB
 from .own_account import plain
@@ -27,13 +28,18 @@ from .util import long_path
 GROUPS = '流水组合.json'
 COMMON = '共同对手_软件生成.xlsx'
 PER_SHEET = 100_000
-_FMT = '3'                         # 表的样子变了就加一,旧表会重写
+_FMT = '4'                         # 表的样子变了就加一,旧表会重写
 _MARK = 'FAC流水总表'
 
-HEAD = ['日期', '时间', '人员', '户名', '银行', '本方账户', '收付', '收入', '支出', '余额', '币种', '对方户名', '对方类型',
-        '对方账号', '摘要', '提示', '资料对照', '来源文件', '行号', '合并说明', '两份不一致', '本方账号']
-_W = [11, 9, 9, 9, 10, 22, 5, 14, 14, 15, 7, 22, 9, 22, 34, 20, 20, 24, 7, 24, 24, 24]
-_MONEY = (7, 8, 9)
+# _row 里各项的顺序;表里的顺序见 HEAD
+_FIELDS = ['日期', '时间', '人员', '户名', '银行', '本方账户', '收付', '收入', '支出', '余额', '币种', '对方户名', '对方类型',
+           '对方账号', '摘要', '提示', '资料对照', '来源文件', '行号', '合并说明', '两份不一致', '本方账号']
+# 要紧的在前,普通屏幕不左右滑动就能看到(和 flow_layout 同一个顺序);有外币时币种跟在支出后面
+_WIDTHS = {'人员': 9, '本方账户': 21, '日期': 11, '时间': 9, '收付': 6, '收入': 14, '支出': 14, '对方户名': 22, '对方账号': 21, '摘要': 28,
+           '提示': 16, '资料对照': 18, '余额': 15, '币种': 8, '对方类型': 10, '户名': 14, '银行': 12, '来源文件': 30, '行号': 7,
+           '合并说明': 30, '两份不一致': 30, '本方账号': 24}
+HEAD = list(_WIDTHS)
+_FOLD = ('对方户名', '摘要', '提示', '资料对照')
 
 
 # ---------- 几个人、几张卡合在一起 ----------
@@ -170,8 +176,8 @@ def _save(wb, path, digest):
         raise PermissionError(f'{os.path.basename(path)} 可能正在 Excel 里打开,这次没有更新;关掉后重做一次即可') from None
 
 
-def _sheet(wb, title, head, widths, note=''):
-    """只写模式的一页:表头、列宽、冻结。返回 (工作表, 写一行, 写完收尾)。"""
+def _sheet(wb, title, head, widths, note='', fold=None):
+    """只写模式的一页:表头、列宽、冻结。fold:哪几列的长内容折行,不给就都折。返回 (工作表, 写一行, 写完收尾)。"""
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter as L
@@ -183,19 +189,21 @@ def _sheet(wb, title, head, widths, note=''):
     cells = []
     for h in head:
         c = WriteOnlyCell(ws, h)
-        c.font, c.fill, c.alignment = Font(bold=True), fill, Alignment(horizontal='center')
+        c.font, c.fill, c.alignment = Font(bold=True), fill, Alignment(horizontal='center', vertical='top', wrap_text=True)
         cells.append(c)
+    ws.row_dimensions[1].height = FL.head_height(head, widths)
     ws.append(cells)
     n = [1]
     wrap = screen.wrap_on()
-    folded = screen.aligned(True)
+    folded, top = screen.aligned(True), screen.aligned(False)
+    may = {j for j, h in enumerate(head) if j < len(widths) and (fold is None or h in fold)}
 
     def put(row, money=(), style=None):
-        out = []
+        out, high = [], 1
         for j, v in enumerate(row):
             if j in money and v is not None and v != '':
                 c = WriteOnlyCell(ws, _num(v))
-                c.number_format = '#,##0.00'
+                c.number_format = '#,##0.00_ '               # 右边留一点空,不贴着后面的文字
                 v = c
             elif isinstance(v, str):
                 v = _text(v)
@@ -203,12 +211,20 @@ def _sheet(wb, title, head, widths, note=''):
                     c = WriteOnlyCell(ws, v)
                     c.data_type = 's'
                     v = c
-                elif v and wrap and j < len(widths) and len(v) * 2 > widths[j] - 1 and screen.lines(v, widths[j]) > 1:
-                    v = WriteOnlyCell(ws, v)
-                    v.alignment = folded
+                elif v and wrap and j in may and len(v) * 2 > widths[j] - 1:
+                    k = FL.lines(v, widths[j])
+                    if k > 1:
+                        high = max(high, k)
             out.append(v)
-        ws.append(out)
         n[0] += 1
+        if high > 1:
+            for j, v in enumerate(out):                      # 折行的那一笔,各列都靠上对齐
+                if v is not None and v != '':
+                    if not hasattr(v, 'number_format'):
+                        v = out[j] = WriteOnlyCell(ws, v)
+                    v.alignment = folded if j in may else top
+            ws.row_dimensions[n[0]].height = screen.LINE * min(high, FL.MAX_LINES) + 4
+        ws.append(out)
 
     def done():
         ws.auto_filter.ref = f'A1:{L(len(head))}{n[0]}'
@@ -236,7 +252,7 @@ def _row(x, cards=None):
     card = (x.get('_src') or {}).get('own_card') or (cards or {}).get(FT.norm(x['own'])) or ''
     return [x['date'][:10], x['time'], x['person'], x['holder'], x['bank'], card or x['own'], '收' if a > 0 else '付',
             a if a > 0 else None, -a if a < 0 else None, x['balance'] if x['balance'] not in (None, '') else None,
-            x.get('fx') or '人民币', x['counterpart'], x['cptype'], x['cp_account'], x['remark'], '、'.join(x['tags']), x.get('seen') or '', x.get('files') or x['file'],
+            x.get('fx') or '人民币', x['counterpart'], x['cptype'], x['cp_account'], x.get('memo') or x['remark'], '、'.join(x['tags']), x.get('seen') or '', x.get('files') or x['file'],
             str(x['row'] or ''), x.get('merged') or '', x.get('clash') or '',
             x['own'] if card and FT.norm(card) != FT.norm(x['own']) else '']
 
@@ -286,7 +302,7 @@ def _merged_accounts(recs, label):
             a, src = x['amount'], x.get('_src') or {}
             at = m.get('rows') or [{'src': x['file'], 'row_no': x['row']}]
             rows.append([x['date'][:10], x['time'], '收' if a > 0 else '付', a if a > 0 else None, -a if a < 0 else None,
-                         x['balance'] if x['balance'] not in (None, '') else None, x['counterpart'], x['cp_account'], x['remark'],
+                         x['balance'] if x['balance'] not in (None, '') else None, x['counterpart'], x['cp_account'], x.get('memo') or x['remark'],
                          '、'.join(v['src'] for v in at), '、'.join(str(v.get('row_no') or '') for v in at), AM.note(src), x.get('clash') or '',
                          AM.maybe_note(src)] + [e.get(c, '') for c in cols])
         bank = re.sub(r'[\\/*?:\[\]]', '', lst[0].get('bank') or '')[:10]
@@ -344,15 +360,21 @@ def write(path, title, got):
     for r in accts:
         put(r, (9,))
     done()
+    head = list(HEAD)
+    if any(r[_FIELDS.index('币种')] != '人民币' for r in rows):
+        head.remove('币种')
+        head.insert(head.index('支出') + 1, '币种')
     for name, part in _pages(rows):
-        ws, put, done = _sheet(wb, name, HEAD, _W)
-        FT.paint_range(ws, 7, [8, 9], 16, len(part) + 1, FormulaRule, Font, PatternFill, L)
+        ws, put, done = _sheet(wb, name, head, [_WIDTHS[h] for h in head], fold=_FOLD)
+        at = {h: j for j, h in enumerate(head)}
+        FT.paint_range(ws, at['收付'] + 1, [at['收入'] + 1, at['支出'] + 1], at['提示'] + 1, len(part) + 1, FormulaRule, Font, PatternFill, L)
+        take, money = [_FIELDS.index(h) for h in head], (at['收入'], at['支出'], at['余额'])
         for r in part:
-            put(r, _MONEY)
+            put([r[k] for k in take], money)
         done()
     for name, head, part in books:
         ws, put, done = _sheet(wb, name, head, _BOOK_W + [18] * (len(head) - len(_BOOK_W)),
-                               '同一账户的几份反馈合成一份:前面是对齐的列,后面是对不上的原表列(用原来的列名)。每一笔都能按「来源」「行号」找到原表。')
+                               '同一账户的几份反馈合成一份:前面是对齐的列,后面是对不上的原表列(用原来的列名)。每一笔都能按「来源」「行号」找到原表。', fold=_FOLD)
         for r in part:
             put(r, (3, 4, 5))
         done()

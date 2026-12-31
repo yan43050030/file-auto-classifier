@@ -115,7 +115,7 @@ def build_parser():
                    help='一个 Excel 含多人数据时按行拆分,每人一份')
     p.add_argument('--dedup', action='store_true',
                    help='同一人员文件夹内按内容去重(跨单位重复反馈只留一份)')
-    p.add_argument('--wrap', action='store_true', help='流水表里长的内容自动换行(默认一笔一行)')
+    p.add_argument('--no-wrap', action='store_true', help='流水表一笔一行,长的内容不自动换行(默认换行)')
     p.add_argument('--mark-batch', action='store_true',
                    help='新放进归档库的文件名末尾标出是第几批,如「流水_张三_第3批.xlsx」')
     p.add_argument('--defer-big', action='store_true',
@@ -258,9 +258,9 @@ def _run_organize(args):
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    if args.wrap:
+    if args.no_wrap:
         from . import screen
-        screen.set_wrap(True)
+        screen.set_wrap(False)
 
     if args.list_layouts:
         print('内置目录布局模板(--layout):')

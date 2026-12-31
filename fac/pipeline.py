@@ -54,7 +54,7 @@ class JobOptions:
                  empty_max_kb=DEFAULT_MAX_KB, short_names=False,
                  account_summary=False, tidy_flows=False, lib_roster=False,
                  extract_info=False, case_package=False, auto_claim=False, kick_dups=False,
-                 defer_big=False, batch_mark=False, wrap_text=False):
+                 defer_big=False, batch_mark=False, wrap_text=True):
         self.inputs = list(inputs)
         self.out_dir = out_dir
         self.roster = roster
