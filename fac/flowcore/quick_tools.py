@@ -77,7 +77,7 @@ _GROUPS: list[tuple[str, Callable[[str], bool]]] = [
     ("对方户名", lambda h: _has(h, *_CP) and _has(h, "名称", "户名", "姓名", "名字", "人") and not _has(h, "开户行", "银行", "行名", "证件", "机构")),
     ("对方账号", lambda h: _has(h, *_CP) and _has(h, "账号", "卡号", "账户") and not _has(h, "开户行", "银行", "行名", "机构", "余额")),
     ("对方银行", lambda h: _has(h, *_CP) and _has(h, "开户行", "银行", "行名", "机构", "网点")),
-    ("摘要附言", lambda h: _has(h, "摘要", "附言", "备注", "用途", "说明", "描述", "附加", "交易内容", "交易信息", "注释", "事由")),
+    ("摘要附言", lambda h: FL.is_memo(h)),
     ("网点地点", lambda h: _has(h, "网点", "交易机构", "交易行", "营业", "发生地", "交易地点", "地址", "地区", "受理机构")),
     ("商户", lambda h: _has(h, "商户", "商家")),
     ("柜员终端", lambda h: _has(h, "柜员", "终端", "设备", "ip", "mac", "渠道")),
@@ -91,6 +91,8 @@ def group_of(header: str) -> str:
     h = _n(header)
     if h == "补全说明":
         return "其他"
+    if FL.is_memo(h):           # 「收款人备注」「金额备注」是备注，不是对方户名、金额
+        return "摘要附言"
     for g, f in _GROUPS:
         if f(h):
             return g
@@ -413,9 +415,9 @@ _STD_FIELDS = {"tx_date", "tx_time", "tx_type", "amount", "income", "expense", "
 _CLEAN_SKIP = re.compile(r"证件类型|^币种$|交易是否成功|是否成功|^序号$|^行号$")
 _KEEP_GROUPS = ("对方银行", "摘要附言", "网点地点", "商户", "柜员终端", "凭证流水", "对方其他", "类型")
 
-# 要紧的放前面，中间接摘要附言各列，余额、银行、类型往后放（用户 2026-12-31 定）
-CLEAN_HEAD = ["本方户名", "本方账号", "交易时间", "收付", "金额", "对方户名", "对方账号"]
-CLEAN_BACK = ["余额", "银行", "交易类型"]
+# 要紧的放前面，中间接摘要附言各列，余额跟在金额后面，银行、类型往后放（用户 2026-12-31 定）
+CLEAN_HEAD = ["本方户名", "本方账号", "交易时间", "收付", "金额", "余额", "对方户名", "对方账号"]
+CLEAN_BACK = ["银行", "交易类型"]
 
 
 def quick_clean(files: list[tuple[str, bytes]]) -> tuple[bytes, dict]:
@@ -452,8 +454,8 @@ def quick_clean(files: list[tuple[str, bytes]]) -> tuple[bytes, dict]:
             if h not in extra_cols:
                 extra_cols.append(h)
         file_info.append(p)
-    # 全空的列不要；每行都一样的列放到说明页
-    const = {h: next(iter(col_vals[h])) for h in extra_cols if len(col_vals[h]) == 1
+    # 全空的列不要；每行都一样的列放到说明页（备注类的除外，一定留在表里）
+    const = {h: next(iter(col_vals[h])) for h in extra_cols if len(col_vals[h]) == 1 and not FL.is_memo(h)
              and sum(1 for x in recs if h in x[5]) == len(recs) and len(recs) > 1}
     cols = [h for h in extra_cols if col_vals[h] and h not in const]
     order = {g: i for i, g in enumerate(_KEEP_GROUPS)}
@@ -470,15 +472,16 @@ def quick_clean(files: list[tuple[str, bytes]]) -> tuple[bytes, dict]:
     ws.append(head)
     for r, fn, name, acct, bank, ex in recs:
         amt = r["amount"]
-        ws.append([name, acct, _dt(r), "收" if amt > 0 else "付", _num(abs(amt)),
+        ws.append([name, acct, _dt(r), "收" if amt > 0 else "付", _num(abs(amt)), _num(r.get("balance_after")),
                    r.get("counterpart") or "", r.get("counterpart_account") or ""] + [ex.get(h, "") for h in memo]
-                  + [_num(r.get("balance_after")), bank, r.get("tx_type") or ""] + [ex.get(h, "") for h in rest] + [fn, r["row_no"]])
+                  + [bank, r.get("tx_type") or ""] + [ex.get(h, "") for h in rest] + [fn, r["row_no"]])
     n0 = len(CLEAN_HEAD)
     n1 = n0 + len(memo)
-    money = {5, n1 + 1}
-    _style(ws, header_row=1, money_cols=money, text_cols={2, 7} | {n1 + len(CLEAN_BACK) + i + 1 for i, h in enumerate(rest)
+    money = {5, 6}
+    _style(ws, header_row=1, money_cols=money, text_cols={2, 8} | {n1 + len(CLEAN_BACK) + i + 1 for i, h in enumerate(rest)
                                                                  if group_of(h) in ("对方其他", "凭证流水", "柜员终端")},
-           wrap_cols={6} | {n0 + i + 1 for i in range(len(memo))}, key_cols=n1, in_out_col=4)
+           wrap_cols={7} | {n0 + i + 1 for i in range(len(memo))}, key_cols=n1, in_out_col=4,
+           widths={n0 + i + 1: FL.fit_width(h, "摘要附言", *_measure(ws, n0 + i + 1, 2, ws.max_row), memos=len(memo)) for i, h in enumerate(memo)})
     # 说明页
     info = wb.create_sheet("说明")
     info.append(["项目", "内容"])
@@ -599,9 +602,10 @@ def _write_tidy(ws, headers, data, drop_mode: str, sort_time: bool, res=None) ->
             line.append(v)
         ws.append(line)
     widths, wrap = {}, set()
+    memos = sum(c["group"] == "摘要附言" for c in order if not c["drop"])
     for k, c in enumerate(order, 1):
         g = FL.group_for(c["header"], group_of)
-        widths[k] = FL.fit_width(c["header"], g, *_measure(ws, k, 2, ws.max_row))
+        widths[k] = FL.fit_width(c["header"], g, *_measure(ws, k, 2, ws.max_row), memos=memos)
         if g in FL.WRAP:
             wrap.add(k)
     _style(ws, header_row=1, money_cols=money,

@@ -6,6 +6,7 @@ import re
 _NOT = {'提示说明', '补全说明', '合并说明', '两份不一致', '账号来源', '可能是同一笔', '收付标志(统一)'}       # 软件自己加的
 _EMPTY = {'', '-', '--', 'nan', 'None', 'null'}
 _CUT = re.compile(r'[\s,,;;。、/|]+')
+_NOHEAD = re.compile(r'第\d+列(_\d+)?|Unnamed.*')        # 识别时给没有表头的列起的名字
 _HAN = re.compile(r'[\u4e00-\u9fa5]')
 # 不认识的列里,看名字就知道不是文字说明的
 _PLAIN = re.compile(r'证件|电话|手机|日期|时间|代码|编号|号码|号$|标志|标识|状态|币|来源|类型|类别|种类|地址|性别|姓名|户名|名称|人$|员$'
@@ -18,6 +19,29 @@ def is_memo(h):
     return h not in _NOT and group_of(h) == '摘要附言'
 
 
+def maybe(h):
+    """列名不认识(或没有),要看内容才知道是不是文字说明的。"""
+    from .fillin import group_of
+    from .flowcore import quick_tools as QT
+    h = str(h or '')
+    return h not in _NOT and (not h or group_of(h) == '其他' and not _PLAIN.search(h) and not QT.is_admin(h))
+
+
+def enough(h):
+    return 1 if not h or _NOHEAD.fullmatch(str(h)) else 3
+
+
+def wordy(vals, need=3):
+    """内容是各不相同的中文文字。"""
+    got = set()
+    for v in vals:
+        if v is not None and len(_HAN.findall(str(v))) >= 2:
+            got.add(str(v).strip())
+            if len(got) >= need:
+                return True
+    return False
+
+
 def _raws(x):
     """一笔的原表各列;几份反馈合成一笔的,另一份的也算。"""
     return [d for d in [x.get('raw'), *((x.get('_merge') or {}).get('others') or {}).values()] if isinstance(d, dict)]
@@ -26,20 +50,18 @@ def _raws(x):
 def columns(records):
     """这批流水里哪些列是备注类 → {列名: True/False}。
     列名不认识(或没有表头)、但内容是各不相同的中文文字的,也算。"""
-    from .fillin import group_of
-    from .flowcore import quick_tools as QT
     out, look = {}, {}
     for x in records:
         for raw in _raws(x):
             for h, v in raw.items():
                 if h not in out:
                     out[h] = is_memo(h)
-                    if not out[h] and h not in _NOT and group_of(h) == '其他' and not _PLAIN.search(str(h)) and not QT.is_admin(str(h)):
+                    if not out[h] and maybe(h):
                         look[h] = set()
                 got = look.get(h)
-                if got is not None and len(got) < 3 and len(_HAN.findall(str(v))) >= 2:
+                if got is not None and not out[h] and len(_HAN.findall(str(v))) >= 2:
                     got.add(str(v).strip())
-                    if len(got) == 3:
+                    if len(got) >= enough(h):
                         out[h] = True
     return out
 

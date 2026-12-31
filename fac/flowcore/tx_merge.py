@@ -59,6 +59,12 @@ def canon(v) -> str:
     return "" if v is None else _canon(v if isinstance(v, str) else str(v))
 
 
+def says(short, long) -> bool:
+    """long 里已经有 short 这句话：整句一样，或按标点、空格断开后是完整的一段。「3月」不算在「13月」里。"""
+    a, b = (re.sub(r"[\s,，.。;；、:：|/\\\-_()（）\[\]【】]+", "|", f"|{x or ''}|") for x in (short, long))
+    return canon(short) == canon(long) or a in b
+
+
 def _cents(v) -> Optional[int]:
     return None if v is None or v == "" else int(round(float(v) * 100))
 
@@ -331,10 +337,9 @@ def merge(versions: Iterable[dict]) -> dict:
         if f == "remark":                                    # 自由文字：两边写法不同都留着，不算不一致
             keep: list[tuple] = []
             for v, s in vals:
-                c = canon(v)
-                if any(c in canon(k) for k, _ in keep):
+                if any(says(v, k) for k, _ in keep):
                     continue
-                keep = [(k, t) for k, t in keep if canon(k) not in c] + [(v, s)]
+                keep = [(k, t) for k, t in keep if not says(k, v)] + [(v, s)]
             out[f] = "；".join(str(k) for k, _ in keep)
             filled += [{"field": label, "value": str(k), "src": s} for k, s in keep if s != (main.get("src") or "")]
             continue

@@ -86,3 +86,17 @@ def test_all_outputs_carry_every_note(tmp_path):
     assert head.index('余额') == head.index('支出') + 1
     text = ws.cell(2, head.index('摘要') + 1).value
     assert not [w for w in everything(0) if w not in text]
+
+
+def test_unknown_text_columns_fold_and_nothing_is_hidden():
+    """像文字说明的列也折行;很长的备注,行高给足。"""
+    from fac import screen
+    ws = openpyxl.Workbook().active
+    ws.append(['户名', '交易金额', '余额', '备注', '', '资料栏'])
+    for i in range(4):
+        ws.append(['张三', 5, 100, '很长的备注' * 30, f'没有表头{i}' * 12, f'不认识的说明{i}' * 12])
+    screen.fit(ws)
+    from fac.flowcore import flow_layout as FL
+    for col in 'DEF':
+        assert ws[f'{col}2'].alignment.wrap_text
+        assert ws.row_dimensions[2].height >= 15 * FL.lines(ws[f'{col}2'].value, ws.column_dimensions[col].width)
