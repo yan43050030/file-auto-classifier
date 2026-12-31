@@ -9,7 +9,7 @@ from .flowcore import flow_layout as FL
 
 ENV = 'FAC_WRAP'
 LINE, ONE = 15, 19
-_OURS = {20, 36, 52, 68, ONE, *(LINE * k + 4 for k in range(1, 9))}      # 软件设过的行高;别的是用户自己拉的
+_OURS = {20, 36, 52, 68, ONE, *(LINE * k + 4 for k in range(1, 21))}      # 软件设过的行高;别的是用户自己拉的
 
 
 def wrap_on():
@@ -108,22 +108,40 @@ def _split_dims(ws):
                 x.width, x.hidden = d.width, d.hidden
 
 
+def _kinds(ws, groups=None):
+    """每列的分组 → {列号: 分组},备注类一共几列。没有表头、或不认识但内容像文字说明的,也按备注类排版(折行看全)。"""
+    from . import notes
+    from .fillin import group_of
+    kind = {}
+    for c in ws[1]:
+        j, h = c.column, str(c.value or '')
+        g = (groups or {}).get(h) or (FL.group_for(h, group_of) if h else '其他')
+        if g == '其他' and not groups and notes.maybe(h):
+            col = (v for (v,) in ws.iter_rows(min_row=2, min_col=j, max_col=j, values_only=True))
+            g = '摘要附言' if notes.wordy(col, notes.enough(h)) else g
+        elif not h:
+            continue
+        kind[j] = g
+    memos = sum(1 for j, g in kind.items() if g == '摘要附言' and ws.cell(1, j).value not in (FL.TIPS, FL.FILLED))
+    return kind, max(memos, 1)
+
+
 def by_hand(ws):
     """用户自己拉过的列宽 → {列名: 宽}。和软件算出来的(旧版、新版的算法)差得多的就是。升级前先记下,升级后不动。"""
     from openpyxl.utils import get_column_letter as L
-    from .fillin import group_of
     _w = FL.width_of
     _split_dims(ws)
+    kind, memos = _kinds(ws)
     out = {}
     for c in ws[1]:
         if c.value in (None, '') or L(c.column) not in ws.column_dimensions:
             continue
         h, now = str(c.value), ws.column_dimensions[L(c.column)].width
-        g = FL.group_for(h, group_of)
+        g = kind[c.column]
         num, txt = _measure(ws, c.column, min(ws.max_row, 2001))
         base = max(num, txt, _w(h))
         ours = [min(max(base + 2, 8), 30), min(max(base + 2, 8), 46), min(max(base + 4, 12), 46), 13, 24, _auto515(g, h, num, txt),
-                *(FL.fit_width(h, g, num, txt, w) for w in (True, False))]
+                *(FL.fit_width(h, k, num, txt, w, m) for w in (True, False) for m in (1, memos) for k in (g, '其他'))]
         if g in FL.EXACT:
             full = _measure(ws, c.column, ws.max_row)
             ours += [_auto515(g, h, *full), FL.fit_width(h, g, *full)]
@@ -135,21 +153,20 @@ def by_hand(ws):
 def fit(ws, groups=None, keep=None):
     """整理后流水、对手透视这类表头在第一行的页:重定列宽,按开关换行或不换行。keep:用户自己拉过的列宽,不改。"""
     from openpyxl.utils import get_column_letter as L
-    from .fillin import group_of
     _split_dims(ws)
     wrap = wrap_on()
     last = ws.max_row
-    kind, width = {}, {}
+    (kind, memos), width = _kinds(ws, groups), {}
     for c in ws[1]:
-        if c.value in (None, ''):
+        j, h = c.column, str(c.value or '')
+        if j not in kind:
             continue
-        j, h = c.column, str(c.value)
-        g = kind[j] = (groups or {}).get(h) or FL.group_for(h, group_of)
-        w = (keep or {}).get(h) or FL.fit_width(h, g, *_measure(ws, j, last if g in FL.EXACT else min(last, 2001)), wrap)
+        g = kind[j]
+        w = (keep or {}).get(h) or FL.fit_width(h, g, *_measure(ws, j, last if g in FL.EXACT else min(last, 2001)), wrap, memos)
         width[j] = w
         ws.column_dimensions[L(j)].width = w
     ids = {i for i, a in enumerate(ws.parent._alignments) if a.wrap_text}
-    ws.row_dimensions[1].height = FL.head_height([str(ws.cell(1, j).value) for j in width], width.values())
+    ws.row_dimensions[1].height = FL.head_height([str(ws.cell(1, j).value or '') for j in width], width.values())
     text = [j for j in width if kind[j] not in FL.EXACT]
     if not text:
         return

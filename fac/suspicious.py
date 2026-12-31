@@ -157,6 +157,8 @@ def screen(parsed, own_numbers, holder_names, rl=None, births=None, family=None)
             return 'A:' + next(iter(accts))
         return 'N:' + nm
 
+    from . import notes
+    cols = notes.columns(r for _f, r in recs)
     seen = Counter(k for k in (cp_key(r) for _f, r in recs) if k)
     # 户名对应几个账号的:这个人往来笔数按户名合计
     name_total = Counter()
@@ -188,7 +190,7 @@ def screen(parsed, own_numbers, holder_names, rl=None, births=None, family=None)
                 'name': '', 'own': r.get('own_account') or r.get('own_card') or '',
                 'dir': '收入' if is_in else '支出', 'amount': a,
                 'counterpart': r.get('counterpart') or '', 'cp_account': r.get('counterpart_account') or '',
-                'remark': ' '.join(x for x in (r.get('remark'), r.get('tx_type')) if x),
+                'remark': ' '.join(x for x in (notes.text(r, cols), r.get('tx_type')) if x),
                 'why': why, 'file': fname, 'row': r.get('row_no') or ''})
 
         # 存取现:摘要是现金类、且没有对方账号("ATM 转账给某人"这类有对方账号的照常往下查)

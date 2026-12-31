@@ -355,11 +355,14 @@ def add_overview(wb, res, own_info=None):
     from openpyxl.styles import Alignment, Font, PatternFill
     from . import flow_tags as FT
     from .flowcore import quick_tools as QT
-    recs = tagged(res, sorted(res.records, key=lambda r: (r['tx_date'], r.get('tx_time') or '', _row_key(r.get('row_no')))), own_info)
+    src = sorted(res.records, key=lambda r: (r['tx_date'], r.get('tx_time') or '', _row_key(r.get('row_no'))))
+    recs = tagged(res, src, own_info)
     if not recs:
         return None
-    for x in recs:
-        x['remark'] = _clean_text(x['remark'])
+    from . import notes
+    cols = notes.columns(src)
+    for x, r in zip(recs, src):
+        x['_r'] = r
     if VIEW_SHEET in wb.sheetnames:
         wb.remove(wb[VIEW_SHEET])
     at = next((i for i, n in enumerate(wb.sheetnames) if n.startswith((DATA_SHEET, PIVOT_SHEET))), len(wb.sheetnames))
@@ -409,7 +412,7 @@ def add_overview(wb, res, own_info=None):
     block(f'金额最大的 {len(top)} 笔(不含理财往返、本人互转)', ['日期', '时间', '收付', '金额', '余额', '对方户名', '对方类型', '对方账号', '摘要', '提示'],
           [[x['date'][:10], x['time'], '收' if x['amount'] > 0 else '付', abs(x['amount']),
             QT.as_decimal(str(x['balance'])) if x['balance'] not in (None, '') else None, x['counterpart'], x['cptype'], x['cp_account'],
-            x['remark'], '、'.join(x['tags'])] for x in top], (3, 4))
+            _clean_text(notes.text(x['_r'], cols, kinds=True)), '、'.join(x['tags'])] for x in top], (3, 4))
     for j, w in enumerate((24, 11, 11, 16, 14, 18, 16, 20, 18, 16, 30, 26, 14), 1):
         ws.column_dimensions[_col(j)].width = w
     return VIEW_SHEET

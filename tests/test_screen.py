@@ -40,8 +40,8 @@ def _flow(tmp_path, rows):
 def test_card_in_front_account_behind(tmp_path):
     out, ws = _flow(tmp_path, [(ACCT, CARD)] * 3)
     head = [c.value for c in ws[1]]
-    assert head[:9] == ['户名', '卡号', '交易日期', '收付标志(统一)', '收入金额', '对方户名', '对方账号', '摘要', '附言'], head
-    assert head.index('账号') > head.index('余额') > 8
+    assert head[:10] == ['户名', '卡号', '交易日期', '收付标志(统一)', '收入金额', '余额', '对方户名', '对方账号', '摘要', '附言'], head
+    assert head.index('账号') > 9
     assert [ws.cell(2, head.index(h) + 1).value for h in ('卡号', '账号', '摘要')] == [CARD, ACCT, '转账']
     assert ws.column_dimensions[_col(ws, '卡号').column_letter].width >= len(CARD) + 1       # 能看全
     assert ws.cell(2, head.index('账号') + 1).number_format == '@'
@@ -158,8 +158,8 @@ def test_order_important_first():
             '对方账号', '对方开户行', '摘要', '备注', '提示说明', '柜员号', '币种')
     row = ['x'] * (len(head) - 1) + ['人民币']
     front, back = _order([row], *head)
-    assert front == ['户名', '卡号', '交易时间', '收付标志(统一)', '交易金额', '对方户名', '对方账号', '摘要', '备注', '提示说明']
-    assert back[:2] == ['余额', '账号'] and set(back) == {'余额', '账号', '记账日期', '交易类型', '借贷标志', '现金标志', '对方开户行', '柜员号', '币种'}
+    assert front == ['户名', '卡号', '交易时间', '收付标志(统一)', '交易金额', '余额', '对方户名', '对方账号', '摘要', '备注', '提示说明']
+    assert back[0] == '账号' and set(back) == {'账号', '记账日期', '交易类型', '借贷标志', '现金标志', '对方开户行', '柜员号', '币种'}
     assert '币种' in _order([row, row[:-1] + ['美元']], *head)[0]
     front, _b = _order([['借', '1', '李四']], '借贷标志', '金额', '对方户名')         # 没有统一的收付列
     assert front == ['借贷标志', '金额', '对方户名']

@@ -14,7 +14,7 @@ import json
 import os
 from decimal import Decimal
 
-from . import keep
+from . import keep, notes
 from .marks import split
 from .util import long_path
 
@@ -347,9 +347,9 @@ def _flag(pairs, repl, maybe_out):
         if maybe_out is not None:
             maybe_out.append({'account': x.get('own_account') or '', 'fx': x.get('_fx') or '', 'date': x['tx_date'], 'amount': x['amount'],
                               'file_a': x['src'], 'row_a': _row_no(x), 'time_a': x.get('tx_time') or '', 'cp_a': x.get('counterpart') or '',
-                              'remark_a': x.get('remark') or '',
+                              'remark_a': notes.text(x),
                               'file_b': y['src'], 'row_b': _row_no(y), 'time_b': y.get('tx_time') or '', 'cp_b': y.get('counterpart') or '',
-                              'remark_b': y.get('remark') or ''})
+                              'remark_b': notes.text(y)})
 
 
 def _unsure(parsed, units, decided, drop, repl, maybe_out, TM):
