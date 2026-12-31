@@ -99,6 +99,17 @@ def backups(root, prefix=BACKUP_PREFIX):
 
 
 def settle(root, log=None):
+    """旧版留在最外层的收进「软件记录」,旧版生成的表名字加上标记。返回收了几项。"""
+    n = _collect(root, log)
+    from .marks import settle as rename_tables
+    try:
+        rename_tables(root, log)
+    except OSError:
+        pass
+    return n
+
+
+def _collect(root, log=None):
     """把最外层旧版留下的日志、备份、记录收进「软件记录」。返回收了几项。"""
     try:
         names = os.listdir(long_path(root))

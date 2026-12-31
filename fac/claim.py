@@ -17,6 +17,7 @@ import shutil
 
 from .accounts import FLOW_SUB, ORIG_DIR, UNCLS, _SKIP_DIRS, SUMMARY_PREFIX, MADE, _read, _strip_generated
 from .library import LEDGER_NAME, Library, parse_folder
+from .marks import split, stems
 from .util import long_path, unique_path
 
 SHEET_EXTS = ('.xlsx', '.xls', '.xlsm', '.csv', '.txt', '.htm', '.html')
@@ -355,7 +356,7 @@ def apply(root, the_plan, only=None, log=print):
                 od = os.path.join(it['dest_dir'], ORIG_DIR)
                 os.makedirs(long_path(od), exist_ok=True)
                 try:
-                    shutil.move(long_path(cand), long_path(unique_path(od, os.path.basename(cand))))
+                    shutil.move(long_path(cand), long_path(unique_path(od, split(os.path.basename(dst))[0] + os.path.splitext(cand)[1])))
                 except OSError:
                     pass
         log(f'  {it["rel"]} → {rel_new}({it["basis"]})')
@@ -368,8 +369,7 @@ def apply(root, the_plan, only=None, log=print):
 def _orig_candidates(unc, rel):
     """整理时 csv / xls 转成了 xlsx:原件留底可能是同名的 csv / xls / xlsx。"""
     base = os.path.join(unc, ORIG_DIR, rel)
-    stem = os.path.splitext(base)[0]
-    return [base] + [stem + e for e in ('.csv', '.xls', '.txt', '.htm', '.html') if stem + e != base]
+    return [s + e for s in stems(base) for e in ('.xlsx', '.xlsm', '.csv', '.xls', '.txt', '.htm', '.html')]
 
 
 def run(root, summary=True, tidy=True, log=print, progress=None, cancel=None, monitor=None, only=None,

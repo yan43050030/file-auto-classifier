@@ -13,7 +13,7 @@ import re
 import json
 import datetime
 
-from . import keep
+from . import keep, marks
 from .idcard import valid_id18, valid_id15
 from .company import valid_uscc
 from .util import long_path, sha1_of
@@ -26,7 +26,7 @@ UNCLS_DIR = '未分类'
 SPECIAL_FOLDERS = {keep.DIR, UNCLS_DIR, '解压失败', '暂未解压', OVER_DIR, '原始反馈'}
 # 结果目录顶层的工具自身文件(不是归档的材料)
 _TOOL_FILES = ('反馈核对表', '文件名对照表', '分类日志_', '整理台账_', '整理报告', '整理历史',
-               '人员往来_', '待整理流水', '涉案信息摘录', '人员信息表.xlsx', '资产信息表.xlsx', '重复资料清单', '流水总表_', '共同对手', '流水组合', '补充调取线索', '就地整理.json', '同一账户.json')
+               '人员往来_', '待整理流水', '涉案信息摘录', '人员信息表.xlsx', '资产信息表.xlsx', '人员信息表_软件生成', '资产信息表_软件生成', '重复资料清单', '流水总表_', '共同对手', '流水组合', '补充调取线索', '就地整理.json', '同一账户.json')
 
 
 def _is_company(name, code):
@@ -415,7 +415,7 @@ class Library:
             hit = next((u for u in unreg if digest(u) == st['sha1']), None)
             if hit is None:
                 old = os.path.basename(st['path'])
-                stem, ext = os.path.splitext(old)
+                stem, _mark, ext = marks.split(old)
                 cands = [u for u in unreg
                          if os.path.splitext(u)[1].lower() == ext.lower()
                          and stem and stem in os.path.splitext(os.path.basename(u))[0]]

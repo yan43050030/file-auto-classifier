@@ -27,7 +27,8 @@ HEADER = "# -*- coding: utf-8 -*-\n# 本文件由 scripts/sync_flowcore.py 从 C
 def _extract(src: str, start_pat: str, end_pat: str) -> str:
     s = re.search(start_pat, src, re.M)
     e = re.search(end_pat, src[s.start():], re.M)
-    return src[s.start(): s.start() + e.start()] if e else src[s.start():]
+    part = src[s.start(): s.start() + e.start()] if e else src[s.start():]
+    return re.sub(r"(?:\n@[^\n]*)+\s*$", "\n", part)          # 下一个函数的装饰器不属于这一段
 
 
 def main(ci: Path) -> None:
@@ -37,6 +38,7 @@ def main(ci: Path) -> None:
     sp = (svc / "statement_parser.py").read_text("utf-8")
     sp = sp.replace("from backend.services import acct_norm as _acct_norm",
                     "from . import acct_norm as _acct_norm")
+    sp = sp.replace("from backend.services.acct_norm import", "from .acct_norm import")
     sp = sp.replace("from backend.services.branch_lib import canonical_bank",
                     "from .bankname import canonical_bank")
     sp = sp.replace("from backend.services.fund_review import rules as R",
@@ -46,6 +48,7 @@ def main(ci: Path) -> None:
 
     mt = (svc / "materials.py").read_text("utf-8")
     mt = mt.replace("from backend.services import statement_parser as SP", "from . import statement_parser as SP")
+    mt = mt.replace("from backend.services.acct_norm import", "from .acct_norm import")
     assert "backend." not in mt, "materials 里还有未替换的 backend 依赖"
     (DST / "materials.py").write_text(HEADER + mt, "utf-8")
 

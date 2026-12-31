@@ -2,8 +2,8 @@
 """协查反馈资料:房产土地、车辆、保险、理财信托、证券、企业出资、出行、通信、税务、征信……逐行读出来。
 
 认表用 Case Intel 同一套规则(flowcore/materials.py,按列名认,不看文件名)。得出:
-  《资产信息表.xlsx》(归档库根目录):按人汇总、财产明细、抵押查封、银行账户;
-  《人员信息表.xlsx》里的「关联人」「行程」「交通违章」「寄递外卖」几页,以及电话、住址、单位等(见 info_extract);
+  《资产信息表》(归档库根目录):按人汇总、财产明细、抵押查封、银行账户;
+  《人员信息表》里的「关联人」「行程」「交通违章」「寄递外卖」几页,以及电话、住址、单位等(见 info_extract);
   案件数据包的 协查资料.csv(见 export_pkg)。
 只读,不改动材料。金额按原表写的,不换算、不取整。
 """
@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 
 from .util import long_path
 
-OUT_NAME = '资产信息表.xlsx'
+OUT_NAME = '资产信息表_软件生成.xlsx'
 SHEET_EXTS = ('.xlsx', '.xlsm', '.xls', '.csv', '.et')
 _MAX = 100 * 1024 * 1024
 KINDS = {'house': '房产', 'land': '土地', 'vehicle': '车辆', 'insurance': '保险', 'trust': '信托', 'wealth': '理财',
@@ -135,7 +135,7 @@ def facts_of(items, flow_people=None):
     pool 是云搜关系人的整份名单(可能几千人,绝大部分没用),只有挑出来的才进 relations,见 _pick_pool。
     flow_people(人员文件夹) → 这个人流水里的对手 [{name, id_no, phone, src}],给了就一起对照。"""
     from .flowcore import materials as M
-    out = {k: [] for k in ('assets', 'limits', 'relations', 'trips', 'info', 'sends', 'pool')}
+    out = {k: [] for k in ('assets', 'limits', 'relations', 'trips', 'info', 'sends', 'pool', 'queries')}
     seen = set()
     for it in items:
         got = M.facts(it.records)
@@ -147,7 +147,7 @@ def facts_of(items, flow_people=None):
         mine = set()
         for k, lst in got.items():
             for x in lst:
-                key = (it.person, k, x.get('key'), x.get('field'), x.get('value'), x.get('relation'), x.get('other'))
+                key = (it.person, k, x.get('key'), x.get('row') if k == 'queries' else None, x.get('field'), x.get('value'), x.get('relation'), x.get('other'))
                 if key in seen:
                     continue
                 mine.add(key)
@@ -377,7 +377,7 @@ def _old_notes(path):
 
 
 def write(root, facts, out_path=None):
-    """写《资产信息表.xlsx》。什么都没有时不生成,返回 ('', 0)。"""
+    """写《资产信息表》。什么都没有时不生成,返回 ('', 0)。"""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font
     from .flowcore import quick_tools as QT

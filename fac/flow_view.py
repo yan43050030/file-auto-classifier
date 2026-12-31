@@ -46,7 +46,7 @@ def load_person(person_dir, cancel=None, step=None):
         return {'name': who, 'records': [], 'accounts': [], 'suspicious': [], 'sus_counts': {},
                 'files': [], 'total': {}, 'facts': {}}
     mine = in_place(os.path.dirname(os.path.normpath(person_dir))) or in_place(person_dir)
-    r = A.summarize(paths, who_name=holder_name(person_dir) if mine else who, step=step, cancel=cancel, person_dir=person_dir)
+    r = A.summarize(paths, who_name=holder_name(person_dir) if mine else who, step=step, cancel=cancel, person_dir=person_dir, tables=False)
     path_of = {os.path.basename(p): p for p in r['flow_paths']}
     views = [_P(p.filename, p.res, path_of.get(p.filename, '')) for p in r['merged'] if p.res]       # 已经合并过的
     names = {}

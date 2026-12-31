@@ -67,7 +67,7 @@ def test_mixed_pdf_summary_tidy(tmp_path):
     assert text['流水_扫描件.pdf'][2] == '未计入' and '扫描版 PDF' in text['流水_扫描件.pdf'][6]
     # 文字层 PDF 照常整理成 xlsx(整理页、透视表),原件留底;扫描件不动
     names = set(os.listdir(flow))
-    assert {'流水_有框线.xlsx', '流水_文字页加扫描页.xlsx', '流水_扫描件.pdf', A.ORIG_DIR} <= names
+    assert {'流水_有框线_软件整理.xlsx', '流水_文字页加扫描页_软件整理.xlsx', '流水_扫描件.pdf', A.ORIG_DIR} <= names
     assert os.path.isfile(flow / A.ORIG_DIR / '流水_有框线.pdf')
 
 

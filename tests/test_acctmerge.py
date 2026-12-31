@@ -71,7 +71,7 @@ def test_two_platforms_become_one(tmp_path):
     lib, person, flow = _lib(tmp_path, 平台甲工行=_a(txs[:7], blank_cp={2}), 平台乙工行=_b(txs[1:], cp=clash))
     _out, r, n = A.build(str(person), summary=True, tidy=True, log=Q)
     assert not r['dup_groups'] and n == 2                         # 不是重复,两份都整理、都留着
-    assert {p.name for p in flow.glob('平台*')} == {'平台甲工行.xlsx', '平台乙工行.xlsx'}
+    assert {p.name for p in flow.glob('平台*')} == {'平台甲工行_软件整理.xlsx', '平台乙工行_软件整理.xlsx'}
     assert len(r['accounts']) == 1 and r['accounts'][0]['count'] == 8
     assert float(r['total']['in']) == sum(t[2] for t in txs if t[2] > 0)
     assert not r['maybe_dups'] and not r['likely']
@@ -80,7 +80,7 @@ def test_two_platforms_become_one(tmp_path):
     assert len(d['records']) == 8
     third = d['records'][2]
     assert third['counterpart'] == txs[2][4] and '货款' in third['remark']           # 甲空着的对方、备注用乙的补
-    assert '转账' in third['remark'] and '来自「平台甲工行.xlsx」' in third['merged']
+    assert '转账' in third['remark'] and '来自「平台甲工行_软件整理.xlsx」' in third['merged']
     bad = [x for x in d['records'] if x['clash']]
     assert len(bad) == 1 and '完全不同的贸易公司' in bad[0]['clash'] and AM.CLASH_TAG in bad[0]['tags']      # 两边对方写得不同
 
@@ -93,7 +93,7 @@ def test_two_platforms_become_one(tmp_path):
     ip = [x for x in tx + other if 'IP地址' in x['原表各列(JSON)']]
     assert len(ip) == 7 and not any('合并说明' in x['原表各列(JSON)'] for x in tx + other)       # 都是原始行
     assert json.loads((pkg / 'manifest.json').read_text(encoding='utf-8'))['files'][AM.OTHER_CSV] == 6
-    book = openpyxl.load_workbook(flow / '流水总表_张三.xlsx')
+    book = openpyxl.load_workbook(flow / '流水总表_张三_软件生成.xlsx')
     ws = next(book[n] for n in book.sheetnames if n.startswith('合并-'))
     head = [c.value for c in ws[1]]
     assert 'IP地址' in head and '终端号' in head and ws.cell(2, 1).value == '2024-03-01'
@@ -201,7 +201,7 @@ def test_cli_and_folder_names(tmp_path):
     lib = tmp_path / 'x'
     lib.mkdir()
     AM.save(str(lib), [{'folder': '张三', 'a': '1', 'fa': 'a.csv', 'b': '2', 'fb': 'b.xls', 'same': True, 'why': ''}])
-    AM.save(str(lib), [{'folder': '张三', 'a': '2', 'fa': 'b.xlsx', 'b': '1', 'fb': 'a.xlsx', 'same': False, 'why': ''}])     # 甲乙换位、转过格式,算同一条
+    AM.save(str(lib), [{'folder': '张三', 'a': '2', 'fa': 'b.xlsx', 'b': '1', 'fb': 'a_软件整理.xlsx', 'same': False, 'why': ''}])     # 甲乙换位、转过格式,算同一条
     assert len(AM.load(str(lib))) == 1 and not AM.load(str(lib))[0]['same']
     assert os.path.isfile(lib / '软件记录' / AM.FILE)
 
@@ -222,13 +222,13 @@ def test_old_library_wrong_copy_comes_back(tmp_path):
     back = [x for x in pl['items'] if '重复副本' in x['rel']]
     assert [os.path.basename(x['rel']) for x in back] == ['平台乙工行.xlsx'] and back[0]['on']
     res = tidyup.run(str(lib), set(), the_plan=pl, only={x['rel'] for x in pl['items'] if x['on']}, log=Q, workers=1)
-    assert not res['failed'] and (flow / '平台乙工行.xlsx').is_file() and (flow / '重复副本' / '平台甲工行.xlsx').is_file()
+    assert not res['failed'] and (flow / '平台乙工行_软件整理.xlsx').is_file() and (flow / '重复副本' / '平台甲工行.xlsx').is_file()
     assert not tidyup.is_old(str(lib))
     recs = FV.load_person(str(person))['records']
     assert len(recs) == 8 and all('货款' in x['remark'] for x in recs)
-    assert Library(str(lib)).current_files()['r1']['path'] == os.path.join(person.name, '银行流水', '平台乙工行.xlsx')
+    assert Library(str(lib)).current_files()['r1']['path'] == os.path.join(person.name, '银行流水', '平台乙工行_软件整理.xlsx')
     tidyup.undo(str(lib), log=Q)
-    assert (flow / '重复副本' / '平台乙工行.xlsx').is_file() and not (flow / '平台乙工行.xlsx').exists()
+    assert (flow / '重复副本' / '平台乙工行.xlsx').is_file() and not list(flow.glob('平台乙*'))
 
 
 def test_partial_account_is_asked_once(tmp_path):
@@ -266,7 +266,7 @@ def test_partial_number_in_two_files_is_two_accounts(tmp_path, acct, bank):
     pkg = lib / '案件数据包'
     tx, ac = _csv(pkg / '交易.csv'), _csv(pkg / '账户.csv')
     assert len(tx) == 16 and len(ac) == 2 and {x['账号'] for x in ac} == {acct}
-    assert sorted(x['来源文件'] for x in ac) == sorted(['甲2024工商银行.xlsx', f'乙{bank}.xlsx'])
+    assert sorted(x['来源文件'] for x in ac) == sorted(['甲2024工商银行_软件整理.xlsx', f'乙{bank}_软件整理.xlsx'])
     assert {x['本方账号/卡号'] for x in tx} == {acct} and not any('〔' in ''.join(x.values()) for x in tx + ac)
 
 

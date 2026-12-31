@@ -9,7 +9,7 @@
 
   read_book(内容, 文件名)  → Book：records 逐行记录、unknown 没认出的表、bank 交给流水 / 开户链路的表
   from_row(类型, 表, 行号, 内容) → 同样的记录（案件数据包「协查资料.csv」用）
-  facts(records)          → {assets, limits, relations, trips, info, sends, pool}
+  facts(records)          → {assets, limits, relations, trips, info, sends, pool, queries}
   pool_pick(pool, others) → 关系人名单里值得列出来的人（疑似近亲属、别处也出现过的）
 
 记录的标识只按「类型 + 这一行的内容」算，查询文书号、反馈单位、反馈时间不算在内：同一行放在哪个文件里、
@@ -28,6 +28,7 @@ from datetime import date, datetime
 from typing import Iterable, Optional
 
 from . import statement_parser as SP
+from .acct_norm import drop_mark
 
 G_HOUSE, G_CAR, G_INS, G_TRUST, G_CORP, G_TAX, G_CREDIT, G_PHONE, G_CDR, G_TRIP, G_UPAY, G_BANK, G_ID, G_SEND, G_OTHER = (
     "房产土地", "车辆", "保险", "理财信托证券", "企业登记", "税务发票", "征信", "通信登记", "话单", "出行住宿",
@@ -171,6 +172,9 @@ TYPES: tuple[T, ...] = (
     T("marriage", "婚姻登记", G_ID, (("男方姓名", "男方"), ("女方姓名", "女方"), ("登记日期", "登记时间", "结婚登记日期", "业务类型"))),
     T("social", "社保", G_ID, (("参保单位", "缴费单位", "单位名称"), ("缴费基数", "险种类型", "参保险种", "险种")), _NAME, _ID),
     T("housing_fund", "公积金", G_ID, (("公积金账号", "个人公积金账号", "公积金余额", "缴存基数", "月缴存额"),), _NAME, _ID),
+    # 协查平台的查询清单：查了哪些单位、哪些反馈了、有没有结果
+    T("query_list", "查询情况汇总", G_OTHER, (("协查单位", "查询单位"), "查询项", ("查询状态", "是否有结果")), ("名称", "姓名", "查询对象名称", "查询主体名称"),
+      ("查询号码", "证件号码")),
     # 征信（分段报告，另走 _credit）
     T("credit_base", "征信基本情况", G_CREDIT, ("性别", "学历", "就业状况")),
     T("credit_phone", "征信手机号", G_CREDIT, ("手机号码", "信息更新日期")),
@@ -281,6 +285,8 @@ def _fill_who(r: Record) -> None:
     t = r.spec
     r.name = r.get(*t.who) if t.who else ""
     r.id_no = clean_id(r.get(*t.who_id)) if t.who_id else ""
+    if t.key == "query_list" and not re.fullmatch(r"\d{15}|[0-9A-Z*]{18}", r.id_no):
+        r.id_no = ""                                         # 按手机号、账号查的，号码不是证件号
     if t.parent and not r.name and not r.id_no:
         r.name = r.get("自然人对象名称", "名称", "机构名称", "乘车人姓名", "注册人姓名")
         r.id_no = clean_id(r.get("自然人证件号码", "证件号码", "机构证件号码"))
@@ -316,7 +322,7 @@ def name_from_file(filename: str) -> tuple[str, str]:
     协查平台：对象_证件号或查询条件_文书号_资料类型；公安档案：姓名_证件号；关系人评分：云搜-综合分析-姓名-证件号；
     寄递、外卖常是「姓名 + 资料名」。
     """
-    stem = re.sub(r"\.\w+$", "", (filename or "").replace("\\", "/").split("/")[-1])
+    stem = re.sub(r"\.\w+$", "", drop_mark(filename).replace("\\", "/").split("/")[-1])
     for m in re.finditer(r"(?:^|(?<=[-_ ]))([\u4e00-\u9fa5·]{2,15})[-_ ]([1-9]\d{13,20}[\dXx])(?=$|[-_ (（])", stem):
         if not re.search(r"银行|平台|查询", m[1]):
             return m[1], clean_id(m[2]) if len(m[2]) in (15, 18) else ""     # 位数不对的号码不拿来认人
@@ -361,10 +367,68 @@ def _profile(name: str, rows) -> Optional[Record]:
     return None
 
 
+_QUERY_WHO = {_h(x) for x in ("审批单", "审批单号", "查询主体类别", "名称", "姓名", "查询对象名称", "查询主体名称", "证件类型", "查询号码", "证件号码")}
+_QUERY_NAME = {_h(x) for x in ("名称", "姓名", "查询对象名称", "查询主体名称", "查询号码", "证件号码")}
+_ANY = lambda *g: tuple(t.key for t in TYPES if t.group in g)  # noqa: E731
+# 查询清单里「协查单位 查询项」对应哪类资料（material_guide 的 key）、内容会落在哪几种表里；从上往下先对上的算
+QUERY_ITEMS: tuple[tuple[str, str, tuple], ...] = (
+    (r"财付通|微信", "wechat", ()),
+    (r"支付宝", "alipay", ()),
+    (r"社保|社会保险|公积金|养老", "social", ("social", "housing_fund")),
+    (r"征信", "credit", _ANY(G_CREDIT)),
+    (r"税|发票", "tax", _ANY(G_TAX)),
+    (r"信托", "trust", tuple(k for k in _ANY(G_TRUST) if k.startswith("trust"))),
+    (r"理财", "wealth", ("bank_wealth", "bank_wealth_acct", "wealth_hold", "wealth_product", "wealth_invest")),
+    (r"证券|股票|中登|中证登", "securities", ("securities",)),
+    (r"保险|银保信|保单|理赔", "insurance", _ANY(G_INS)),
+    (r"银联", "unionpay", _ANY(G_UPAY)),
+    (r"(银行|信用社|农商|农信).*(账户|账号|交易|流水|明细|存款|余额)", "bank", ()),
+    (r"美团|饿了么|外卖", "takeout", ("takeout",)),
+    (r"话单|通话|短信", "cdr", ("cdr",)),
+    (r"(电信|移动|联通|广电|运营商|通信).*(登记|机主|实名|号码)", "cdr", ("phone_reg",)),
+    (r"(铁路|12306).*同.*行", "rail", ("train_with", "train_mate")),
+    (r"(铁路|12306).*(注册|用户|联系人)", "rail", ("rail_reg", "rail_contact")),
+    (r"铁路|12306|火车", "rail", ("train", "rail_sale", "train_pay")),
+    (r"航空|航班|民航|机票|进出港", "flight", ("flight", "flight_log", "flight_leave", "flight_book")),
+    (r"旅馆|旅店|住宿|酒店", "hotel", ("hotel",)),
+    (r"出入境|护照|通行证", "border", ("border", "exit_doc")),
+    (r"驾驶|违章|交通违法", "driving", ("driver", "violation")),
+    (r"机动车|车辆|车管", "vehicle", ("vehicle",)),
+    (r"不动产|房产|房屋|土地", "house", _ANY(G_HOUSE)),
+    (r"企业登记|工商登记|市场监管|社会信用代码|股东|股权", "corp", _ANY(G_CORP)),
+    (r"婚姻", "marriage", ("marriage",)),
+    (r"寄递|快递|物流|邮政", "express", ("express",)),
+    (r"关系人|云搜", "relation", ("closeness",)),
+    (r"户籍|人口|户口", "person", ("profile", "hukou")),
+)
+Q_HIT, Q_NONE, Q_BACK, Q_WAIT, Q_BLANK = "有结果", "无结果", "已反馈", "等反馈", "没写"
+
+
+def query_item(unit: str, item: str) -> tuple[str, tuple]:
+    s = f"{unit} {item}"
+    return next(((k, ts) for pat, k, ts in QUERY_ITEMS if re.search(pat, s)), ("", ()))
+
+
+def query_state(status: str, result: str, replied: str = "", applied: str = "") -> str:
+    """查到没有。空着的不猜。"""
+    r, s = _h(result), _h(status)
+    no = r"没有?结果|无结果|无记录|没有记录|查无|未查到|没有?查到|无数据|无信息"
+    if re.search(no, r) or r in ("无", "否", "没有", "空") or (not r and re.search(no, s)):
+        return Q_NONE
+    if re.search(r"有结果|有记录|有数据|有信息|查到", r) or r in ("有", "是") or (not r and "有结果" in s):
+        return Q_HIT
+    if re.search(r"未反馈|没反馈|待反馈|部分反馈|等待|查询中|处理中|未完成|未返回|退回|失败", s):
+        return Q_WAIT
+    if replied or re.search(r"反馈|完成|返回|办结", s):
+        return Q_BACK
+    return Q_WAIT if s or applied else Q_BLANK
+
+
 def _plain_sheet(name: str, rows) -> tuple[list[Record], Optional[T], bool]:
     """普通表：一张表里可以上下叠几段，各有各的表头。返回 (记录, 首个类型, 是不是银行流水 / 账户表)。"""
     out, first, heads, cur = [], None, [], None
     person: dict = {}
+    above: dict = {}                                         # 查询清单：同一个人只在头一行写名字，下面空着
     for i, (no, cells) in enumerate(rows):
         filled = [c for c in cells if c]
         t = match_type(cells) if len(filled) >= 2 and not any(re.fullmatch(r"\d{11,}", c) for c in filled) else None
@@ -382,6 +446,12 @@ def _plain_sheet(name: str, rows) -> tuple[list[Record], Optional[T], bool]:
         if all(_h(k) in {_h(x) for x in _ADMIN} | {_h("名称"), _h("证件类型"), _h("证件号码"), _h("查询对象名称"), _h("查询卡号")}
                or _empty(v) for k, v in data.items()):
             continue                                     # 只有查询信息：查无
+        if cur.key == "query_list":
+            mine = {h: data[h] for h in heads if h in data and _h(h) in _QUERY_WHO}
+            if any(_h(h) in _QUERY_NAME for h in mine):
+                above = mine
+            elif above and all(above.get(h) == v for h, v in mine.items()):      # 审批单写了别的又没写名字：说不清是谁，不接
+                data = {**above, **data}
         if cur.key == "tax_person":
             person = {"税务登记人": data.get("姓名", ""), "税务登记人证件号码": data.get("证件号码", "")}
         elif cur.key == "tax_job":
@@ -736,7 +806,7 @@ def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
 
     pool 是关系人评分名单，常有几千人、多数没用，单独一组：不要当成 relations 用，用 pool_pick 挑。
     """
-    out: dict[str, list[dict]] = {"assets": [], "limits": [], "relations": [], "trips": [], "info": [], "sends": [], "pool": []}
+    out: dict[str, list[dict]] = {"assets": [], "limits": [], "relations": [], "trips": [], "info": [], "sends": [], "pool": [], "queries": []}
     recs = list(records)
     policies: dict[str, Record] = {r.get("保单号"): r for r in recs if r.type == "policy" and r.get("保单号")}
     corps = {r.get("主体身份代码"): r.get("统一社会信用代码") for r in recs if r.type == "corp" and r.get("统一社会信用代码")}
@@ -773,7 +843,15 @@ def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
             out["trips"].append({"kind": kind, "name": name, "id_no": idn, "no": no, "from": frm, "to": to, "start": start, "end": end,
                                  "seat": k.get("seat", ""), "status": k.get("status", ""), "note": k.get("note") or "", "place": k.get("place", ""), **src})
 
-        if t == "house":
+        if t == "query_list":
+            unit, item = g("协查单位", "查询单位"), g("查询项")
+            status, result = (next((str(v) for k, v in r.data.items() if _h(k) == _h(c)), "") for c in ("查询状态", "是否有结果"))   # 「无」也是内容，不能当空
+            applied, replied = _moment(g("申请时间", "查询时间")), _moment(g("反馈时间"))
+            if unit or item:
+                out["queries"].append({"name": name, "id_no": idn, "doc": g("审批单", "审批单号"), "number": g("查询号码", "证件号码"), "unit": unit, "item": item,
+                                       "status": status, "result": result, "applied": applied, "replied": replied, "start": _day(g("交易开始时间")),
+                                       "end": _day(g("交易结束时间")), "guide": query_item(unit, item)[0], "state": query_state(status, result, replied, applied), **src})
+        elif t == "house":
             asset("house", g("房地坐落", "坐落", "房屋坐落", "不动产坐落", "房产地址", "房屋地址") or f"坐落未写（{g('不动产权证号', '不动产单元号') or '也没有证号'}）", no=g("不动产权证号", "产权证号", "房产证号", "合同编号"),
                   unit_no=g("不动产单元号"), quantity=_unit("平方米", g("建筑面积(平方米)", "建筑面积", "房屋面积", "面积")),
                   model=" ".join(x for x in (g("规划用途", "用途"), g("房屋性质")) if x), start=_day(g("登记时间", "登记日期", "购买日期", "签订日期")),

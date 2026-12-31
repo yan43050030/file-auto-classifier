@@ -47,7 +47,7 @@ def test_doubts_listed_in_summary_log_and_report(tmp_path):
     text = '\n'.join(logs)
     assert '需要核对 2 个' in text and '[需核对] 张三李四合同.txt' in text
     import openpyxl
-    wb = openpyxl.load_workbook(out / '反馈核对表.xlsx')
+    wb = openpyxl.load_workbook(out / '反馈核对表_软件生成.xlsx')
     assert wb.sheetnames[:2] == ['反馈核对表', '本次需要核对']
     ws = wb['本次需要核对']
     assert '需要核对 2 个' in ws['A1'].value and '未分类 0 个' in ws['A1'].value

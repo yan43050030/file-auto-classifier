@@ -203,12 +203,12 @@ def test_flow_like_table_not_extracted(tmp_path):
 
 
 def test_old_file_name_replaced(tmp_path):
-    """旧版本生成的《涉案信息摘录.xlsx》:重新生成时换成《人员信息表.xlsx》,不留两份。"""
+    """旧版本生成的《涉案信息摘录.xlsx》:重新生成时换成《人员信息表_软件生成.xlsx》,不留两份。"""
     from fac import info_extract as IE
     (tmp_path / '涉案信息摘录.xlsx').write_bytes(b'old')
     rec = {'name': '张三', 'id': '', 'phones': ['13800000000'], 'address': '', 'work': '', 'job': '', 'legal': '',
            'contact': '', 'email': '', 'gender': '', 'birth': '', 'open_date': '', 'status': '', 'bank': '工商银行',
            'branch': '', 'account': '', 'card': '', 'person': '张三', 'file': 'x.xlsx', 'row': 2}
     IE.write(str(tmp_path), [rec])
-    assert (tmp_path / '人员信息表.xlsx').is_file()
+    assert (tmp_path / '人员信息表_软件生成.xlsx').is_file()
     assert not (tmp_path / '涉案信息摘录.xlsx').exists()

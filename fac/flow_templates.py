@@ -9,10 +9,11 @@
 - 识别缓存(parse_cache)读出旧结果时,会核对当时用的模板和现在的是否一致,不一致就重新识别。
 """
 
+import contextlib
+import threading
 import hashlib
 import json
 import os
-import threading
 import time
 
 _lock = threading.Lock()
@@ -96,6 +97,19 @@ def current_id(sig):
     return t['id'] if t else None
 
 
+_have = threading.local()
+
+
+@contextlib.contextmanager
+def known_result(b, res):
+    """这份文件刚识别过:这段时间里再要识别同样的内容,直接用现成的结果(大流水识别一遍要十几秒)。"""
+    _have.v = (b, res) if res is not None else None
+    try:
+        yield
+    finally:
+        _have.v = None
+
+
 def install():
     """让 flowcore 的 parse_statement 没传模板时用本机模板。重复调用无妨。"""
     global _installed
@@ -107,6 +121,12 @@ def install():
     orig = SP.parse_statement
 
     def parse_statement(file_bytes, filename='', options=None, templates=None):
+        got = getattr(_have, 'v', None)
+        if got is not None and got[0] is file_bytes and templates is None:
+            res = got[1]
+            if not options or (set(options) == {'sheet'} and options['sheet'] == res.meta.get('sheet')
+                               and not any(isinstance(r.get('row_no'), str) for r in res.records)):
+                return res
         if templates is None:
             try:
                 templates = load() or None

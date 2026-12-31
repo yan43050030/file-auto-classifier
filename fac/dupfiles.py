@@ -16,6 +16,7 @@ from collections import Counter
 from decimal import Decimal
 
 from .accounts import COPY_DIR, DUP_KIND  # noqa: F401
+from .marks import split
 from .util import long_path
 
 MIN_ROWS = 3                 # 笔数太少的不比(几笔碰巧一样很常见)
@@ -197,7 +198,7 @@ def find_groups(files):
             continue
         _mark_group(g)
         g.sort(key=lambda x: (-x['rows'], len(x['marks']), not x.get('tidied'),
-                              bool(_NAME_HINT.search(os.path.splitext(x['name'])[0])), x['mtime'], x['name']))
+                              bool(_NAME_HINT.search(split(x['name'])[0])), x['mtime'], x['name']))
         orig = g[0]
         members = []
         for x in g[1:]:
@@ -254,8 +255,8 @@ def _mark_group(g):
                 m.append(f'有 {notes - low[2]} 条批注')
         if _order_broken(x['records']):
             m.append('交易顺序被打乱(排过序或筛选过)')
-        if _NAME_HINT.search(os.path.splitext(x['name'])[0]):
-            m.append('文件名带「' + _NAME_HINT.search(os.path.splitext(x['name'])[0]).group(0) + '」字样')
+        if _NAME_HINT.search(split(x['name'])[0]):
+            m.append('文件名带「' + _NAME_HINT.search(split(x['name'])[0]).group(0) + '」字样')
         x['marks'] = m
 
 

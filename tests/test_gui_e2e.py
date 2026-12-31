@@ -116,7 +116,7 @@ def test_all_features_through_main_window(app, tmp_path, monkeypatch):
     check('Excel 按人拆分', has('张三', '查询结果') and has('王五', '查询结果'))
     check('文件名含流水 → 张三/银行流水 + 精简名「信息_姓名」,压缩包名「单位A」不写进文件名',
           '银行流水_张三.txt' in os.listdir(os.path.join(out, '张三', '银行流水')))
-    check('反馈核对表 xlsx', os.path.exists(os.path.join(out, '反馈核对表.xlsx')))
+    check('反馈核对表 xlsx', os.path.exists(os.path.join(out, '反馈核对表_软件生成.xlsx')))
     check('日志文件写入输出目录', any(f.startswith('分类日志_') for f in os.listdir(os.path.join(out, '软件记录', '日志'))))
     check('界面日志有内容', '分类完成' in w.log.toPlainText())
 

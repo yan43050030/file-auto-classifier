@@ -39,11 +39,14 @@ import unicodedata
 from datetime import date as _date
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
+from threading import Lock
 from typing import Any, Iterable, Optional
 
 import pandas as pd
 
 from . import acct_norm as _acct_norm
+from .acct_norm import drop_mark
 
 # ── 标准字段 ──────────────────────────────────────────────────────────
 # key: (显示名, 分组, 说明)
@@ -155,9 +158,14 @@ ALIASES: dict[str, list[str]] = {
 
 def _norm(s: Any) -> str:
     """表头归一：全角转半角、去空白、去单位括号、英文小写。"""
-    t = unicodedata.normalize("NFKC", str(s or "")).strip()
+    return _norm_text(str(s or ""))
+
+
+@lru_cache(maxsize=100_000)
+def _norm_text(s: str) -> str:
+    t = unicodedata.normalize("NFKC", s).strip()
     t = re.sub(r"\s+", "", t)
-    t = re.sub(r"[\(\[（【](元|人民币|rmb|cny|万元|分)[\)\]）】]$", "", t, flags=re.I)
+    t = re.sub(r"[\(\[（【](?:(?:金额)?单位[:：]?)?(元|人民币|人民币元|rmb|cny|万元|分)[\)\]）】]$", "", t, flags=re.I)
     return t.lower()
 
 
@@ -241,6 +249,7 @@ def _read_xlsx(file_bytes: bytes) -> dict:
 # 同一份文件常被连着读几遍(识别、整理、透视……):记住最近几份的读取结果
 _SHEETS_CACHE: "OrderedDict[tuple, tuple]" = OrderedDict()
 _SHEETS_CACHE_MAX = 4
+_SHEETS_LOCK = Lock()
 
 
 def read_sheets(file_bytes: bytes, filename: str = "") -> tuple[list[tuple[str, pd.DataFrame]], dict]:
@@ -250,11 +259,11 @@ def read_sheets(file_bytes: bytes, filename: str = "") -> tuple[list[tuple[str, 
     hit = _SHEETS_CACHE.get(key)
     if hit is None:
         hit = _read_sheets_uncached(file_bytes, filename)
-        _SHEETS_CACHE[key] = hit
-        while len(_SHEETS_CACHE) > _SHEETS_CACHE_MAX:
-            _SHEETS_CACHE.popitem(last=False)
-    else:
-        _SHEETS_CACHE.move_to_end(key)
+        if len(file_bytes) <= 30_000_000:                  # 特别大的不留，几十万行的表很占内存
+            with _SHEETS_LOCK:
+                _SHEETS_CACHE[key] = hit
+                while len(_SHEETS_CACHE) > _SHEETS_CACHE_MAX:
+                    _SHEETS_CACHE.popitem(last=False)
     sheets, meta = hit
     return [(n, df.copy()) for n, df in sheets], dict(meta)
 
@@ -1224,12 +1233,13 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
         res.warnings.append("金额单位是「万元」（" + "、".join(str(headers[col_of[f]]) for f in scale)
                             + "），已乘以 10000 换算成元")
     fen = {f for f in ("amount", "amount_in", "amount_out", "balance_after")
-           if f in col_of and re.search(r"[（(]分[)）]$", str(headers[col_of[f]]).strip())}
-    if tenpay and not fen and not scale:
-        # 财付通给的都是分；有小数的是别人已经换算成元的，不再动
+           if f in col_of and re.search(r"[（(\[【](?:(?:金额)?单位\s*[:：]?\s*)?分[)）\]】]$", str(headers[col_of[f]]).strip())}
+    in_yuan = any(re.search(r"元[)）\]】]?$", str(headers[col_of[f]]).strip()) for f in ("amount", "balance_after") if f in col_of)
+    if tenpay and not fen and not scale and not in_yuan:
+        # 财付通给的都是分，不带小数点；写成 100.00 的是别人已经换算成元的，不再动。只有「.0」的是 Excel 读整数读出来的，还算分
         vals = [str(x).strip() for _, part in body_parts for f in ("amount", "balance_after") if f in col_of and col_of[f] in part.columns
                 for x in part[col_of[f]] if str(x).strip()]
-        if vals and all(re.fullmatch(r"-?\d+(\.0+)?", v) for v in vals):
+        if vals and all(re.fullmatch(r"-?\d+(\.0)?", v) for v in vals):
             fen = {f for f in ("amount", "balance_after") if f in col_of}
     if fen:
         scale.update({f: Decimal("0.01") for f in fen})
@@ -1237,14 +1247,15 @@ def parse_statement(file_bytes: bytes, filename: str = "", options: Optional[dic
                             + "，已除以 100 换算成元。请抽一两笔核对")
     party_flip = 0
     for part_name, part in body_parts:
-        for idx, row in part.iterrows():
-            cells = [str(x) for x in row.tolist()] + [""] * (len(headers) - len(row))
+        for idx, row in zip(part.index.tolist(), part.itertuples(index=False, name=None)):
+            cells = [str(x) for x in row] + [""] * (len(headers) - len(row))
             row_no = int(idx) + 1 if part_name == name else f"{part_name}!{int(idx) + 1}"
             for j in id_cols:                       # 「空」「?」是没有内容，不是一个叫「空」的人或账号
                 if j < len(cells) and _norm(cells[j]) in _BLANK_CELL:
                     cells[j] = ""
             g = lambda f: cells[col_of[f]].strip() if f in col_of and col_of[f] < len(cells) else ""  # noqa: E731
-            if {_norm(c) for c in cells if c} and {_norm(c) for c in cells if c} <= norm_headers:
+            head = [c for c in cells if c]
+            if head and all(_norm(c) in norm_headers for c in head):
                 res.skipped.setdefault("repeat_header", []).append(row_no)
                 continue
             sv = g("success")
@@ -1851,7 +1862,7 @@ _BANK_ABBR = {"工行", "农行", "中行", "建行", "交行", "招行", "邮�
 def name_from_filename(filename: str) -> str:
     """文件名里的户名（如"李四_6230…_交易明细.xlsx"）：被分隔开的 2～4 个字、像人名的一段。"""
     from . import names as R
-    stem = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", filename or "")
+    stem = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", drop_mark(filename))
     stem = re.sub(r"^.*[\\/]", "", stem)
     for tok in re.split(r"[_\-\s（）()·.,，、+]+|\d+", stem):
         if 2 <= len(tok) <= 4 and re.fullmatch(r"[\u4e00-\u9fa5]+", tok) and tok not in _BANK_ABBR and not _FN_STOP.search(tok) \

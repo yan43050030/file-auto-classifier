@@ -856,7 +856,8 @@ def tidy_one(fname: str, b: bytes, drop_mode: str = "delete", sort_time: bool = 
 
 def _out_name(fname: str) -> str:
     base = re.sub(r"\.(xlsx|xlsm|xls|csv|txt|htm|html|et)$", "", fname, flags=re.I)
-    return f"{base}（含整理）.xlsx"
+    base = re.sub("_软件整理$", "", base)
+    return f"{base}_软件整理.xlsx"
 
 
 def tidy(files: list[tuple[str, bytes]], drop_mode: str = "delete", sort_time: bool = False) -> tuple[bytes, dict]:
@@ -888,7 +889,7 @@ def tidy(files: list[tuple[str, bytes]], drop_mode: str = "delete", sort_time: b
             k, nn = 1, n
             while nn in seen:
                 k += 1
-                nn = n.replace("（含整理）", f"（含整理）{k}")
+                nn = n.replace("_软件整理.xlsx", f"_{k}_软件整理.xlsx")
             seen.add(nn)
             z.writestr(nn, body)
     return buf.getvalue(), {"files": report, "zip": True}

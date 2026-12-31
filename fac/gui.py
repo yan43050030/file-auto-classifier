@@ -34,7 +34,7 @@ from .organize import LAYOUT_PRESETS
 from .rules import Rule
 from . import config as conf
 from . import extract as ex
-from . import keep
+from . import keep, marks
 
 from .gui_style import QSS, TEXT_SEC, CARD_BG, BORDER, PRIMARY, apply_theme  # noqa: F401
 from .gui_style import fit_tree_columns, roomy_dialog
@@ -569,12 +569,12 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
         self._out_ck = {}
         for key, label, short, where in [
                 ('account_summary', '账户汇总表', '每人「银行流水」里的《账户汇总_姓名》',
-                 '每人「银行流水」里的《账户汇总_姓名.xlsx》:账户、余额、收支、可疑交易'),
+                 '每人「银行流水」里的《账户汇总_姓名》:账户、余额、收支、可疑交易'),
                 ('tidy_flows', '流水整理 + 透视表', '流水里加整理页、对手透视、透视表',
                  '每份流水里加「整理后流水」「对手透视」「透视表」;原件留在「流水原件」'),
                 ('extract_info', '人员信息表 + 资产信息表', '归档库里的《人员信息表》《资产信息表》',
-                 '归档库里的《人员信息表.xlsx》:姓名、证件号、手机号、住址、工作单位、关联人、行程;'
-                 '单位的信用代码、法定代表人、联系人。《资产信息表.xlsx》:房产土地、车辆、保险、理财信托、企业股权……'),
+                 '归档库里的《人员信息表》:姓名、证件号、手机号、住址、工作单位、关联人、行程;'
+                 '单位的信用代码、法定代表人、联系人。《资产信息表》:房产土地、车辆、保险、理财信托、企业股权……'),
                 ('case_package', '案件数据包', '归档库里的「案件数据包」,给 Case Intel 用',
                  '归档库里的「案件数据包」文件夹,每次归档后整体重写:人员、账户、交易(已去重)、协查资料。'
                  'Case Intel 选中归档库就能导入,重复导入不会多出来'),
@@ -1155,7 +1155,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
         """结果栏按钮作用的归档库:刚归档完的那个,否则左边显示的归档库。"""
         lib = self.txt_lib.text().strip() or getattr(self, '_last_out', '')
         unc = os.path.join(lib, '未分类') if lib else ''
-        rep = os.path.join(lib, '反馈核对表.xlsx') if lib else ''
+        rep = marks.find(lib, '反馈核对表.xlsx') if lib else ''
         if not (rep and os.path.isfile(rep)):
             rep = getattr(self, '_last_report', '')
         return lib, unc, rep
@@ -1176,7 +1176,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
                  (self.btn_res_claim, has_unc and self._unit_mode() == 'category',
                   '归档库里没有未分类的文件' if not has_unc else '每人文件夹不是「按资料类型分」时不能认领'),
                  (self.btn_res_pending, bool(n), '没有跳过没整理的大流水'),
-                 (self.btn_res_report, bool(rep) and os.path.isfile(rep), '归档库里还没有《反馈核对表.xlsx》')]
+                 (self.btn_res_report, bool(rep) and os.path.isfile(rep), '归档库里还没有《反馈核对表》')]
         for b, ok, why in state:
             b.setVisible(not organize)
             b.setEnabled(ok)
@@ -1590,6 +1590,8 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
             st = lib.sync(self._cancel)
             cum, cum_empty = lib.cumulative_matrix()
             write_matrix_report(out, cum, self._log, empty=cum_empty)
+            from . import query_check
+            query_check.update(out, log=self._log, cancel=self._cancel)
             write_name_map(out, lib.file_records(), self._log)
             # 挪动 / 删除过文件的人:账户汇总按现在的文件重做
             st['accounts'] = 0
@@ -2273,19 +2275,19 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
                     '  张三_110101…851X/\n'
                     '    银行流水/                     ← 银行、支付机构的全部反馈\n'
                     '      【建设银行】交易明细_张三.xlsx   ← 原工作表 + 整理后流水 + 对手透视 + 透视表\n'
-                    '      账户汇总_张三.xlsx           ← 几个账户、各卡流水多大、当前余额、合计余额、按月收支、对手合计\n'
-                    '      流水总表_张三.xlsx           ← 几家银行的流水按时间排在一张表里\n'
+                    '      账户汇总_张三_软件生成.xlsx   ← 几个账户、各卡流水多大、当前余额、合计余额、按月收支、对手合计\n'
+                    '      流水总表_张三_软件生成.xlsx   ← 几家银行的流水按时间排在一张表里\n'
                     '      流水原件/                   ← 清洗前的原件留底\n'
                     '    其他数据/                     ← 户籍、出入境、不动产、社保、税务……\n'
                     '      【公安局】户籍信息_张三.pdf\n'
                     '    疑似空值/                     ← 只有表头、"查无账户"的小流水回函\n'
                     '  某某科技有限公司_9111…/            ← 企业同样处理(含对公账户流水清洗)\n'
                     '  未分类/\n'
-                    '  反馈核对表.xlsx                 ← 人 × 单位:哪个单位还没反馈谁\n'
-                    '  人员信息表.xlsx               ← 人员信息表:姓名、证件号、手机号、住址、单位信息、关联人、行程\n'
-                    '  资产信息表.xlsx               ← 房产、土地、车辆、保险、理财、股权、银行账户\n'
-                    '  共同对手.xlsx                  ← 同时和案内几个人往来的对手\n'
-                    '  补充调取线索.xlsx              ← 可能没调取的账户、余额接不上的日期、起止时间不齐的账户\n'
+                    '  反馈核对表_软件生成.xlsx        ← 人 × 单位:哪个单位还没反馈谁\n'
+                    '  人员信息表_软件生成.xlsx        ← 人员信息表:姓名、证件号、手机号、住址、单位信息、关联人、行程\n'
+                    '  资产信息表_软件生成.xlsx        ← 房产、土地、车辆、保险、理财、股权、银行账户\n'
+                    '  共同对手_软件生成.xlsx          ← 同时和案内几个人往来的对手\n'
+                    '  补充调取线索_软件生成.xlsx      ← 可能没调取的账户、余额接不上的日期、起止时间不齐的账户\n'
                     '  案件数据包/                    ← 给 Case Intel 导入用,每次归档自动更新\n'
                     '  软件记录/                      ← 日志、备份、归档记录,平时不用看,别删\n'
                     '</pre>'

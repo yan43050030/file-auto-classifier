@@ -13,6 +13,7 @@ import os
 import re
 import zipfile
 
+from .marks import split
 from .util import long_path
 
 _MAX = 8 * 1024 * 1024        # 再大的(几万笔的流水)只按字节比:读内容太慢;流水的副本另按交易比(dupfiles)
@@ -28,7 +29,7 @@ _COPY_MARK = re.compile(r'副本|copy|[(（]\d+[)）]|已核|核查|核实|标�
 def _bank_of(name, unit, who):
     """文件名(其次来源单位)里写的银行;都没写返回 ''。"""
     from .flowcore.bankname import canonical_bank
-    for t in (os.path.splitext(name or '')[0], unit or ''):
+    for t in (split(name or '')[0], unit or ''):
         for w in who:
             t = t.replace(w, ' ')
         t = re.sub(r'[\d_\-—()（）【】\[\].,，、]+', ' ', t)
@@ -63,7 +64,7 @@ def same_source(a, b, empty, who=()):
         return True
 
     def norm(n):
-        return re.sub(r'[\s_\-—()（）【】.]+', '', _COPY_MARK.sub('', os.path.splitext(n or '')[0]))
+        return re.sub(r'[\s_\-—()（）【】.]+', '', _COPY_MARK.sub('', split(n or '')[0]))
     return norm(a[0]) == norm(b[0]) and (bool(ba and bb) or unit_key(a[1]) == unit_key(b[1]))
 
 

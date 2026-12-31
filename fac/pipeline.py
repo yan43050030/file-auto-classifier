@@ -25,6 +25,7 @@ from .library import Library, SPECIAL_FOLDERS, OVER_DIR, parse_folder
 from .naming import shorten_name, shorten_unit, with_date
 from . import extract as ex
 from . import keep
+from .marks import is_made
 from .report import write_matrix_report, write_name_map
 
 _RULE_CN = {
@@ -83,7 +84,7 @@ class JobOptions:
         # 文件名精简:「【单位】信息_姓名_证号」,去掉文号/批次号等噪音
         # (界面/命令行/配置默认开启;库接口默认关闭以保持旧行为)
         self.short_names = short_names
-        # 银行流水目录里的《账户汇总_姓名.xlsx》、流水整理(仅 unit_mode=category)
+        # 银行流水目录里的《账户汇总_姓名》、流水整理(仅 unit_mode=category)
         # (界面/命令行/配置默认开启;库接口默认关闭以保持旧行为)
         self.account_summary = account_summary
         self.tidy_flows = tidy_flows
@@ -230,7 +231,7 @@ def _collect_inputs(inputs, auto_pw_txt, log, out_dir=None):
                 unit = _unit_from_path(parts, root_name)
                 ctx = ' '.join(parts + [root_name])
                 for f in sorted(files):
-                    if f.startswith(('账户汇总_', '流水总表_')) or (not parts and tool_top(f)):
+                    if f.startswith(('账户汇总_', '流水总表_')) or is_made(f) or (not parts and tool_top(f)):
                         continue
                     if _is_junk(f):
                         res.junk.append((os.path.join(root, f), root_abs))
@@ -691,6 +692,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 known_names=known_names_from_files(match_files,
                                                    opts.intelligent_exclude))
 
+        from .subject import is_query_list
         # ---- 3.7 查询对象:协查平台的规范文件名、表格里写明的姓名 / 证件号码 ----
         subjects = None
         if opts.auto_id:
@@ -720,6 +722,12 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 if not _text_cache:
                     _text_cache.append(extract_text(fp) if use_content else '')
                 return _text_cache[0]
+
+            # 查询情况汇总表:按表里写的人归,几个人的拆开;正文里全是银行名,不拿来碰运气
+            if opts.auto_id and is_query_list(fp, fname):
+                pi = _query_item(PlanItem(fp, fname, unit, 'place', ['未分类'], via='查询情况汇总表'), opts.roster)
+                plan.append(pi)
+                continue
 
             persons = opts.roster.match(mname)
             via = '文件名'
@@ -880,6 +888,10 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             # 你挪动 / 删除过文件的人,账户汇总也要按现在的文件重做
             flow_touched.update(f for f in summary['sync'].get('folders', ())
                                 if f not in SPECIAL_FOLDERS)
+        for item in plan:                    # 按人拆的汇总表写着姓名和证号:先对上,别的文件只有证号的也用同一个文件夹
+            if item.by_subject:
+                for t in item.targets:
+                    lib.resolve(t)
         for item in plan:
             if item.action != 'place':
                 continue
@@ -1398,6 +1410,23 @@ def _mark_empty(plan, opts: JobOptions, tee):
 
 
 _BANK_AS_COMPANY = re.compile(r'(?:银行|信用联?合?社|联社)(?:股份)?(?:有限)?(?:责任)?(?:公司)?(?:_|$)|银行.*(?:分行|支行)')
+
+
+def _query_item(pi, roster):
+    from .subject import UNKNOWN, from_table
+
+    def folder(f, name, code):
+        got = roster.match('_'.join(x for x in (name, code) if x)) if len(roster) else []
+        return got[0].folder if len(got) == 1 else f
+    got = from_table(pi.src)
+    if not got or got == UNKNOWN:
+        return pi
+    pi.targets = [folder(*g) for g in got]
+    if len(got) > 1:
+        pi.action, pi.by_subject = 'split', True
+    elif not got[0][2]:
+        pi.doubt = '查询情况汇总表里没写证件号码,按姓名归的'
+    return pi
 
 
 def _split_subjects(item, place, tee, split_dir):

@@ -59,7 +59,7 @@ def build_parser():
                    help='配合 --checkup:把重复的流水文件(副本 / 节选)挪进「银行流水/重复副本」(不删除)')
     p.add_argument('--extract-info', metavar='归档库',
                    help='人员信息表:从开户信息摘出姓名、证件号、各银行预留手机号、住址、工作单位、账号卡号,'
-                        '生成《人员信息表.xlsx》')
+                        '生成《人员信息表》')
     p.add_argument('--export-package', metavar='归档库',
                    help='导出案件数据包:人员、账户、交易(已去重)、可疑交易、文件情况存成 CSV + manifest.json,'
                         '放在归档库的「案件数据包」里(用 -o 另指目录)')
@@ -89,14 +89,14 @@ def build_parser():
                    help='不精简文件名(默认精简为「【单位】信息_姓名_证号」,'
                         '原名记入文件名对照表)')
     p.add_argument('--no-account-summary', action='store_true',
-                   help='不生成账户汇总表(默认在每人「银行流水」目录生成《账户汇总_姓名.xlsx》:'
+                   help='不生成账户汇总表(默认在每人「银行流水」目录生成《账户汇总_姓名》:'
                         '账户数、各账户流水量、当前余额、合计余额)')
     p.add_argument('--no-lib-roster', action='store_true',
                    help='归档库里已有的人员/企业不自动算进名单(默认算:只写了姓名的新文件也能并进原文件夹)')
     p.add_argument('--no-auto-claim', action='store_true',
                    help='不按开户信息把「未分类」里的开户信息 / 流水自动放到人')
     p.add_argument('--no-extract-info', action='store_true',
-                   help='不生成人员信息表(默认在归档库根目录生成《人员信息表.xlsx》:姓名、证件号、手机号、住址、'
+                   help='不生成人员信息表(默认在归档库根目录生成《人员信息表》:姓名、证件号、手机号、住址、'
                         '工作单位,单位的信用代码、法定代表人、联系人……)')
     p.add_argument('--no-case-package', action='store_true',
                    help='不更新归档库里的「案件数据包」(默认每次归档后重写,Case Intel 选中归档库就能导入)')

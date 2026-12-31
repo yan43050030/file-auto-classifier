@@ -75,7 +75,7 @@ class GroupDialog(QDialog):
         r.addWidget(b)
         self.btn_ok = QPushButton('保存并查看')
         self.btn_ok.setDefault(True)
-        self.btn_ok.setToolTip('保存这个组合,在「流水查看」里显示,并生成《流水总表_组合名.xlsx》')
+        self.btn_ok.setToolTip('保存这个组合,在「流水查看」里显示,并生成《流水总表_组合名》')
         self.btn_ok.clicked.connect(self._ok)
         r.addWidget(self.btn_ok)
         lay.addLayout(r)

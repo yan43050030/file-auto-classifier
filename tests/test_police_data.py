@@ -157,7 +157,7 @@ def test_big_pool_keeps_only_useful_people(tmp_path):
     said = []
     IE.run(str(out), log=said.append)
     assert time.time() - t < 60
-    wb = openpyxl.load_workbook(out / '人员信息表.xlsx')
+    wb = openpyxl.load_workbook(out / '人员信息表_软件生成.xlsx')
     rel = [[str(c or '') for c in r] for r in wb['关联人'].iter_rows(min_row=2, values_only=True)]
     pool = [r for r in rel if '评分' in r[6]]
     assert [r[3] for r in pool][:3] and {r[3] for r in pool} == {'李大明', '王老汉', '王小宝', '周小五', '钱对手'}, [r[3] for r in pool][:20]

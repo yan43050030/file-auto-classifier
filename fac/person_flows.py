@@ -440,7 +440,7 @@ def out_path(lib_dir, r):
         s = re.sub(r'[\\/:*?"<>|]', '_', s)
         return s if len(s) <= 20 else s[:18] + '等'
     return os.path.join(lib_dir, f"{PREFIX}{short(r['a'])}_与_{short(r['b'])}_"
-                                 f"{datetime.datetime.now():%Y%m%d_%H%M}.xlsx")
+                                 f"{datetime.datetime.now():%Y%m%d_%H%M}_软件生成.xlsx")
 
 
 def people_in_library(lib_dir):

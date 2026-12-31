@@ -106,7 +106,7 @@ def test_export_package(tmp_path):
     assert rows[0][0] == '人员文件夹' and len(rows) == 4
     man = json.load(open(os.path.join(out, 'manifest.json'), encoding='utf-8'))
     assert man['format'] == export_pkg.FORMAT and man['files']['疑似重复.csv'] == 1
-    assert sorted(p.name for p in d.iterdir()) == sorted(before + ['流水总表_张三.xlsx'])    # 只多了流水总表
+    assert sorted(p.name for p in d.iterdir()) == sorted(before + ['流水总表_张三_软件生成.xlsx'])    # 只多了流水总表
     # 数据包文件夹不会被体检当成手动放进来的材料
     from fac import checkup
     scan = checkup.inspect(str(lib))

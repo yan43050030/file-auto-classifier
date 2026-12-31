@@ -71,7 +71,7 @@ def test_period_band_and_type():
 def test_tidy_page_side_and_tips(lib):
     d = lib / '王小芳_110101198501010021' / '银行流水'
     A.build(str(d.parent), summary=True, tidy=True, log=lambda *_a: None)
-    wb = openpyxl.load_workbook(d / '工商银行流水.xlsx')
+    wb = openpyxl.load_workbook(d / '工商银行流水_软件整理.xlsx')
     ws = wb['整理后流水']
     head = [c.value for c in ws[1]]
     col = lambda t: [r[head.index(t)] for r in ws.iter_rows(min_row=2, values_only=True)]     # noqa: E731
@@ -85,7 +85,7 @@ def test_tidy_page_side_and_tips(lib):
     assert {'对手类型', '时段', '金额档', '提示'} <= set(data[0])
     # 再读一遍:生成的页都不当流水
     assert A.summarize(A.flow_files(str(d)))['total']['count'] == 5
-    s = openpyxl.load_workbook(d / '账户汇总_王小芳.xlsx')
+    s = openpyxl.load_workbook(d / '账户汇总_王小芳_软件生成.xlsx')
     assert [r[1] for r in s['按月收支'].iter_rows(min_row=2, max_row=3, values_only=True)] == ['2024-01', '2024-02']
     assert s['对手合计']['A2'].value in ('某贸易公司', '李大明')
 
@@ -122,12 +122,12 @@ def test_groups_saved_renamed_and_dropped(lib):
     root = str(lib)
     assert FB.load_groups(root) == []
     FB.put_group(root, '一家/人', [{'folder': '王小芳', 'accounts': []}])
-    assert FB.write_groups(root) == 1 and os.path.isfile(lib / '流水总表_一家_人.xlsx')      # 只有姓名也找得到
+    assert FB.write_groups(root) == 1 and os.path.isfile(lib / '流水总表_一家_人_软件生成.xlsx')      # 只有姓名也找得到
     os.rename(lib / '王小芳_110101198501010021', lib / '重点_王小芳_110101198501010021')
     FB.put_group(root, '改名', [{'folder': '王小芳_110101198501010021', 'accounts': [WIFE]}])
     assert FB._find_folder(root, '王小芳_110101198501010021') == '重点_王小芳_110101198501010021'
     FB.drop_group(root, '一家/人')
-    assert [g['name'] for g in FB.load_groups(root)] == ['改名'] and not os.path.exists(lib / '流水总表_一家_人.xlsx')
+    assert [g['name'] for g in FB.load_groups(root)] == ['改名'] and not os.path.exists(lib / '流水总表_一家_人_软件生成.xlsx')
     (lib / '软件记录' / FB.GROUPS).write_text('坏了', encoding='utf-8')
     assert FB.load_groups(root) == []
 
@@ -137,8 +137,8 @@ def test_package_books_and_common(lib):
     FB.put_group(root, '夫妻', [{'folder': '王小芳_110101198501010021', 'accounts': []},
                               {'folder': '李大明_110101198301010019', 'accounts': [HUSB]}])
     res = export_pkg.export(root, log=lambda *_a: None)
-    assert (lib / '王小芳_110101198501010021' / '银行流水' / '流水总表_王小芳.xlsx').is_file() and (lib / '流水总表_夫妻.xlsx').is_file()
-    ws = openpyxl.load_workbook(lib / '共同对手.xlsx')['共同对手']
+    assert (lib / '王小芳_110101198501010021' / '银行流水' / '流水总表_王小芳_软件生成.xlsx').is_file() and (lib / '流水总表_夫妻_软件生成.xlsx').is_file()
+    ws = openpyxl.load_workbook(lib / '共同对手_软件生成.xlsx')['共同对手']
     rows = {r[0]: r for r in ws.iter_rows(min_row=2, values_only=True) if r[0]}
     assert rows['赵中介'][1:4] == ('个人', 2, '李大明、王小芳') and rows['赵中介'][5] == '有相同账号'
     assert '财付通' not in rows and rows['某贸易公司'][2] == 2
@@ -152,9 +152,9 @@ def test_package_books_and_common(lib):
     from fac import checkup
     assert not {i['key']: i['n'] for i in checkup.inspect(root)['items'] if i['n']}.get('loose')
     # 导到别处:不在归档库里写东西
-    os.remove(lib / '共同对手.xlsx')
+    os.remove(lib / '共同对手_软件生成.xlsx')
     export_pkg.export(root, out_dir=str(lib.parent / '别处'), log=lambda *_a: None)
-    assert not (lib / '共同对手.xlsx').exists()
+    assert not (lib / '共同对手_软件生成.xlsx').exists()
 
 
 def test_masked_id_folder():
@@ -226,7 +226,7 @@ def test_leads_workbook(lib):
         ['王小芳', '6217001112223334445', '2024-06-03 09:00:00', '借', '100.00', '400.00', '王小芳', '6230520001112223334', '转账'],
         ['王小芳', '6217001112223334445', '2024-06-09 09:00:00', '借', '100.00', '900.00', '某超市', '', '消费']]))
     export_pkg.export(str(lib), log=lambda *_a: None)
-    wb = openpyxl.load_workbook(lib / '补充调取线索.xlsx')
+    wb = openpyxl.load_workbook(lib / '补充调取线索_软件生成.xlsx')
     assert wb.sheetnames == ['可能没调取的账户', '余额接不上', '起止时间不齐']
     rows = list(wb['可能没调取的账户'].iter_rows(min_row=2, values_only=True))
     hit = [r for r in rows if r[1] == '6230520001112223334']

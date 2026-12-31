@@ -4,7 +4,7 @@
 分类完成后,对本次有新银行反馈的人员 / 企业:
 - 读 <人员>/银行流水/ 下全部文件(历次导入累计;不含疑似空值、不含本工具生成的文件),
   用 Case Intel 同一套流水识别(fac/flowcore)认出交易流水和开户信息;
-- 生成《账户汇总_<人员>.xlsx》:每个账户一行(银行、卡号、起止、笔数、收支、交易量、
+- 生成《账户汇总_<人员>》:每个账户一行(银行、卡号、起止、笔数、收支、交易量、
   当前余额……),最后是账户数和合计余额;
   只在开户信息 / 人民银行账户信息里出现、没调到流水的账户也列上,余额取开户信息里的;
 - 可选:流水整理 —— 每份流水文件里加两个工作表(原工作表原样保留):
@@ -25,7 +25,8 @@ import tempfile
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 
-from .util import long_path
+from . import marks
+from .util import long_path, unique_path
 
 SUMMARY_PREFIX = '账户汇总_'
 BOOK_PREFIX = '流水总表_'            # 见 flow_book
@@ -46,10 +47,22 @@ FLOW_EXTS = ('.xlsx', '.xlsm', '.xls', '.csv', '.txt', '.htm', '.html', '.et', '
 _MAX_BYTES = 200 * 1024 * 1024
 
 
+def _summary_path(flow_dir, who):
+    """这个人的账户汇总表放哪;旧版没标「软件生成」的先改名接着用。"""
+    new = os.path.join(flow_dir, marks.made(f'{SUMMARY_PREFIX}{who}.xlsx'))
+    old = marks.find(flow_dir, os.path.basename(new))
+    if old != new:
+        try:
+            os.rename(long_path(old), long_path(new))
+        except OSError:
+            pass
+    return new
+
+
 def is_generated(rel_path):
     """归档库里本工具生成 / 留底的文件(账户汇总表、流水整理版、流水原件)。"""
     parts = re.split(r'[\\/]+', os.path.normpath(rel_path))
-    return any(d in parts[:-1] for d in _SKIP_DIRS) or parts[-1].startswith(MADE)
+    return any(d in parts[:-1] for d in _SKIP_DIRS) or parts[-1].startswith(MADE) or marks.is_made(parts[-1])
 
 
 def _available():
@@ -67,7 +80,7 @@ def flow_files(flow_dir):
     for root, dirs, files in walk(flow_dir):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith('.'))
         for f in sorted(files):
-            if f.startswith(('~$', '.', *MADE)):
+            if f.startswith(('~$', '.', *MADE)) or marks.is_made(f):
                 continue
             if f.lower().endswith(FLOW_EXTS):
                 out.append(os.path.join(root, f))
@@ -90,12 +103,11 @@ def _tidied_sheets(b):
         return []
     try:
         import io
-        import openpyxl
-        wb = openpyxl.load_workbook(io.BytesIO(b), read_only=True)
-        try:
-            return [n for n in wb.sheetnames if n.startswith(GEN_SHEETS)]
-        finally:
-            wb.close()
+        import zipfile
+        from xml.etree import ElementTree as ET
+        with zipfile.ZipFile(io.BytesIO(b)) as z:       # 只看工作表名,不读内容(大流水读一遍要好几秒)
+            names = [e.get('name') or '' for e in ET.fromstring(z.read('xl/workbook.xml')).iter() if e.tag.endswith('}sheet')]
+        return [n for n in names if n.startswith(GEN_SHEETS)]
     except Exception:
         return []
 
@@ -334,9 +346,10 @@ def _bank_of(text):
         return ''
 
 
-def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=None):
+def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=None, tables=True):
     """读一组文件,返回汇总 dict:accounts(有流水的 + 仅开户信息的)、total、files。
     who_name:户名空着时补上的名字(文件都在此人文件夹里)。
+    tables:False 时不算按月收支、对手合计(流水总表自己会算)。
     person_dir:人员文件夹(粗筛「生日转账」从这里取本人证号和户籍 / 家庭登记表里的家属)。"""
     from .flowcore import quick_tools as QT
     from .flowcore import statement_parser as SP
@@ -515,7 +528,7 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
     except Exception as e:          # 粗筛出错不影响汇总表本身
         if log:
             log(f'  [提示] 可疑交易粗筛出错,已跳过:{e}')
-    by_month, by_cp = _month_and_cp(parsed, accts, who_name, facts, log)
+    by_month, by_cp = _month_and_cp(parsed, accts, who_name, facts, log) if tables else ([], [])
     return {'accounts': accts, 'total': t, 'files': files, 'by_month': by_month, 'by_cp': by_cp, 'flow_paths': flow_paths, 'fuzzy_dups': fuzzy,
             'suspicious': sus, 'suspicious_counts': sus_counts,
             'parsed_by_path': by_path, 'facts': facts, 'opened': [recs for _n, recs in opened], 'maybe_dups': maybe, 'likely': likely, 'decided': decided, 'inside': inside, 'merged': parsed,
@@ -808,7 +821,7 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
     from .layout import holder_name
     who_name = holder_name(person_dir)
     who = who_name or os.path.basename(os.path.normpath(person_dir))
-    out = os.path.join(flow_dir, f'{SUMMARY_PREFIX}{who}.xlsx')
+    out = _summary_path(flow_dir, who)
     paths = flow_files(flow_dir)
     short = who_name or os.path.basename(os.path.normpath(person_dir))
 
@@ -836,13 +849,11 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
                 log(f'  {short}:{os.path.basename(fp)} 有 {nrec:,} 笔,整理加透视表约需 '
                     f'{max(1, nrec // 40000)} 分钟,请稍候……')
             st, dst = tidy_file(fp, flow_dir, log=log, parsed=pv, pairs=pairs, facts=facts)
-            if st == 'pivot':
+            if st in ('new', 'pivot'):
                 n += 1
-            if st == 'new':
-                n += 1
-                if dst != fp:
-                    renamed[os.path.basename(fp)] = os.path.basename(dst)
-                    _ledger_moved(person_dir, fp, dst)
+            if st in ('new', 'pivot') and dst != fp:
+                renamed[os.path.basename(fp)] = os.path.basename(dst)
+                _ledger_moved(person_dir, fp, dst)
         if renamed:                     # xls / csv 转成了 xlsx:汇总表里写新文件名
             for a in r['accounts']:
                 a['files'] = [renamed.get(f, f) for f in a['files']]
@@ -898,7 +909,6 @@ def tidy_file(path, flow_dir, log=None, parsed=None, pairs=None, facts=None):
     from . import flow_templates as FT
     FT.install()                      # 整理页、对手透视也按本机认列模板认
     from .flowcore import quick_tools as QT
-    from .util import unique_path
     b = _read(path)
     if b is None:
         return None, path
@@ -930,8 +940,9 @@ def tidy_file(path, flow_dir, log=None, parsed=None, pairs=None, facts=None):
         pivot_book(wb)
         OA.mark(wb, OA.has_unknown(seen))
     try:
-        body, _rep = QT.tidy_one(name, b, on_book=on_book,
-                                 on_tables=OA.tables_hook(b, name, _bank_of(name), parsed, pairs, facts, st))
+        with FT.known_result(b, parsed):
+            body, _rep = QT.tidy_one(name, b, on_book=on_book,
+                                     on_tables=OA.tables_hook(b, name, _bank_of(name), parsed, pairs, facts, st))
     except Exception as e:
         if log:
             log(f'  [提示] {name} 整理失败: {e}')
@@ -944,11 +955,11 @@ def tidy_file(path, flow_dir, log=None, parsed=None, pairs=None, facts=None):
         log(f'  [提示] {name} 透视表没做出来(整理照常): {pv["error"]}')
     d = os.path.dirname(path)
     stem, ext = os.path.splitext(name)
-    dst = path if ext.lower() == '.xlsx' else os.path.join(d, stem + '.xlsx')
-    if dst != path and os.path.exists(long_path(dst)):
-        dst = unique_path(d, stem + '.xlsx')
-    rel = os.path.relpath(path, flow_dir)
-    orig = os.path.join(flow_dir, ORIG_DIR, rel)
+    dst = marks.tidied(stem + '.xlsx')
+    dst = path if dst == name else unique_path(d, dst)
+    # 留底的原件和整理后的主名一样(只差标记),以后找得回来
+    orig = os.path.join(flow_dir, ORIG_DIR, os.path.relpath(d, flow_dir), marks.split(os.path.basename(dst))[0] + ext)
+    orig = os.path.normpath(orig)
     tmp = dst + '.整理中.tmp'
     try:
         with open(long_path(tmp), 'wb') as fp:
@@ -1012,6 +1023,13 @@ def _upgrade_in_place(path, b, flow, name, parsed, pairs, log=None, facts=None):
         if log:
             log(f'  [提示] {name} 升级后的内容没写进去(文件是否正在 Excel 里打开?): {e}')
         return None, path
+    if marks.TIDIED not in marks.split(name):                # 旧版整理的,名字还没标
+        dst = unique_path(os.path.dirname(path), marks.tidied(name))
+        try:
+            os.rename(long_path(path), long_path(dst))
+            return 'pivot', dst
+        except OSError:
+            pass
     return 'pivot', path
 
 
@@ -1159,7 +1177,7 @@ def _job_summary(person_dir, flow_sub, fill_name, summary):
     from .layout import holder_name
     who_name = holder_name(person_dir)
     who = who_name or os.path.basename(os.path.normpath(person_dir))
-    out = os.path.join(flow_dir, f'{SUMMARY_PREFIX}{who}.xlsx')
+    out = _summary_path(flow_dir, who)
     paths = flow_files(flow_dir)
     r = summarize(paths, logs.append, who_name if fill_name else '',
                   person_dir=person_dir if flow_sub else None) if paths else None
@@ -1301,18 +1319,18 @@ class FlowMonitor:
 
 def recover_tidy(path, flow_dir):
     """整理到一半被停下(跳过正在做的大流水):清掉半成品;原件已挪进「流水原件」而新文件没写成的,放回原处。
-    返回 True 表示已经整理完成(停得太晚,结果已写好)。"""
+    已经整理完成的(停得太晚,结果已写好)返回结果的路径。"""
     d = os.path.dirname(path)
     stem, ext = os.path.splitext(os.path.basename(path))
-    dst = path if ext.lower() == '.xlsx' else os.path.join(d, stem + '.xlsx')
-    try:
-        os.remove(long_path(dst + '.整理中.tmp'))
-    except OSError:
-        pass
+    dst = os.path.join(d, marks.tidied(stem + '.xlsx'))
+    for p in (dst, path):
+        try:
+            os.remove(long_path(p + '.整理中.tmp'))
+        except OSError:
+            pass
     orig = os.path.join(flow_dir, ORIG_DIR, os.path.relpath(path, flow_dir))
-    done = os.path.exists(long_path(dst)) and bool(_tidied_sheets(_read(dst) or b''))
-    if done:
-        return True
+    if not os.path.exists(long_path(path)) and os.path.exists(long_path(dst)) and _tidied_sheets(_read(dst) or b''):
+        return dst
     if not os.path.exists(long_path(path)) and os.path.exists(long_path(orig)):
         os.replace(long_path(orig), long_path(path))
     return False
@@ -1671,8 +1689,9 @@ def clean_many(items, summary=True, tidy=True, log=print, progress=None, cancel=
                         started.pop(h, None)
                         used -= cost
                         done[0] += 1
-                        if recover_tidy(key[1], flow_dir_of[key[0]]):
-                            finish_tidy(key[0], key[1], 'new', key[1], [])      # 停晚了,其实已经整理好
+                        late = recover_tidy(key[1], flow_dir_of[key[0]])
+                        if late:
+                            finish_tidy(key[0], key[1], 'new', late, [])      # 停晚了,其实已经整理好
                         else:
                             skipped_tidy(key[0], key[1], '你选了跳过,已停下,文件恢复原样')
             # 能开就开:先做账户汇总,再按从小到大整理;内存不够时等

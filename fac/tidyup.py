@@ -16,7 +16,7 @@ import os
 import shutil
 import tempfile
 
-from . import keep, layout
+from . import keep, layout, marks
 from .library import LEDGER_NAME, SPECIAL_FOLDERS, UNCLS_DIR, Library, parse_folder
 from .util import long_path, safe_folder_name, sha1_of, unique_path
 
@@ -69,7 +69,7 @@ def _hand_moved(lib):
         elif r.get('type') == 'move' and r.get('id') in state:
             old, new = state[r['id']], r.get('path') or ''
             state[r['id']] = new
-            same = _n(os.path.splitext(old)[0]) == _n(os.path.splitext(new)[0])
+            same = _n(marks.stems(old)[0]) == _n(marks.stems(new)[0])
             if r.get('hand') or not (r.get('claimed') or r.get('by') or r.get('regroup') or same):
                 out.add(r['id'])
     return out
@@ -81,8 +81,8 @@ def _raw_of(root, path):
     top = os.path.join(root, os.path.relpath(path, root).split(os.sep)[0])
     if os.path.basename(top) == UNCLS_DIR:
         from .accounts import FLOW_EXTS, ORIG_DIR
-        base = os.path.splitext(os.path.join(top, ORIG_DIR, os.path.relpath(path, top)))[0]
-        return next((base + e for e in FLOW_EXTS if os.path.isfile(long_path(base + e))), path) \
+        bases = marks.stems(os.path.join(top, ORIG_DIR, os.path.relpath(path, top)))
+        return next((b + e for b in bases for e in FLOW_EXTS if os.path.isfile(long_path(b + e))), path) \
             if path.lower().endswith('.xlsx') else path
     return _original(top, path)
 
@@ -402,7 +402,7 @@ def undo(root, log=print):
     def full(rel):
         if rel in keep.NAMES:                  # 收进「软件记录」之前做的整理
             return keep.find(root, rel)
-        return os.path.join(root, *rel.split('/'))
+        return marks.now(os.path.join(root, *rel.split('/')))
 
     def stash(rel):
         p, q = full(rel), os.path.join(aside, *rel.split('/'))
@@ -427,8 +427,9 @@ def undo(root, log=print):
                 src = os.path.join(d, '改写前', *r['path'].split('/'))
                 if os.path.isfile(long_path(full(r['path']))):
                     stash(r['path'])
-                os.makedirs(long_path(os.path.dirname(full(r['path']))), exist_ok=True)
-                shutil.copy2(long_path(src), long_path(full(r['path'])))
+                dst = os.path.join(root, *r['path'].split('/'))
+                os.makedirs(long_path(os.path.dirname(dst)), exist_ok=True)
+                shutil.copy2(long_path(src), long_path(dst if r['path'] not in keep.NAMES else full(r['path'])))
                 n['restored'] += 1
             elif op == 'move':
                 a, z = full(r['from']), full(r['to'])
@@ -527,7 +528,7 @@ def apply(root, the_plan, only=None, keeper=None, log=print):
                 d = os.path.dirname(src)
                 dst = put(src, d, it['newname'], it.get('rid'), was, it['category'], was, cat0, it['basis'], it.get('hand'))
                 if raw != src and os.path.isfile(long_path(raw)):      # 留底的原件跟着改名
-                    put(raw, os.path.dirname(raw), os.path.splitext(os.path.basename(dst))[0] + os.path.splitext(raw)[1], '', '', '', '', '', '')
+                    put(raw, os.path.dirname(raw), marks.split(os.path.basename(dst))[0] + os.path.splitext(raw)[1], '', '', '', '', '', '')
                 log(f'  {it["rel"]} → {os.path.basename(dst)}({it["basis"]})')
                 if was not in SPECIAL_FOLDERS:
                     touch(was)
@@ -539,7 +540,7 @@ def apply(root, the_plan, only=None, keeper=None, log=print):
             if raw != src and os.path.isfile(long_path(raw)):          # 留底的原件跟着走
                 if cat == FLOW_SUB:
                     od = os.path.join(root, folder, cat, ORIG_DIR)
-                    put(raw, od, os.path.splitext(os.path.basename(dst))[0] + os.path.splitext(raw)[1], '', '', '', '', '', '')
+                    put(raw, od, marks.split(os.path.basename(dst))[0] + os.path.splitext(raw)[1], '', '', '', '', '', '')
                 else:                                                 # 不是流水:用回原件,整理过的那份收进备份
                     keeper.save(raw)
                     keeper.save(dst)
@@ -603,7 +604,7 @@ def _split(root, it, src, raw, lib, keeper, put, touch, was, cat0, log):
         if raw != src:                           # 未分类里整理过的那份:存进备份,原件放「原始反馈」
             keeper.save(src)
             os.remove(long_path(src))
-        put(raw, os.path.join(root, RAW), os.path.splitext(os.path.basename(src))[0] + os.path.splitext(raw)[1],
+        put(raw, os.path.join(root, RAW), marks.split(os.path.basename(src))[0] + os.path.splitext(raw)[1],
             it.get('rid'), RAW, '', was, cat0, it['basis'])
         if was not in SPECIAL_FOLDERS:
             touch(was)

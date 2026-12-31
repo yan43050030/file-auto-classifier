@@ -541,9 +541,9 @@ def test_accounts_button_on_existing_library(win, app, tmp_path, monkeypatch):
         app.processEvents()
         time.sleep(0.02)
     assert done['kind'] == 'library' and len(done['summaries']) == 1
-    assert (d / '账户汇总_张三.xlsx').is_file()
+    assert (d / '账户汇总_张三_软件生成.xlsx').is_file()
     assert not (d / '流水整理版').exists()
-    assert sorted(x.name for x in d.iterdir()) == ['建设银行.xlsx', '账户汇总_张三.xlsx']
+    assert sorted(x.name for x in d.iterdir()) == ['建设银行.xlsx', '账户汇总_张三_软件生成.xlsx']
 
 
 def _wait(app, cond, sec=30):
@@ -571,7 +571,7 @@ def test_accounts_menu_other_folder(win, app, tmp_path, monkeypatch):
                                         '清洗别的文件夹里的流水(不是归档库)…']
     acts[1].trigger()
     _wait(app, lambda: done)
-    assert done['kind'] == 'plain' and (d / '账户汇总_流水资料.xlsx').is_file()
+    assert done['kind'] == 'plain' and (d / '账户汇总_流水资料_软件生成.xlsx').is_file()
 
 
 def test_accounts_without_library_explains(win, monkeypatch):
@@ -705,7 +705,7 @@ def test_rules_roundtrip_and_count(win):
 
 def test_result_bar_after_person_job(win, tmp_path):
     (tmp_path / '未分类').mkdir()
-    rep = tmp_path / '反馈核对表.xlsx'; rep.write_bytes(b'x')
+    rep = tmp_path / '反馈核对表_软件生成.xlsx'; rep.write_bytes(b'x')
     win.txt_lib.setText(str(tmp_path))
     from PySide6.QtWidgets import QMessageBox
     import unittest.mock as um
@@ -842,7 +842,7 @@ def test_howto_dialog_and_list_guide(win, app):
         d.accept()
     QTimer.singleShot(200, grab)
     win._show_howto()
-    assert '银行流水' in seen['text'] and '账户汇总_张三.xlsx' in seen['text'] and '未分类' in seen['text']
+    assert '银行流水' in seen['text'] and '账户汇总_张三_软件生成.xlsx' in seen['text'] and '未分类' in seen['text']
     assert '人员信息表' in seen['text'] and '体检' in seen['text']
     assert '拖到这里' in win.lst_inputs.placeholder and '会得到什么' in win.lst_inputs.placeholder
 
@@ -926,7 +926,7 @@ def test_pending_big_flows_resume_from_button(win, app, tmp_path, monkeypatch):
     _wait(app, lambda: done)
     assert '对公大流水.csv' in asked[-1] and '200 笔' in asked[-1]
     assert done['kind'] == 'pending' and done['tidied'] == 1 and done['pending'] == 0
-    assert (d / '对公大流水.xlsx').is_file()
+    assert (d / '对公大流水_软件整理.xlsx').is_file()
     win._refresh_lib_info()
     assert win.btn_accounts.text() == '🏦 清洗银行流水'
     assert not win.btn_res_pending.isEnabled() and not win.btn_res_pending.isHidden()
@@ -966,7 +966,7 @@ def test_claim_unclassified_review_and_move(win, app, tmp_path, monkeypatch):
     _wait(app, lambda: done, 60)
     assert seen['n'] == 3 and done['kind'] == 'checkup' and done['moved'] == 2
     flow = lib / '张三_110101199001012336' / '银行流水'
-    assert (flow / '开户信息.xlsx').is_file() and (flow / '建行.xlsx').is_file()
+    assert (flow / '开户信息.xlsx').is_file() and (flow / '建行_软件整理.xlsx').is_file()
     assert (unc / '农行.csv').is_file()
 
 
@@ -999,10 +999,10 @@ def test_checkup_window_fix_and_extract(win, app, tmp_path, monkeypatch):
     assert len(win._fix_checks) + len(win._fix_ok) == len(checkup.KEYS)     # 全部检查项都列出
     assert '检查了' in win.lbl_fix.text()
     win.btn_fix_run.click()
-    _wait(app, lambda: (flow / '账户汇总_张三.xlsx').is_file() and win.btn_run.isEnabled()
+    _wait(app, lambda: (flow / '账户汇总_张三_软件生成.xlsx').is_file() and win.btn_run.isEnabled()
           and win._fix_scan is not None and not [k for k in win._fix_checks if k != 'claim'])
     assert not [k for k in win._fix_checks if k != 'claim'], list(win._fix_checks)
-    assert (lib / '人员信息表.xlsx').is_file() and 'extract' in win._fix_ok
+    assert (lib / '人员信息表_软件生成.xlsx').is_file() and 'extract' in win._fix_ok
     # 自己分好的文件夹:就地整理,也可以改按软件的规则重新归档
     plain = tmp_path / '乱放的材料'
     (plain / '张三').mkdir(parents=True)
@@ -1014,9 +1014,9 @@ def test_checkup_window_fix_and_extract(win, app, tmp_path, monkeypatch):
     assert not win.inputs                                    # 体检窗口开着:拖进来是体检它,不是加材料
     # 单独重新生成人员信息表
     win.txt_fix.setText(str(lib))
-    (lib / '人员信息表.xlsx').unlink()
+    (lib / '人员信息表_软件生成.xlsx').unlink()
     win.btn_extract.click()
-    _wait(app, lambda: (lib / '人员信息表.xlsx').is_file() and win.btn_run.isEnabled())
+    _wait(app, lambda: (lib / '人员信息表_软件生成.xlsx').is_file() and win.btn_run.isEnabled())
     assert win._last_result_rows[0][0] == '人员信息表'
     win._dlg_fix.hide()
     win._task_drop(str(plain))                               # 窗口关了:拖进来是加材料
@@ -1042,7 +1042,7 @@ def test_result_dialog_after_archive(win, app, tmp_path, monkeypatch):
     names = [r[0] for r in win._last_result_rows]
     assert names[:1] == ['按人归档'] and '账户汇总表' in names and '流水整理' in names
     assert '人员信息表' in names and '反馈核对表' in names and '未分类' in names, names
-    assert (tmp_path / 'out' / '人员信息表.xlsx').is_file()
+    assert (tmp_path / 'out' / '人员信息表_软件生成.xlsx').is_file()
     win._last_result_dlg.close()
 
 
@@ -1119,7 +1119,7 @@ def test_result_buttons_fixed_and_follow_library(win, tmp_path):
     assert not win.btn_res_unclassified.isEnabled() and win.btn_res_unclassified.isVisibleTo(win)
     assert '现在不可用' in win.btn_res_unclassified.toolTip()
     (lib / '未分类' / 'a.txt').write_text('x', encoding='utf-8')
-    (lib / '反馈核对表.xlsx').write_bytes(b'x')
+    (lib / '反馈核对表_软件生成.xlsx').write_bytes(b'x')
     win._refresh_lib_info()
     assert win.btn_res_unclassified.isEnabled() and win.btn_res_report.isEnabled()
     assert '现在不可用' not in win.btn_res_unclassified.toolTip()
@@ -1263,7 +1263,7 @@ def test_flow_page_filters_group_and_profile(win, app, tmp_path):
     win.ck_fv_out.setChecked(True)
     assert win.fv_model.rowCount() == 5
     win._fv_clear()
-    _wait(app, lambda: (lib / '流水总表_王小芳等2人.xlsx').is_file())
+    _wait(app, lambda: (lib / '流水总表_王小芳等2人_软件生成.xlsx').is_file())
     dlg = GroupDialog(win, people, FB.load_groups(str(lib)), '王小芳等2人')
     assert dlg.members() == FB.load_groups(str(lib))[0]['members']
 

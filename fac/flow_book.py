@@ -25,7 +25,7 @@ from .own_account import plain
 from .util import long_path
 
 GROUPS = '流水组合.json'
-COMMON = '共同对手.xlsx'
+COMMON = '共同对手_软件生成.xlsx'
 PER_SHEET = 100_000
 _FMT = '2'                         # 表的样子变了就加一,旧表会重写
 _MARK = 'FAC流水总表'
@@ -366,11 +366,12 @@ def write_person(person_dir, data, log=print, index=None):
     """一个人的流水总表。没有流水时去掉旧的。"""
     from .layout import flow_dir
     folder = os.path.basename(os.path.normpath(person_dir))
-    path = os.path.join(flow_dir(person_dir), f'{BOOK_PREFIX}{safe_name(data.get("name") or folder)}.xlsx')
+    path = os.path.join(flow_dir(person_dir), f'{BOOK_PREFIX}{safe_name(data.get("name") or folder)}_软件生成.xlsx')
     if not data['records']:
         return ''
     try:
-        write(path, data.get('name') or folder, merge([(folder, data, None)], index))
+        got = data['_merged'] = merge([(folder, data, None)], index)      # 接着找共同对手还要用
+        write(path, data.get('name') or folder, got)
     except Exception as e:  # noqa: BLE001 —— 总表没写成不影响别的
         log(f'  [提示] {folder} 的流水总表没更新:{e}')
         return ''
@@ -414,7 +415,7 @@ def drop_group(lib, name):
 
 
 def group_path(lib, name):
-    return os.path.join(lib, f'{BOOK_PREFIX}{safe_name(name)}.xlsx')
+    return os.path.join(lib, f'{BOOK_PREFIX}{safe_name(name)}_软件生成.xlsx')
 
 
 def _find_folder(lib, folder):
@@ -513,7 +514,7 @@ class Common:
 
     def add(self, folder, data):
         self.who[folder] = data.get('name') or folder
-        got = merge([(folder, data, None)])
+        got = data.pop('_merged', None) or merge([(folder, data, None)])
         for a in data.get('accounts') or []:
             for k in ('account', 'card'):
                 if a.get(k):

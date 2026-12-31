@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """人员信息表(旧名「涉案信息摘录」):从归档库各人的开户信息里摘出姓名、证件号、各银行预留的手机号、住址、工作单位、账号卡号,
-写成《人员信息表.xlsx》(放在归档库根目录):
+写成《人员信息表》(放在归档库根目录):
 
 - 按人汇总:每人一行,手机号 / 住址 / 工作单位去重,注明来自哪几家银行
 - 逐条明细:每家银行登记的每条开户信息一行,附来源文件和行号,方便核对各家登记的是否一致
@@ -16,11 +16,12 @@ from .accounts import (FLOW_SUB, SUMMARY_PREFIX, MADE, UNCLS, _SKIP_DIRS, _is_ti
 from .company import valid_uscc
 from .idcard import id15_to_18, valid_id15, valid_id18
 from . import keep
+from .marks import find
 from .util import long_path
 
-OUT_NAME = '人员信息表.xlsx'
+OUT_NAME = '人员信息表_软件生成.xlsx'
 # 旧版本的文件名:重新生成时删掉,免得归档库里留两份
-OLD_NAMES = ('涉案信息摘录.xlsx',)
+OLD_NAMES = ('涉案信息摘录.xlsx', '人员信息表.xlsx')
 SHEET_EXTS = ('.xlsx', '.xls', '.xlsm', '.csv', '.txt', '.htm', '.html', '.et')
 DOC_EXTS = ('.docx', '.pdf')        # 登记表常是 Word / PDF:读里面的表格
 _PDF_PAGES = 5
@@ -324,6 +325,8 @@ def collect(root, log=print, progress=None, cancel=None, notes=None, materials=N
             n_bank += 1
         it = items.pop(path, None)
         info = assets.info_groups(it) if it is not None else None
+        if info is None and it is not None and it.records and all(r.type == 'query_list' for r in it.records):
+            continue                                 # 查询情况汇总表只说查了什么,不是人员登记
         if info is not None:
             got += _material_recs(info, person, path, root, bool(got))
         elif not got:
@@ -718,7 +721,9 @@ def write(root, recs, out_path=None, notes=(), facts=None, briefs=None):
         if w not in have and os.path.isdir(long_path(os.path.join(root, w))):
             name, code = parse_folder(w)
             rows.append([w, '人员 / 企业', name, code] + [''] * (len(HEAD_SUM) - 4))
-    remarks, lost = _match_notes(_old_notes(out_path), [r[0] for r in rows])
+    # 旧版没标「软件生成」的那份:备注一起带过来
+    was = os.path.join(os.path.dirname(out_path), '人员信息表.xlsx')
+    remarks, lost = _match_notes({**(_old_notes(was) if os.path.basename(out_path) == OUT_NAME else {}), **_old_notes(out_path)}, [r[0] for r in rows])
     head, rows = _trim(HEAD_SUM, rows)
     from .profile import COLUMNS                      # 关联人、财产、出行……的概况,有内容的才加这一列
     more = _match_notes(briefs or {}, [r[0] for r in rows])[0] if briefs else {}
@@ -845,7 +850,7 @@ def is_stale(root):
     """人员信息表没有,或者比归档库里的表格旧(有新放进来 / 改动过的文件)。返回 (要不要重做, 原因)。"""
     from .export_pkg import made_at
     try:
-        t = os.path.getmtime(long_path(os.path.join(root, OUT_NAME)))
+        t = os.path.getmtime(long_path(find(root, OUT_NAME)))
     except OSError:
         t = made_at(root)                       # 上次做过、但没读到人员信息的,不反复提醒
         if not t:
@@ -886,17 +891,24 @@ def run(root, log=print, progress=None, cancel=None):
             log(f'已生成资产信息表:{aout}({na} 项财产)')
     except PermissionError as e:
         log(f'  [提示] {e}')
+    from . import query_check
+    checked = None
+    try:
+        checked = query_check.update(root, items, facts, log, cancel)
+    except Exception as e:  # noqa: BLE001 —— 核对页没写成,不影响别的表
+        log(f'  [提示] 查询情况没有核对成:{e}')
     unknown = [f'{os.path.basename(it.rel)}「{s}」' for it in items for s in it.unknown]
     if unknown:
         log(f'  [提示] 有 {len(unknown)} 张表没认出是什么资料,没有摘录:{"、".join(unknown[:10])}' + ('……' if len(unknown) > 10 else ''))
     if not recs:
         log('没有读到人员信息(姓名、证件号、手机号、地址……),没有生成人员信息表。')
-        return {'kind': 'extract', 'out': '', 'people': 0, 'records': 0, 'reverse': 0, 'assets_out': aout, 'assets': na}
+        return {'kind': 'extract', 'out': '', 'people': 0, 'records': 0, 'reverse': 0, 'assets_out': aout, 'assets': na,
+                'queries': checked}
     from .profile import briefs
     out, n, nrev = write(root, recs, notes=notes, facts=facts, briefs=briefs(items, facts))
     log(f'已生成人员信息表:{out}({n} 个人员 / 单位,{count(recs)} 条信息,号码反查 {nrev} 条)')
     return {'kind': 'extract', 'out': out, 'people': n, 'records': count(recs), 'reverse': nrev,
-            'assets_out': aout, 'assets': na, 'relations': len(facts['relations']), 'trips': len(facts['trips'])}
+            'assets_out': aout, 'assets': na, 'queries': checked, 'relations': len(facts['relations']), 'trips': len(facts['trips'])}
 
 
 # ---------- 粗筛「生日转账」用:本人和家属 ----------

@@ -46,8 +46,8 @@ def test_opening_and_flows_claimed_by_card(tmp_path):
     res = C.run(str(lib), log=lambda m: None, the_plan=pl)
     assert res['moved'] == 2 and res['people'] == 1
     flow = lib / who / '银行流水'
-    assert (flow / '农行开户信息.xlsx').is_file() and (flow / '建行明细.xlsx').is_file()   # 顺带清洗
-    assert (flow / '账户汇总_张三.xlsx').is_file()
+    assert (flow / '农行开户信息.xlsx').is_file() and (flow / '建行明细_软件整理.xlsx').is_file()   # 顺带清洗
+    assert (flow / '账户汇总_张三_软件生成.xlsx').is_file()
     assert (unc / '某某明细.csv').is_file()
 
 
@@ -86,7 +86,7 @@ def test_pipeline_unclassified_then_claim_keeps_ledger(tmp_path):
                        auto_id=False, unit_mode='category', account_summary=True, tidy_flows=True),
             log=lambda m: None, progress=lambda *a: None, ask_password=lambda n, a: None,
             done_cb=lambda r: None)
-    assert list((out / '未分类').rglob('*交易明细.xlsx'))                   # 未分类里已清洗
+    assert list((out / '未分类').rglob('*交易明细_软件整理.xlsx'))                   # 未分类里已清洗
     res = C.run(str(out), log=lambda m: None)
     assert res['moved'] == 2
     flow = out / f'张三_{ID}' / '银行流水'
@@ -117,7 +117,7 @@ def test_archive_auto_claims_opening_and_flows_of_two_banks(tmp_path):
     names = sorted(p.name for p in flow.iterdir() if p.is_file())
     assert any('开户资料' in n for n in names), names
     assert any('交易明细' in n for n in names) and any('查询结果' in n for n in names), names
-    assert (flow / '账户汇总_张三.xlsx').is_file()                     # 认领后照常清洗
+    assert (flow / '账户汇总_张三_软件生成.xlsx').is_file()                     # 认领后照常清洗
     assert not [p for p in (out / '未分类').rglob('*') if p.is_file()]  # 未分类空了
     assert got['claimed'] == 3 and got['unclassified'] == 0
     assert any(d['via'] == '按开户信息认领' for d in got['doubts'])
