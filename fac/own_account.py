@@ -12,6 +12,7 @@
 """
 import os
 import re
+from functools import lru_cache
 
 NAME, ACCT, CARD, FROM = '本方户名', '本方账号', '本方卡号', '账号来源'
 _CARD = re.compile(r'^(?:6[02]\d{14,17}|9558\d{15}|[45]\d{15})$')
@@ -21,9 +22,14 @@ _IN_NAME = re.compile(r'(?:账号|帐号|卡号|账户|帐户)[::_\s-]*(\d{8,30}
 
 
 def _norm(v):
+    return _norm_str(str(v or ''))
+
+
+@lru_cache(maxsize=200_000)            # 几十万笔里反复是那些号码
+def _norm_str(v):
     from .flowcore import statement_parser as SP
     from .flowcore.acct_norm import split_suffix
-    v, tag = str(v or ''), _FILE_TAG.search(str(v or ''))
+    tag = _FILE_TAG.search(v)
     if tag:                                              # 号码不全、写法一样的几份分开算
         return SP._norm_acct(v[:tag.start()]) + '@' + tag.group(1)
     return SP._norm_acct(split_suffix(v)[0])
@@ -75,7 +81,7 @@ def pairs_from_accounts(accounts):
 
 
 def summary_accounts(flow_dir):
-    """已经写好的《账户汇总_….xlsx》里的账户:[{列名: 值}]。没有就是空的。"""
+    """已经写好的《账户汇总_…》里的账户:[{列名: 值}]。没有就是空的。"""
     from openpyxl import load_workbook
     from .accounts import SUMMARY_PREFIX
     from .util import long_path
@@ -237,6 +243,44 @@ def add_columns(headers, data, accts, cards, why, holder=None):
     return list(headers) + [t for t, _v in new], out
 
 
+_MONEY = ('amount', 'amount_in', 'amount_out', 'balance_after')
+
+
+def fen_columns(res, headers):
+    """原表按「分」记的金额、余额列(财付通):{列的位置: 换成元以后的表头}。看识别结果和原表是不是都差 100 倍。"""
+    out = {}
+    for h, f in ((res.meta.get('mapping') or {}) if res is not None else {}).items():
+        if f not in _MONEY or h not in headers:
+            continue
+        same = other = 0
+        for r in res.records:
+            raw = _dec((r.get('raw') or {}).get(h))
+            got = r.get('balance_after') if f == 'balance_after' else r.get('amount')
+            if not raw or got is None:
+                continue
+            if abs(raw) == abs(_dec(got) or 0) * 100:
+                same += 1
+            else:
+                other += 1
+        if same and not other:
+            out[headers.index(h)] = re.sub(r'\s*[（(][^（()）]*分[)）]\s*$', '', str(h)) + '(元)'
+    return out
+
+
+def _dec(v):
+    from decimal import Decimal, InvalidOperation
+    try:
+        d = Decimal(str(v).replace(',', '').strip())
+        return d if d.is_finite() else None
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _to_yuan(v):
+    d = _dec(v) if v not in (None, '') else None
+    return v if d is None else d / 100
+
+
 def plan_tables(flow_bytes, name, tables, bank='', parsed=None, pairs=(), facts=None):
     """每张表 → (表名, 上方的行, 表头, 数据, 每行要补的, 识别结果);不是流水的表(账户信息、查封措施、共有权……)
     识别结果是 None。补的格子先不填进数据,升级旧文件时要按原来的样子对行。"""
@@ -278,6 +322,11 @@ def plan_tables(flow_bytes, name, tables, bank='', parsed=None, pairs=(), facts=
             extra += [(t, v) for t, v in ((FT.SIDE, side), (FT.TIPS, tips)) if any(v) and t not in headers]
             headers = list(headers) + [t for t, _v in extra]
             data = [r + [v[i] for _t, v in extra] for i, r in enumerate(data)]
+            for j, title in fen_columns(res, headers).items():
+                headers[j] = title
+                for r in data:
+                    if j < len(r):
+                        r[j] = str(_to_yuan(r[j]))
         except Exception:                 # 补不出来不影响整理
             pass
         out.append((sname, above, headers, data, fills, res))
@@ -324,13 +373,21 @@ def _color(ws):
         FT.color(ws, head[FT.SIDE], [j for h, j in head.items() if FI.group_of(h) == '金额'], head.get(FT.TIPS))
 
 
+def _stale(ws, res):
+    """以前做的「对手透视」和现在认出的对不上(以前单位是分、收支方向认反了……)。"""
+    from .flowcore import quick_tools as QT
+    last = [c.value for c in ws[ws.max_row]][:9]
+    now = QT.counterparty_pivot(res)[-1][:9]
+    return [_dec(v) or 0 for v in last[3:9]] != [_dec(v) or 0 for v in now[3:9]]
+
+
 def _redo_counterparts(wb, titles, res, facts):
     from openpyxl.styles import Alignment, Font
     from . import fillin as FI
     from .flowcore import quick_tools as QT
     title = next((t for t in titles if t in wb.sheetnames), None)
     got, changed = FI.view(res, facts)
-    if not title or not changed:
+    if not title or not (changed or _stale(wb[title], got)):
         return
     at = wb.sheetnames.index(title)
     wb.remove(wb[title])
@@ -350,7 +407,7 @@ def _redo_counterparts(wb, titles, res, facts):
 
 TIDY, CPS = '整理后流水', '对手透视'
 MARK = 'FAC本方账号'                          # 写在工作簿自定义属性里:这份已经补过
-_VER = '3'                                    # 1:本方户名、账号、卡号;2:清洗账号后缀、补全、只整理流水表;3:收付、提示
+_VER = '4'                                    # 1:本方户名、账号、卡号;2:清洗账号后缀、补全、只整理流水表;3:收付、提示;4:微信从分换成元、对手透视跟着重做
 _OPEN = _VER + '?'                            # 还有写了账号没写户名的,以后知道了再补
 
 
@@ -421,6 +478,13 @@ def add_to_book(wb, flow_bytes, name, bank='', parsed=None, pairs=(), facts=None
             wb.remove(wb[title])
             continue
         ws = wb[title]
+        for j, new_title in (fen_columns(res, h0) if res is not None else {}).items():
+            for c in ws[1]:                     # 以前没换算的:整列从分换成元,表头写明单位
+                if c.value == h0[j]:
+                    c.value = new_title
+                    for (x,) in ws.iter_rows(min_row=2, min_col=c.column, max_col=c.column):
+                        v = _to_yuan(x.value)
+                        x.value = float(v) if v is not x.value else v
         head = [str(c.value or '') for c in ws[1]]
         extra = [h for h in h1[len(h0):]]
         tmp = Workbook().active

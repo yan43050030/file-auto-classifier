@@ -77,7 +77,7 @@ def test_several_sets_in_one_folder(tmp_path):
     # 同名同内容的按「已导入过」跳过,改了名的按「重复」不再存放
     assert res.get('kicked') == 1 and res.get('reimport_skipped') == 1 and res.get('kicked_copy') == 1, res
     import openpyxl
-    rows = list(openpyxl.load_workbook(out / '重复资料清单.xlsx').active.iter_rows(min_row=2, values_only=True))
+    rows = list(openpyxl.load_workbook(out / '重复资料清单_软件生成.xlsx').active.iter_rows(min_row=2, values_only=True))
     rows = [r for r in rows if r[0] and r[1]]
     assert len(rows) == 2, rows
     # 体检:没有要再踢的
@@ -126,5 +126,5 @@ def test_checkup_kicks_dups_in_old_library(tmp_path):
     CK.run(scan, {'dup'}, log=Q, workers=1)
     assert len([p for p in other.iterdir() if p.is_file()]) == 1
     assert len(list((other / '重复副本').iterdir())) == 1
-    assert (out / '重复资料清单.xlsx').is_file()
+    assert (out / '重复资料清单_软件生成.xlsx').is_file()
     assert 'dup' not in {i['key'] for i in CK.inspect(str(out))['items'] if i['n']}

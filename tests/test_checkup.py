@@ -57,7 +57,7 @@ def test_library_checkup_then_fix(tmp_path):
     assert 'claim' not in on and {'untidied', 'stale', 'unc_tidy'} <= on
     res = CK.run(scan, on, log=Q, workers=1)
     assert res['tidied'] == 2 and len(res['summaries']) == 1
-    assert (flow / '工行手工.xlsx').is_file() and not (flow / '工行手工.csv').exists()
+    assert (flow / '工行手工_软件整理.xlsx').is_file() and not (flow / '工行手工.csv').exists()
     k2 = _keys(CK.inspect(str(out)))
     assert set(k2) <= {'claim'}, k2
     # 手动删掉一份归档的文件 → 体检提示同步;同步后不再提示
@@ -99,7 +99,7 @@ def test_cli_checkup_and_extract(tmp_path, capsys):
         assert e.value.code == code
     out = capsys.readouterr().out
     assert '流水还没清洗' in out and '人员信息表' in out
-    assert (lib / '人员信息表.xlsx').is_file() and (flow / '账户汇总_张三.xlsx').is_file()
+    assert (lib / '人员信息表_软件生成.xlsx').is_file() and (flow / '账户汇总_张三_软件生成.xlsx').is_file()
     assert set(_keys(CK.inspect(str(lib)))) <= {'claim'}
 
 
@@ -163,7 +163,7 @@ def test_all_checks_listed_and_loose_material(tmp_path):
                                          account_summary=True, tidy_flows=True, extract_info=True)
     run_job(opts([str(tmp_path / 'in')], str(out)),
             log=Q, progress=lambda *a: None, ask_password=lambda n, a: None, done_cb=lambda r: None)
-    assert (out / '人员信息表.xlsx').is_file() or True
+    assert (out / '人员信息表_软件生成.xlsx').is_file() or True
     scan = CK.inspect(str(out))
     assert [i['key'] for i in scan['items']] == [k for k in CK.KEYS]
     assert all(i['detail'] for i in scan['items'])

@@ -9,6 +9,9 @@ from . import keep
 from .util import unique_path
 
 
+MATRIX = '反馈核对表_软件生成.xlsx'
+
+
 def _fixed_path(out_dir, name):
     """核对表是累计的,每次覆盖同一个文件;文件正被 Excel 打开(锁定)时另存一份。"""
     p = os.path.join(out_dir, name)
@@ -134,7 +137,7 @@ def write_matrix_report(out_dir: str, matrix: dict, log, empty=None, doubts=None
                        '「3(空2)」= 共 3 个文件,其中 2 个疑似空值。'])
         if run_stats is not None:
             _doubt_sheet(wb, doubts or [], run_stats)
-        xlsx_path = _fixed_path(out_dir, '反馈核对表.xlsx')
+        xlsx_path = _fixed_path(out_dir, MATRIX)
         wb.save(xlsx_path)
         written.append(xlsx_path)
     except ImportError:

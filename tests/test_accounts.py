@@ -40,7 +40,7 @@ def test_vendored_flowcore_imports():
 
 def test_summary_accounts_and_total(tmp_path):
     out, r, n = A.build(str(_person(tmp_path)), tidy=True)
-    assert out and os.path.basename(out) == '账户汇总_张三.xlsx'
+    assert out and os.path.basename(out) == '账户汇总_张三_软件生成.xlsx'
     by = {a['account']: a for a in r['accounts']}
     ccb = by['2301000000000000001']
     assert ccb['bank'] == '建设银行' and ccb['count'] == 4          # 第二批的重叠部分不重复计
@@ -55,7 +55,7 @@ def test_summary_accounts_and_total(tmp_path):
     assert t['accounts'] == 4 and t['with_flow'] == 2 and t['open_only'] == 2
     assert Decimal(t['balance']) == Decimal('3499.90') + Decimal('1500.10') + Decimal('12345.67')
     files = {f['file']: f for f in r['files']}
-    assert files['【建行】交易流水_张三_第二批.xlsx']['dup'] == 2
+    assert files['【建行】交易流水_张三_第二批_软件整理.xlsx']['dup'] == 2
     assert not files['【某行】回函.txt']['ok']
     assert n == 3                                                     # 三份流水各一份整理版
 
@@ -75,14 +75,14 @@ def test_tidy_writes_into_flow_files_and_keeps_originals(tmp_path):
     before = A.summarize(A.flow_files(str(flow)))
     _, r, n = A.build(str(p), summary=True, tidy=True)
     assert n == 3                                                 # 两份建行 + 一份工行
-    wb = openpyxl.load_workbook(flow / '【建行】交易流水_张三.xlsx')
+    wb = openpyxl.load_workbook(flow / '【建行】交易流水_张三_软件整理.xlsx')
     assert wb.sheetnames == ['交易流水', '整理后流水', '对手透视', '透视表-概览', '透视数据', '透视表']
     assert wb.active.title == '整理后流水'
     pv = [row for row in wb['对手透视'].iter_rows(values_only=True)]
     assert pv[0][0] == '对方户名' and any(row[0] == '某公司' for row in pv)
     # csv → 同名 xlsx,原内容在「原始流水」
     assert not (flow / '【工行】张三_工商银行.csv').exists()
-    wb = openpyxl.load_workbook(flow / '【工行】张三_工商银行.xlsx')
+    wb = openpyxl.load_workbook(flow / '【工行】张三_工商银行_软件整理.xlsx')
     assert wb.sheetnames[0] == '原始流水' and '整理后流水' in wb.sheetnames
     # 原件留底,字节不变
     orig = flow / A.ORIG_DIR
@@ -90,7 +90,7 @@ def test_tidy_writes_into_flow_files_and_keeps_originals(tmp_path):
     assert (orig / '【建行】交易流水_张三.xlsx').read_bytes() == raw['【建行】交易流水_张三.xlsx']
     assert (orig / '【农行】开户信息_张三.xlsx').exists() is False    # 开户信息不整理
     # 汇总表里的文件名跟着变;笔数、金额和整理前完全一样(整理页没被重复计算)
-    assert any('【工行】张三_工商银行.xlsx' in a['files'] for a in r['accounts'])
+    assert any('【工行】张三_工商银行_软件整理.xlsx' in a['files'] for a in r['accounts'])
     after = A.summarize(A.flow_files(str(flow)))
     assert after['total'] == before['total']
     assert [a['count'] for a in after['accounts']] == [a['count'] for a in before['accounts']]
@@ -122,7 +122,7 @@ def test_tidy_file_open_in_excel_keeps_original(tmp_path, monkeypatch):
 
 
 def test_is_generated():
-    assert A.is_generated(os.path.join('张三', '银行流水', '账户汇总_张三.xlsx'))
+    assert A.is_generated(os.path.join('张三', '银行流水', '账户汇总_张三_软件生成.xlsx'))
     assert A.is_generated(os.path.join('张三', '银行流水', '流水整理版', 'x_整理.xlsx'))
     assert A.is_generated(os.path.join('张三', '银行流水', '流水原件', '工商银行.csv'))
     assert not A.is_generated(os.path.join('张三', '银行流水', '工商银行.xlsx'))
@@ -167,7 +167,7 @@ def test_pipeline_writes_summary_and_ledger_ignores_it(tmp_path):
     # csv 转成 xlsx 后,归档记录跟着记到新位置:同步时不算丢失
     lib = Library(str(out))
     paths = sorted(st['path'] for st in lib.current_files().values() if not st['gone'])
-    assert any(x.endswith('工商银行.xlsx') for x in paths)
+    assert any(x.endswith('工商银行_软件整理.xlsx') for x in paths)
     st = lib.sync()
     assert st['gone'] == 0 and st['unregistered'] == 0
 
@@ -196,7 +196,7 @@ def test_run_on_library_and_plain_folder(tmp_path):
     (plain / '工商银行.csv').write_bytes(icbc_csv().replace('张三'.encode(), b''))
     res = A.run_on_folder(str(plain), tidy=False, log=lambda m: None)
     assert res['kind'] == 'plain'
-    out = plain / '账户汇总_流水资料.xlsx'
+    out = plain / '账户汇总_流水资料_软件生成.xlsx'
     assert out.is_file() and str(out) == res['summaries'][0]
     import openpyxl
     ws = openpyxl.load_workbook(out)['账户汇总']
@@ -213,7 +213,7 @@ def test_cli_accounts_only(tmp_path):
     with pytest.raises(SystemExit) as e:
         main(['--accounts-only', str(tmp_path), '--no-tidy-flows'])
     assert e.value.code == 0
-    assert list(tmp_path.rglob('账户汇总_张三.xlsx'))
+    assert list(tmp_path.rglob('账户汇总_张三_软件生成.xlsx'))
     assert not list(tmp_path.rglob(A.ORIG_DIR))
 
 
@@ -286,7 +286,7 @@ def test_tidy_adds_real_pivot_table(tmp_path):
     import openpyxl
     p = _person(tmp_path)
     A.build(str(p), summary=False, tidy=True)
-    f = p / '银行流水' / '【建行】交易流水_张三.xlsx'
+    f = p / '银行流水' / '【建行】交易流水_张三_软件整理.xlsx'
     parts = _pivot_parts(f)
     pt = next(v for k, v in parts.items() if k.startswith('xl/pivotTables/pivotTable') and k.endswith('.xml'))
     cd = next(v for k, v in parts.items() if 'pivotCacheDefinition' in k and k.endswith('.xml'))
@@ -316,7 +316,7 @@ def test_pivot_note_lists_rows_not_counted(tmp_path):
     rows.append(('2024-01-05', '10:00:00', '0', '', 1300, '李四', '6222', '转账'))
     (d / '【工行】张三.csv').write_bytes(simple_csv('张三', '6222020000000000999', rows))
     A.build(str(d.parent), summary=False, tidy=True)
-    wb = openpyxl.load_workbook(d / '【工行】张三.xlsx')
+    wb = openpyxl.load_workbook(d / '【工行】张三_软件整理.xlsx')
     note = wb['透视表']['D1'].value
     assert '金额为 0 1 行(行号 5)' in note and wb['透视数据'].max_row == 4
 
@@ -330,7 +330,7 @@ def test_old_pivot_upgraded_counts_and_net(tmp_path):
     p = _person(tmp_path)
     A.build(str(p), summary=False, tidy=True)
     flow = p / '银行流水'
-    f = flow / '【建行】交易流水_张三.xlsx'
+    f = flow / '【建行】交易流水_张三_软件整理.xlsx'
     assert PV.pivot_is_current(f.read_bytes())
     assert A.tidy_file(str(f), str(flow))[0] == 'kept'
     src = zipfile.ZipFile(io.BytesIO(f.read_bytes()))      # 改成旧版的名字,模拟 5.4 的文件
@@ -364,9 +364,9 @@ def test_pivot_added_to_previously_tidied_flows(tmp_path):
     body, _ = QT.tidy_one(f.name, f.read_bytes())          # 模拟 5.3 的整理结果
     f.write_bytes(body)
     st, dst = A.tidy_file(str(f), str(flow))
-    assert st == 'pivot' and dst == str(f)
+    assert st == 'pivot' and dst == str(f).replace('.xlsx', '_软件整理.xlsx') and not f.exists()
     assert not (flow / A.ORIG_DIR / f.name).exists()       # 补透视表不再动原件留底
-    st, _ = A.tidy_file(str(f), str(flow))
+    st, _ = A.tidy_file(dst, str(flow))
     assert st == 'kept'                                    # 已有透视表:不重复加
     after = A.summarize(A.flow_files(str(flow)))
     assert after['total'] == before['total']
@@ -379,7 +379,7 @@ def test_libreoffice_recomputes_pivot(tmp_path):
     import openpyxl
     p = _person(tmp_path)
     A.build(str(p), summary=False, tidy=True)
-    f = p / '银行流水' / '【建行】交易流水_张三.xlsx'
+    f = p / '银行流水' / '【建行】交易流水_张三_软件整理.xlsx'
     wb = openpyxl.load_workbook(f)
     from fac import pivot as PV
     ours = [r for r in wb["透视表"].iter_rows(min_row=PV.TOP + 1, values_only=True)]
@@ -437,7 +437,7 @@ def test_company_statement_two_row_header_tidied_with_account(tmp_path):
     assert a['account'] == '1202020209000012345' and a['bank'] == '工商银行' and a['name'] == '某某科技有限公司'
     assert a['count'] == 2 and a['in'] == '150000.00' and a['out'] == '80000.00'
     assert n == 2
-    for f in ('【工商银行】对公账户明细.xlsx', '【工商银行】对公账户明细(1).xlsx'):
+    for f in ('【工商银行】对公账户明细_软件整理.xlsx', '【工商银行】对公账户明细(1)_软件整理.xlsx'):
         wb = openpyxl.load_workbook(d / f)
         assert '整理后流水' in wb.sheetnames and wb['透视表']._pivots, f
     # 汇总不被整理页、副本重复计算
@@ -494,7 +494,7 @@ def test_large_flow_tidy_keeps_formats_beyond_2000_rows(tmp_path):
     (d / '流水.csv').write_bytes(simple_csv('王五', '6222333344445555', rows))
     _out, r, n = A.build(str(d.parent), tidy=True, log=lambda m: None)
     assert n == 1
-    wb = openpyxl.load_workbook(d / '流水.xlsx')
+    wb = openpyxl.load_workbook(d / '流水_软件整理.xlsx')
     ws = wb['整理后流水']
     money_col = next(c.column for c in ws[1] if c.value in ('收入金额', '交易金额', '金额'))
     assert ws.cell(2500, money_col).number_format == '#,##0.00'
@@ -524,14 +524,15 @@ def test_clean_many_parallel_small_not_blocked_by_big(tmp_path):
     t0 = time.time()
     got = A.clean_many(items, log=lambda m: None, workers=2)
     assert all(g['out'] and g['tidied'] == 1 for g in got.values()), got
-    big_x = big.with_suffix('.xlsx')
+    big_x = big.with_name('对公大流水_软件整理.xlsx')
+    smalls = [s.with_name('流水_软件整理.xlsx') for s in smalls]
     assert big_x.exists() and not big.exists()
     assert max(s.stat().st_mtime for s in smalls) <= big_x.stat().st_mtime   # 小的先做完
     # csv 转成 xlsx 后,汇总表里写的是新文件名
     import openpyxl
-    ws = openpyxl.load_workbook(lib / '某某公司' / '银行流水' / '账户汇总_某某公司.xlsx')['账户汇总']
+    ws = openpyxl.load_workbook(lib / '某某公司' / '银行流水' / '账户汇总_某某公司_软件生成.xlsx')['账户汇总']
     srcs = [row[-1] for row in ws.iter_rows(min_row=2, max_row=2, values_only=True)]
-    assert srcs == ['对公大流水.xlsx']
+    assert srcs == ['对公大流水_软件整理.xlsx']
 
 
 def test_clean_many_cancel_before_start(tmp_path):
@@ -645,7 +646,7 @@ def test_skip_running_big_flow_restores_file(tmp_path, monkeypatch):
     co = got[str(lib / '某某公司')]
     assert [x[0] for x in co['skipped']] == [str(big)], co
     assert big.read_bytes() == raw
-    assert not list(big.parent.glob('*.tmp')) and not big.with_suffix('.xlsx').exists()
+    assert not list(big.parent.glob('*.tmp')) and not big.with_name('对公大流水_软件整理.xlsx').exists()
     assert not (big.parent / A.ORIG_DIR / big.name).exists()
     assert co['out']                                             # 账户汇总照常
 
@@ -668,12 +669,13 @@ def test_skipped_big_flow_goes_to_pending_and_resumes(tmp_path, monkeypatch):
     assert [e['path'] for e in pend] == [str(big)] and pend[0]['rows'] == 3000 and pend[0]['why'] == '跳过'
     assert pend[0]['person'] == '某某公司'
     assert A.pending_root(str(lib / '某某公司')) == str(lib)        # 选某个人时也记在归档库里
+    smalls[0] = smalls[0].with_name('流水_软件整理.xlsx')
     small_before = smalls[0].stat().st_mtime_ns
     logs = []
     res2 = A.run_pending(str(lib), log=logs.append, workers=2)
     assert res2['tidied'] == 1 and res2['pending'] == 0 and res2['people'] == 1
     assert not (lib / A.PENDING_NAME).exists() and A.load_pending(str(lib)) == []
-    assert big.with_suffix('.xlsx').exists() and (big.parent / A.ORIG_DIR / big.name).exists()
+    assert big.with_name('对公大流水_软件整理.xlsx').exists() and (big.parent / A.ORIG_DIR / big.name).exists()
     assert smalls[0].stat().st_mtime_ns == small_before             # 别人的流水不碰
     assert any('待整理清单已清空' in x for x in logs)
     assert A.run_pending(str(lib), log=lambda x: None)['tidied'] == 0
@@ -708,7 +710,7 @@ def test_unclassified_flows_tidied_without_summary(tmp_path):
     res = A.run_on_folder(str(lib), log=logs.append, workers=1)
     assert res['tidied'] == 2 and len(res['summaries']) == 1          # 张三一份汇总;未分类没有
     assert not list(unc.glob('账户汇总_*'))
-    wb = openpyxl.load_workbook(unc / '某银行交易明细.xlsx')
+    wb = openpyxl.load_workbook(unc / '某银行交易明细_软件整理.xlsx')
     assert '整理后流水' in wb.sheetnames and wb['透视表']._pivots
     assert (unc / A.ORIG_DIR / '某银行交易明细.csv').is_file() and (unc / '情况说明.docx').is_file()
     assert any('未分类:认出 1 份流水' in x for x in logs)

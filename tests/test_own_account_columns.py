@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 """「整理后流水」要有本方账号 / 本方卡号(数据都是编造的)。"""
+import os
 import io
 
 import openpyxl
 import pytest
 
 from fac import accounts as A
+from fac import marks
 from fac import own_account as OA
 
 T = ['交易日期', '交易时间', '借贷标志', '交易金额', '账户余额', '对方户名', '对方账号', '摘要']
@@ -37,7 +39,7 @@ def person(tmp_path):
 def tidy(d, name, data):
     (d / name).write_bytes(data)
     A.build(str(d.parent), summary=True, tidy=True, log=lambda *a: None)
-    return openpyxl.load_workbook(d / name)
+    return openpyxl.load_workbook(d / marks.tidied(name))
 
 
 def col(wb, title, sheet=None):
@@ -136,10 +138,12 @@ def test_old_tidied_file_upgraded_keeps_marks(tmp_path, monkeypatch):
     ws.cell(2, 1).fill = PatternFill('solid', fgColor='FFFF00')
     ws.append(['我的备注'])
     ws.column_dimensions['F'].width, marked = 33, ws['F1'].value
+    os.remove(d / '工商银行流水_软件整理.xlsx')           # 旧版的名字没有标记
     wb.save(d / '工商银行流水.xlsx')
     f = str(d / '工商银行流水.xlsx')
     assert not OA.is_current(f)
-    assert A._job_tidy(f, str(d))[0] == 'pivot'
+    st, f, _log = A._job_tidy(f, str(d))
+    assert st == 'pivot' and os.listdir(d).count('工商银行流水.xlsx') == 0 and f.endswith('工商银行流水_软件整理.xlsx')
     wb = openpyxl.load_workbook(f)
     assert col(wb, '本方卡号') == [C2, C1, C2, C1, C2, None]
     ws = wb['整理后流水']
@@ -149,4 +153,4 @@ def test_old_tidied_file_upgraded_keeps_marks(tmp_path, monkeypatch):
     assert ws.column_dimensions[j].width == 33 and ws.auto_filter.ref.startswith(f'A1:{ws.cell(1, ws.max_column).column_letter}')
     assert '透视表' in wb.sheetnames and wb.sheetnames.count('整理后流水') == 1
     assert OA.is_current(f) and A._job_tidy(f, str(d))[0] == 'kept'
-    assert A._strip_generated((d / '工商银行流水.xlsx').read_bytes())
+    assert A._strip_generated((d / '工商银行流水_软件整理.xlsx').read_bytes())

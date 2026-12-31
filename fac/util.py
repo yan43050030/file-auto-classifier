@@ -42,6 +42,9 @@ def safe_rel_path(rel: str) -> str:
 def unique_path(dst_folder: str, filename: str) -> str:
     """避免同名覆盖:若已存在则加 (1)(2)…"""
     base, ext = os.path.splitext(filename)
+    for mark in ('_软件整理', '_软件生成'):          # 序号加在标记前面,标记始终在最后(见 marks)
+        if base.endswith(mark):
+            base, ext = base[:-len(mark)], mark + ext
     candidate = os.path.join(dst_folder, filename)
     i = 1
     while os.path.exists(long_path(candidate)):

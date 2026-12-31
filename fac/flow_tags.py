@@ -6,6 +6,9 @@
 import re
 from collections import OrderedDict
 from decimal import Decimal
+from functools import lru_cache
+
+from .own_account import _norm as norm
 
 PERIODS = ('深夜(23-6点)', '上午(6-12点)', '下午(12-18点)', '晚上(18-23点)', '未写时间')
 BANDS = ((1000, '1千以下'), (10000, '1千-1万'), (50000, '1万-5万'), (100000, '5万-10万'),
@@ -29,13 +32,11 @@ def _dec(v):
     return v if isinstance(v, Decimal) else Decimal(str(v or 0))
 
 
+_BLANK = re.compile(r'\s+')
+
+
 def plain_name(s):
-    return re.sub(r'\s+', '', s or '')
-
-
-def norm(n):
-    from .own_account import _norm
-    return _norm(n)
+    return _BLANK.sub('', s) if s else ''
 
 
 def period(t):
@@ -52,26 +53,31 @@ def band(a):
 
 
 def cp_type(name, acct, text, own=(), holders=()):
-    from .flowcore import names as NM
     n = plain_name(name)
     if (acct and norm(acct) in own) or (n and n in holders):
         return SELF
     if n:
-        n = re.sub(r'^\d-', '', n)                  # 有的银行在商户名前面带「3-」
-        if _PAY.search(n):
-            return PAY
-        if NM.is_person_name(n) or _MASKED.match(n) and n[0] in NM._SURNAMES_1:
-            return PERSON
-        if _SHOP.search(n) or re.search(r'财政|工资', n) and '银行' not in n:
-            return ORG
-        if _BANK.search(n) or re.search(r'银行.{0,12}(?:支行|分行|营业部|中心)?$|信用社$', n):
-            return BANK
-        return ORG if NM.is_org(n) else OTHER
+        return _type_of_name(n)
     if _PAY.search(text):
         return PAY
     if _BANK.search(text):
         return BANK
     return NUM if acct else NONE
+
+
+@lru_cache(maxsize=100_000)
+def _type_of_name(n):
+    from .flowcore import names as NM
+    n = re.sub(r'^\d-', '', n)                  # 有的银行在商户名前面带「3-」
+    if _PAY.search(n):
+        return PAY
+    if NM.is_person_name(n) or _MASKED.match(n) and n[0] in NM._SURNAMES_1:
+        return PERSON
+    if _SHOP.search(n) or re.search(r'财政|工资', n) and '银行' not in n:
+        return ORG
+    if _BANK.search(n) or re.search(r'银行.{0,12}(?:支行|分行|营业部|中心)?$|信用社$', n):
+        return BANK
+    return ORG if NM.is_org(n) else OTHER
 
 
 def of_record(r):

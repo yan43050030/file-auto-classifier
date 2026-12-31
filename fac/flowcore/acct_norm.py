@@ -27,6 +27,15 @@ _SUFFIX = re.compile(r"^(?P<base>.*?[0-9A-Za-z*]{6,})\s*[_\-/#.·|\s]\s*(?P<cur>
                      r"(?:\s*[_\-/#.·|\s]\s*(?:0|1|2|钞|汇|现钞|现汇|钞户|汇户))?\s*$", re.I)
 
 
+# 软件生成的文件在扩展名前加标记，和原始文件分开：从头生成的「_软件生成」，在原始文件上整理过的「_软件整理」
+MADE, TIDIED = "_软件生成", "_软件整理"
+
+
+def drop_mark(name: str) -> str:
+    """文件名去掉软件标记：同一份材料加没加标记，都认成同一份。"""
+    return re.sub(rf"({MADE}|{TIDIED})(?=\.[A-Za-z0-9]{{1,5}}$|$)", "", name or "")
+
+
 def split_suffix(s: str) -> tuple[str, str]:
     """"6222…_156_1" → ("6222…", "CNY")；没有币种后缀 → (原样, "")。"""
     t = unicodedata.normalize("NFKC", str(s or "")).strip()

@@ -82,8 +82,12 @@ def table(res, bank='', own_info=None):
     mine = {f for f, _ in FIELDS} | {'原表行号'}
     fields = list(FIELDS) + [('原表行号', 's')]
     used = set(mine)
-    for h in raw_cols:                         # 和整理好的字段重名的加「(原表)」;透视表字段名不能重复
+    from .own_account import fen_columns
+    fen = set(fen_columns(res, raw_cols))
+    for i, h in enumerate(raw_cols):           # 和整理好的字段重名的加「(原表)」;透视表字段名不能重复
         n = f'{h}(原表)' if str(h) in mine else str(h) or '(无表头)'
+        if i in fen:                           # 原样的分,写明免得和「金额」混着加
+            n = f'{h}(原表,单位是分)'
         k = 1
         while n in used:
             k += 1

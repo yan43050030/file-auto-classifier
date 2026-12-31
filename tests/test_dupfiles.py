@@ -76,7 +76,7 @@ def test_copy_excerpt_found_and_only_original_tidied(tmp_path):
     assert rel['筛选出的大额.csv']['relation'] == '节选'
     # 只整理原件和分次调取的那份;副本 / 节选原样不动
     assert n == 2
-    assert (flow / '工行流水.xlsx').is_file() and (flow / '后来又调的.xlsx').is_file()
+    assert (flow / '工行流水_软件整理.xlsx').is_file() and (flow / '后来又调的_软件整理.xlsx').is_file()
     assert (flow / '工行流水 - 副本.csv').is_file() and (flow / '筛选出的大额.csv').is_file()
     assert not A._is_tidied_path(str(flow / '张三工行(已核).xlsx'))
     # 金额不重复:收入 = 0..27 各一笔
@@ -87,7 +87,7 @@ def test_copy_excerpt_found_and_only_original_tidied(tmp_path):
     fs = {row[0]: row for row in wb['文件情况'].iter_rows(min_row=2, values_only=True) if row and row[0]}
     assert fs['张三工行(已核).xlsx'][1] == A.DUP_KIND and '工行流水' in fs['张三工行(已核).xlsx'][6]
     assert fs['工行流水 - 副本.csv'][1] == A.DUP_KIND
-    assert fs['后来又调的.xlsx'][1] == '交易流水'
+    assert fs['后来又调的_软件整理.xlsx'][1] == '交易流水'
     wb.close()
 
     # 体检:列出重复的 3 份,默认不勾;流水「还没清洗」不把副本算进去

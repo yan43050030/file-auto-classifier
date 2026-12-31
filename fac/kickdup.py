@@ -5,14 +5,14 @@
   - 内容相同、只是格式或标记不同(另存过、涂了颜色、加了批注;见 samecontent)→ 放进同一位置的「重复副本」子文件夹;
   - 银行流水的副本 / 节选(按交易比对,见 dupfiles)→ 清洗时挪进「银行流水/重复副本」,只整理原件。
 内容相同、但文件名或来源写着不同银行的,以及不同来源的「没数据」反馈,不算重复。
-都不删除。每一份踢出去的都记进归档记录(type=dup),归档库根目录的《重复资料清单.xlsx》按记录重做。
+都不删除。每一份踢出去的都记进归档记录(type=dup),归档库根目录的《重复资料清单》按记录重做。
 """
 import os
 
 from .accounts import COPY_DIR
 from .util import long_path
 
-REPORT = '重复资料清单.xlsx'
+REPORT = '重复资料清单_软件生成.xlsx'
 HOW_SAME = '和留下的那份完全相同'
 HOW_FMT = '内容相同,格式 / 标记不同'
 
@@ -121,7 +121,7 @@ def record(lib, folder, fname, unit, how, kept, dest=''):
 
 
 def write_report(lib, out_dir, log=print):
-    """按归档记录重做《重复资料清单.xlsx》。没有记录时不生成。返回路径或 None。"""
+    """按归档记录重做《重复资料清单》。没有记录时不生成。返回路径或 None。"""
     rows = [r for r in lib._read_ledger() if r.get('type') == 'dup']
     if not rows:
         return None

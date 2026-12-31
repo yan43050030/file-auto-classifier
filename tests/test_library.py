@@ -101,7 +101,7 @@ def test_incremental_import_merges_and_report_accumulates(tmp_path):
     person = out / f'张三_{ID}'
     assert sorted(os.listdir(person / '银行流水')) == [
         '【工商银行】张三_账户情况.txt', '【建设银行】张三_开户信息.txt']
-    wb = openpyxl.load_workbook(out / '反馈核对表.xlsx')
+    wb = openpyxl.load_workbook(out / '反馈核对表_软件生成.xlsx')
     rows = [[c.value for c in row] for row in wb.active.iter_rows()]
     head = rows[0]
     me = next(x for x in rows if x[0] == f'张三_{ID}')
@@ -116,7 +116,7 @@ def test_reimport_same_archive_is_skipped(tmp_path):
     _logs, r = run(batch, out, f'张三,{ID}')          # 不小心又导入一次
     assert r['reimport_skipped'] == 1
     assert os.listdir(out / f'张三_{ID}' / '银行流水') == ['【建设银行】张三_开户信息.txt']
-    wb = openpyxl.load_workbook(out / '反馈核对表.xlsx')
+    wb = openpyxl.load_workbook(out / '反馈核对表_软件生成.xlsx')
     rows = [[c.value for c in row] for row in wb.active.iter_rows()]
     me = next(x for x in rows if x[0] == f'张三_{ID}')
     assert me[rows[0].index('建设银行')] == 1           # 不重复计数
@@ -140,7 +140,7 @@ def test_name_only_folder_upgraded_when_id_arrives(tmp_path):
     assert len(os.listdir(person / '银行流水')) == 2
     ledger = (out / '软件记录' / LEDGER_NAME).read_text(encoding='utf-8')
     assert '"rename"' in ledger
-    wb = openpyxl.load_workbook(out / '反馈核对表.xlsx')
+    wb = openpyxl.load_workbook(out / '反馈核对表_软件生成.xlsx')
     names = [r[0].value for r in wb.active.iter_rows()]
     assert f'张三_{ID}' in names and '张三' not in names    # 核对表也跟着合并
 

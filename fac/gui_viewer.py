@@ -4,7 +4,7 @@
 流水查看:选人 → 他名下全部流水逐笔列出(跨文件去重),可按账户、日期、收付、关键字筛;
 右边是粗筛提示(大额存取现、和不常往来个人的大额转账、节日前后给个人的转账、大额消费),点一下只看这类。
 人员信息:归档库里的人员 / 企业列表,选一个看基本信息(各银行登记的手机号、住址、单位……)、
-名下账户和逐条登记。数据和《人员信息表.xlsx》《账户汇总》同一套,读流水用识别缓存。
+名下账户和逐条登记。数据和《人员信息表》《账户汇总》同一套,读流水用识别缓存。
 """
 
 import os
@@ -873,7 +873,7 @@ class ViewerMixin:
         right.addWidget(self.ip_tabs, 3)
         r = QHBoxLayout()
         b = QPushButton('📒 打开人员信息表')
-        b.setToolTip('打开归档库里的《人员信息表.xlsx》(全部人员,含逐条明细和号码反查)')
+        b.setToolTip('打开归档库里的《人员信息表》(全部人员,含逐条明细和号码反查)')
         b.clicked.connect(self._ip_open_xlsx)
         r.addWidget(b)
         b = QPushButton('📂 打开这个人的文件夹')
@@ -1068,12 +1068,13 @@ class ViewerMixin:
 
     def _ip_open_xlsx(self):
         from .info_extract import OUT_NAME
-        f = os.path.join(self._ip_lib or '', OUT_NAME)
+        from .marks import find
+        f = find(self._ip_lib or '', OUT_NAME)
         if os.path.isfile(f):
             self._open_path(f)
         else:
             from PySide6.QtWidgets import QMessageBox
-            QMessageBox.information(self, '人员信息表', '归档库里还没有《人员信息表.xlsx》。'
+            QMessageBox.information(self, '人员信息表', '归档库里还没有《人员信息表》。'
                                     '归档时会自动生成,也可以在「🩺 整理已有文件夹」里单独重做。')
 
     def _ip_open_folder(self):

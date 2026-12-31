@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFrame, QGridLay
 
 from .gui_style import BORDER, PRIMARY, TEXT_SEC
 
-INFO_NAME = '人员信息表.xlsx'
 
 
 def _short(path):
@@ -134,7 +133,7 @@ class TasksMixin:
         self._fix_ops = ops
         self.btn_extract = QPushButton('🧾 单独重做人员信息表')
         self.btn_extract.setToolTip('按归档库现在的文件重新摘录:姓名、证件号、手机号、住址、工作单位,'
-                                    '单位的信用代码、法定代表人、联系人……生成《人员信息表.xlsx》')
+                                    '单位的信用代码、法定代表人、联系人……生成《人员信息表》')
         self.btn_extract.clicked.connect(self._ext_start)
         ops.addWidget(self.btn_extract)
         self.btn_pkg = QPushButton('📦 导出案件数据包')
@@ -580,7 +579,7 @@ class TasksMixin:
                          ('看这一批 / 改…', lambda: self._adjust_open(latest=True))))
         if summary.get('doubts'):
             rows.append(('需要核对', f'<span style="color:#B45309;">{len(summary["doubts"])} 个</span>'
-                         '不是靠名单或证号直接认出的(按文件夹名推测、内容里找到的……),清单在反馈核对表第二页', ('逐个看 / 改…', lambda: self._adjust_open(latest=True))))
+                         '不是靠名单或证号直接认出的(按文件夹名推测、内容里找到的……),清单在反馈核对表「本次需要核对」页', ('逐个看 / 改…', lambda: self._adjust_open(latest=True))))
         if summary.get('claimed'):
             rows.append(('从未分类认领', f'{summary["claimed"]} 份原本认不出是谁的,按文件名里的证号、开户信息的'
                          '户名证号、卡号放进了对应的人(同一人的开户信息和各家银行流水在一起)', None))
@@ -591,7 +590,7 @@ class TasksMixin:
                          ('打开 / 认领…', self._unclassified_menu)))
         if summary.get('account_summaries'):
             rows.append(('账户汇总表', f'{len(summary["account_summaries"])} 份:每人「银行流水」里的'
-                         '《账户汇总_姓名.xlsx》(账户、余额、收支、可疑交易)', summary['account_summaries'][0]))
+                         '《账户汇总_姓名》(账户、余额、收支、可疑交易)', summary['account_summaries'][0]))
         if summary.get('tidied') or summary.get('flow_skipped'):
             t = f'{summary.get("tidied", 0)} 份流水加了整理页、对手透视、透视表;原件在「流水原件」'
             if summary.get('flow_skipped'):
@@ -602,6 +601,15 @@ class TasksMixin:
         if info.get('out'):
             rows.append(('人员信息表', f'{info["people"]} 个人员 / 单位,{info["records"]} 条信息'
                          + (f',号码反查 {info["reverse"]} 条' if info.get('reverse') else ''), info['out']))
+        asked = info.get('queries')
+        if asked:
+            from . import marks
+            from .report import MATRIX
+            bad = asked['problems']
+            rows.append(('查询情况核对', f'查了 {asked["queries"]} 项:'
+                         + (f'<span style="color:#DC2626;">{bad} 项要核对</span>(写有结果却是空的、没看到内容的……),' if bad else '')
+                         + f'{asked["none"]} 项没有结果,{asked["wait"]} 项还没反馈;疑似空值证实 {asked["empty_sure"]} 份。在反馈核对表最前面几页',
+                         marks.find(lib, MATRIX)))
         if info.get('assets_out'):
             rows.append(('资产信息表', f'{info["assets"]} 项财产(房产土地、车辆、保险、理财、企业股权……)', info['assets_out']))
         pkg = summary.get('package') or {}

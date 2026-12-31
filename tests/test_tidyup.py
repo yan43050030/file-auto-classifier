@@ -89,7 +89,7 @@ def test_old_library_upgrade_repeat_undo(tmp_path):
     assert list((lib / f'李四_{LS}' / '银行流水').glob('*.xlsx')) and (lib / '未分类' / '照片.jpg').is_file()
     assert (lib / '案件数据包' / 'manifest.json').is_file()
     from openpyxl import load_workbook
-    wb = load_workbook(lib / f'张三_{ZS}' / '银行流水' / '张三建行.xlsx', read_only=True)
+    wb = load_workbook(lib / f'张三_{ZS}' / '银行流水' / '张三建行_软件整理.xlsx', read_only=True)
     assert any(n.startswith('整理后流水') for n in wb.sheetnames)
     wb.close()
     # 再体检:没有要做的
@@ -128,8 +128,8 @@ def test_own_folders_tidied_in_place(tmp_path):
     res = tidyup.run(str(d), _on(scan), log=Q, workers=1, scan=scan)
     assert res['tidied'] == 2 and not res['failed']
     # 原来的分法、文件夹名都没变;csv 整理成 xlsx,原件有留底
-    assert (d / '1.张三' / '建行' / '流水.xlsx').is_file() and (d / '1.张三' / '说明.txt').read_text(encoding='utf-8') == '随手记的'
-    assert (d / '李四的材料' / '工行.xlsx').is_file()
+    assert (d / '1.张三' / '建行' / '流水_软件整理.xlsx').is_file() and (d / '1.张三' / '说明.txt').read_text(encoding='utf-8') == '随手记的'
+    assert (d / '李四的材料' / '工行_软件整理.xlsx').is_file()
     assert set(before.values()) <= set(_tree(d).values())   # 每份原件的内容都还在
     assert (d / '软件记录' / layout.MARKER).is_file() and (d / '案件数据包' / 'manifest.json').is_file()
     assert not (d / '未分类').exists() and not (d / LEDGER_NAME).exists()
@@ -165,7 +165,7 @@ def test_package_keeps_original_sha1(tmp_path):
     tidyup.run(str(d), _on(scan), log=Q, workers=1, scan=scan)
     with open(d / '案件数据包' / '归档文件.csv', encoding='utf-8-sig', newline='') as fp:
         rows = list(csv.DictReader(fp))
-    row = next(r for r in rows if r['归档路径'].replace('\\', '/') == '张三/a.xlsx')
+    row = next(r for r in rows if r['归档路径'].replace('\\', '/') == '张三/a_软件整理.xlsx')
     assert hashlib.sha1(data).hexdigest() in row.values()
 
 

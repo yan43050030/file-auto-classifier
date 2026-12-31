@@ -226,4 +226,7 @@ def is_bank_related(path, fname=None, unit=''):
 
 def detect_category(path, fname=None, unit=''):
     """返回 '银行流水'(银行/支付机构的全部反馈:账户信息、交易流水等)或 '其他数据'。"""
+    from .subject import is_query_list
+    if is_query_list(path, fname):                # 查询情况汇总表里全是银行名,但不是流水
+        return CAT_OTHER
     return CAT_FLOW if is_bank_related(path, fname, unit) else CAT_OTHER

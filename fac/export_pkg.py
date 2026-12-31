@@ -4,12 +4,12 @@
 
 包里有(都是 UTF-8 带 BOM 的 CSV,Excel 直接打开不乱码;另有一份 JSON 汇总):
   manifest.json      说明:哪个软件哪个版本、什么时候、从哪个归档库导出,各文件有几行、字段说明
-  人员.csv           各人员 / 企业的登记信息(和《人员信息表.xlsx》「按人汇总」同一套)
+  人员.csv           各人员 / 企业的登记信息(和《人员信息表》「按人汇总」同一套)
   账户.csv           每人名下账户(有流水的来自流水,只在开户信息里出现的也列出)
   交易.csv           每人全部交易,已跨文件去重(和账户汇总、流水查看同一口径),附来源文件和行号
   可疑交易.csv       粗筛结果(和账户汇总表「可疑交易」页同一套规则、同样的门槛)
   文件情况.csv       每份文件的识别情况:笔数、余额对得上几笔、收支方向从哪来、认列来源、重复情况
-  登记明细.csv       每条登记一行(和《人员信息表.xlsx》「逐条明细」同一套,前面加了人员文件夹)
+  登记明细.csv       每条登记一行(和《人员信息表》「逐条明细」同一套,前面加了人员文件夹)
   归档文件.csv       归档库里每份材料一行:归档编号、sha1、来源单位、资料类型、有没有计入流水
   协查资料.csv       房产、车辆、保险、理财、企业登记、出行、话单、征信……的原表,一行一条,原样(同一个人几份文件里一样的行只写一次)
   疑似重复.csv       模糊去重判为同一笔、只算了一次的交易,两边的文件和行号
@@ -37,9 +37,42 @@ def _w(path, head, rows):
     with open(path, 'w', encoding='utf-8-sig', newline='') as fp:
         w = csv.writer(fp)
         w.writerow(head)
+        n = 0
         for r in rows:
             w.writerow(['' if v is None else str(v) for v in r])
-    return len(rows)
+            n += 1
+    return n
+
+
+class _Spool:
+    """交易先写到旁边的临时文件,补全户名后再写成正式的:几十万、上百万笔不全放在内存里。"""
+
+    live = []
+
+    def __init__(self, path):
+        self.path, self.n = path, 0
+        self.live.append(self)
+        self._fp = open(path, 'w', encoding='utf-8', newline='')
+        self._w = csv.writer(self._fp)
+
+    def append(self, row):
+        self._w.writerow(['' if v is None else str(v) for v in row])
+        self.n += 1
+
+    def rows(self):
+        self._fp.close()
+        csv.field_size_limit(1 << 30)
+        with open(self.path, encoding='utf-8', newline='') as fp:
+            yield from csv.reader(fp)
+
+    def drop(self):
+        self._fp.close()
+        if self in self.live:
+            self.live.remove(self)
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
 
 
 FILE_HEAD = ['人员文件夹', '归档编号', 'sha1', '来源单位', '资料类型', '文件名', '归档路径', '情况', '说明']
@@ -54,10 +87,11 @@ def _original(person_dir, path):
     from .accounts import FLOW_EXTS, ORIG_DIR
     from .layout import flow_dir
     fd = flow_dir(person_dir)
-    base = os.path.splitext(os.path.join(fd, ORIG_DIR, os.path.relpath(path, long_path(fd))))[0]
-    if not path.lower().endswith('.xlsx') or base.startswith('..'):
+    from .marks import stems
+    if not path.lower().endswith('.xlsx'):
         return path
-    return next((base + e for e in FLOW_EXTS if os.path.isfile(long_path(base + e))), path)
+    bases = stems(os.path.join(fd, ORIG_DIR, os.path.relpath(path, long_path(fd))))
+    return next((b + e for b in bases for e in FLOW_EXTS if os.path.isfile(long_path(b + e))), path)
 
 
 def _file_rows(lib, recs, used):
@@ -133,6 +167,8 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
             return res
         _swap(out, final)
     finally:
+        for x in [x for x in _Spool.live if os.path.dirname(x.path) == out]:       # 中途停下的:先关上,Windows 才删得掉
+            x.drop()
         shutil.rmtree(long_path(out), ignore_errors=True)
     res['out'] = final
     log(f'已导出案件数据包:{final}(人员 {res["people"]} 行,账户 {res["accounts"]} 个,'
@@ -326,7 +362,8 @@ def _export(lib, out, log, progress, cancel, books=False):
     fz_head = ['人员文件夹', '留下的文件', '行号', '没算的文件', '行号', '本方账号', '日期', '时间(两边)', '金额',
                '对方户名', '对方账号', '余额(两边)', '另一份补上的', '两份不一致']
     used = {}                 # 归档库里的相对位置 → 这份流水文件的识别情况
-    acc_rows, tx_rows, sus_rows, fq_rows, fz_rows, other_rows = [], [], [], [], [], []
+    acc_rows, sus_rows, fq_rows, fz_rows = [], [], [], []
+    tx_rows, other_rows = _Spool(os.path.join(out, '交易.tmp')), _Spool(os.path.join(out, '另一份.tmp'))
     known, inside = FI.Facts(), []
     common, own_accts, kept = FB.Common(), {}, {}
     leads = LD.Leads(items) if books else None
@@ -394,7 +431,8 @@ def _export(lib, out, log, progress, cancel, books=False):
             + (f';补充调取线索 {n_lead} 条,见《{LD.OUT}》' if n_lead else ''))
     # 全部读完才知道每个账号是谁:空着的对方户名、开户行补上(写在最后两列,不改原值)
     jn, ja = tx_head.index('对方户名'), tx_head.index('对方账号')
-    for r in tx_rows + other_rows:
+
+    def filled(r):
         more, why = {}, []
         for field, title, empty in (('name', '对方户名', FI.blank(r[jn])), ('bank', '对方开户行', '"cp_bank"' not in r[-4])):
             v, w = known.find(field, r[ja]) if empty and r[ja] else ('', '')
@@ -403,24 +441,27 @@ def _export(lib, out, log, progress, cancel, books=False):
                 why.append(f'{title}({w})')
         if more:
             r[-3], r[-2] = json.dumps(more, ensure_ascii=False), '、'.join(why)
+        return r
     file_rows = _file_rows(lib, recs, used)
     counts = {
         '人员.csv': n_people,
         '登记明细.csv': n_detail,
         '归档文件.csv': _w(os.path.join(out, '归档文件.csv'), FILE_HEAD, file_rows),
         '账户.csv': _w(os.path.join(out, '账户.csv'), acc_head, acc_rows),
-        '交易.csv': _w(os.path.join(out, '交易.csv'), tx_head, tx_rows),
+        '交易.csv': _w(os.path.join(out, '交易.csv'), tx_head, map(filled, tx_rows.rows())),
         '可疑交易.csv': _w(os.path.join(out, '可疑交易.csv'), sus_head, sus_rows),
         '文件情况.csv': _w(os.path.join(out, '文件情况.csv'), fq_head, fq_rows),
         '疑似重复.csv': _w(os.path.join(out, '疑似重复.csv'), fz_head, fz_rows),
-        assets.CSV_NAME: _w(os.path.join(out, assets.CSV_NAME), assets.CSV_HEAD, list(assets.csv_rows(items))),
+        assets.CSV_NAME: _w(os.path.join(out, assets.CSV_NAME), assets.CSV_HEAD, assets.csv_rows(items)),
     }
     groups = FB.group_rows(lib, own_accts)
     if groups:
         counts[FB.GROUP_CSV] = _w(os.path.join(out, FB.GROUP_CSV), FB.GROUP_HEAD, groups)
     from . import acctmerge as AM
-    if other_rows:
-        counts[AM.OTHER_CSV] = _w(os.path.join(out, AM.OTHER_CSV), tx_head, other_rows)
+    if other_rows.n:
+        counts[AM.OTHER_CSV] = _w(os.path.join(out, AM.OTHER_CSV), tx_head, map(filled, other_rows.rows()))
+    tx_rows.drop()
+    other_rows.drop()
     same = AM.csv_rows(lib, inside)
     if same:
         counts[AM.CSV_NAME] = _w(os.path.join(out, AM.CSV_NAME), AM.CSV_HEAD, same)
@@ -443,7 +484,7 @@ def _export(lib, out, log, progress, cancel, books=False):
         'columns': {'人员.csv': IE.HEAD_SUM, '登记明细.csv': det_head, '归档文件.csv': FILE_HEAD, '账户.csv': acc_head, '交易.csv': tx_head, '可疑交易.csv': sus_head,
                     '文件情况.csv': fq_head, '疑似重复.csv': fz_head, assets.CSV_NAME: assets.CSV_HEAD,
                     **({FB.GROUP_CSV: FB.GROUP_HEAD} if groups else {}),
-                    **({AM.OTHER_CSV: tx_head} if other_rows else {}), **({AM.CSV_NAME: AM.CSV_HEAD} if same else {})},
+                    **({AM.OTHER_CSV: tx_head} if other_rows.n else {}), **({AM.CSV_NAME: AM.CSV_HEAD} if same else {})},
     }
     with open(os.path.join(out, 'manifest.json'), 'w', encoding='utf-8') as fp:
         json.dump(manifest, fp, ensure_ascii=False, indent=1)

@@ -15,6 +15,7 @@ import os
 from decimal import Decimal
 
 from . import keep
+from .marks import split
 from .util import long_path
 
 FILE = '同一账户.json'
@@ -58,7 +59,7 @@ def _side(no, file):
 
 
 def _stem(f):
-    return os.path.splitext(f)[0]
+    return split(f)[0]
 
 
 def save(lib, answers):

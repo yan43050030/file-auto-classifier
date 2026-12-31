@@ -37,5 +37,6 @@ def following(lib):
 
 
 def mark(name, n):
-    stem, ext = os.path.splitext(name)
-    return f'{re.sub(r"_第[0-9]+批$", "", stem)}_第{n}批{ext}'
+    from .marks import split
+    stem, soft, ext = split(name)
+    return f'{re.sub(r"_第[0-9]+批$", "", stem)}_第{n}批{soft}{ext}'

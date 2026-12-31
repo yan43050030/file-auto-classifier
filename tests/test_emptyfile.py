@@ -97,7 +97,7 @@ def test_pipeline_puts_empty_into_person_subfolder_and_report(tmp_path):
     assert (person / BUCKET_EMPTY / '乙银行' / '张三_回函.txt').exists()
     assert (person / '乙银行' / '张三_账户查询.xlsx').exists()      # 有数据,正常放
     assert r['empty'] == 2
-    wb = openpyxl.load_workbook(out / '反馈核对表.xlsx')
+    wb = openpyxl.load_workbook(out / '反馈核对表_软件生成.xlsx')
     rows = [[c.value for c in row] for row in wb.active.iter_rows()]
     header = rows[0]
     me = next(x for x in rows if x[0] == f'张三_{ID}')

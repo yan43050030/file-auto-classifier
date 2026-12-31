@@ -62,7 +62,7 @@ def own(out):
 
 def test_root_only_keeps_what_you_read(tmp_path):
     out = lib_with(tmp_path)
-    assert {p.name for p in out.iterdir()} == {f'张三_{ZS}', '反馈核对表.xlsx', '软件记录'}
+    assert {p.name for p in out.iterdir()} == {f'张三_{ZS}', '反馈核对表_软件生成.xlsx', '软件记录'}
     box = {p.name for p in (out / '软件记录').iterdir()}
     assert {'日志', '归档记录.jsonl', '文件名对照表.xlsx', '反馈核对表.csv'} == box
     assert [p.name[:6] for p in (tmp_path / 'in' / '软件记录').iterdir()] == ['原文件备份_']
@@ -83,7 +83,7 @@ def test_old_layout_is_settled_and_records_still_read(tmp_path):
     assert n == 2 and not CK.inspect(str(out))['files']['loose']
     assert len(keep.logs(str(out))) == 1 and len(keep.backups(str(out))) == 1
     keep.settle(str(out))
-    assert {p.name for p in out.iterdir()} == {f'张三_{ZS}', '反馈核对表.xlsx', '软件记录'}
+    assert {p.name for p in out.iterdir()} == {f'张三_{ZS}', '反馈核对表_软件生成.xlsx', '软件记录'}
     assert (box / '原文件备份_20240101_000000' / '甲' / 'a.txt').is_file() and len(Library(str(out)).current_files()) == n
     # 又用旧版跑过,最外层多出一份归档记录:接到一起
     (out / '归档记录.jsonl').write_text(json.dumps({'type': 'file', 'id': 'old', 'folder': '李四', 'path': '李四/a.txt', 'name': 'a.txt'}) + '\n', encoding='utf-8')
@@ -123,7 +123,7 @@ def test_own_folder_picked_alone_is_tidied_in_place(tmp_path):
     assert scan['kind'] == 'folder' and scan['root'] == str(m)
     tidyup.run(str(m), {i['key'] for i in scan['items'] if i['on']}, log=Q, workers=1)
     now = set(tree(m))
-    assert before - {'张三/工行.csv'} <= now and '张三/工行.xlsx' in now and '张三/流水原件/工行.csv' in now
+    assert before - {'张三/工行.csv'} <= now and '张三/工行_软件整理.xlsx' in now and '张三/流水原件/工行.csv' in now
     assert CK.inspect(str(m))['kind'] == 'folder'
     assert '我整理的' in {os.path.basename(x) for x in CK.inspect(str(out))['files']['own']}
 

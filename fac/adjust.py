@@ -61,7 +61,8 @@ def check_name(name, old):
         return '', '文件名不能是空的'
     if s.startswith(('~$', '.', '账户汇总_', '流水总表_')):
         return '', '这个开头是软件自己用的,换一个'
-    return safe_folder_name(s) + ext, ''
+    from .marks import split                        # 软件整理过的,标记留着
+    return split(safe_folder_name(s) + ext)[0] + split(old)[1] + ext, ''
 
 
 def check_folder(name, root, old=''):

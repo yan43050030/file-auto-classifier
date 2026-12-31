@@ -20,6 +20,7 @@ import re
 from collections import Counter
 from datetime import date
 from decimal import Decimal
+from functools import lru_cache
 
 # 默认门槛(Case Intel 资金审查的默认值);「设置 → 高级设置 → 可疑交易粗筛」可改,存在配置里
 DEFAULTS = {'big': 50000,          # 大额起点(存取现、和个人转账)
@@ -99,6 +100,11 @@ def birth_list(ids, label):
             seen.add(d)
             out.append({'who': label, 'birth': d, 'id15': is15})
     return out
+
+
+@lru_cache(maxsize=50_000)             # 同一天、同一个生日只算一次
+def _near(LU, *a):
+    return LU.near_birthday(*a)
 
 
 def screen(parsed, own_numbers, holder_names, rl=None, births=None, family=None):
@@ -230,14 +236,14 @@ def screen(parsed, own_numbers, holder_names, rl=None, births=None, family=None)
         hits = []
         if is_in:
             for b in births:
-                hit = LU.near_birthday(b['birth'], d, b_before, b_after)
+                hit = _near(LU, b['birth'], d, b_before, b_after)
                 if hit:
                     hits.append(f'{b["who"]}{hit[0]}{LU.gap_text(hit[1])},收到个人 {a:,.2f} 元'
                                 + (';本人证号是 15 位,待核' if b.get('id15') else ''))
                     break
         elif cp_id:
             cb, is15 = birth_of(cp_id)
-            hit = LU.near_birthday(cb, d, b_before, b_after) if cb else None
+            hit = _near(LU, cb, d, b_before, b_after) if cb else None
             if hit:
                 hits.append(f'对方{r.get("counterpart") or ""}(证件号显示 {cb.isoformat()} 出生){hit[0]}'
                             f'{LU.gap_text(hit[1])},转给个人 {a:,.2f} 元'

@@ -74,13 +74,13 @@ def test_old_names_are_fixed_and_undone(tmp_path):
                      'sha1': '', 'category': p.parent.name, 'empty': False})
     (lib / LEDGER_NAME).write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in recs), encoding='utf-8')
     (lib / '文件名对照表.xlsx').write_bytes(b'old')
-    before = {str(p.relative_to(lib)) for p in lib.rglob('*') if p.is_file()}
     from fac import accounts as A
     A.run_on_folder(str(lib), summary=False, tidy=True, log=Q, workers=1)              # 旧版已经清洗过,原件在「流水原件」里
+    before = {str(p.relative_to(lib)) for p in lib.rglob('*') if p.is_file()}
     pl = tidyup.plan(str(lib), log=Q)
     ren = {os.path.basename(x['rel']): x for x in pl['items'] if x.get('newname')}
     assert {k: v['newname'] for k, v in ren.items()} == {
-        f'【{u}】流水_张三_{ZS}.xlsx': f'流水_张三_{ZS}.xlsx', f'【{u}】户籍_张三_{ZS}.txt': f'户籍_张三_{ZS}.txt',
+        f'【{u}】流水_张三_{ZS}_软件整理.xlsx': f'流水_张三_{ZS}_软件整理.xlsx', f'【{u}】户籍_张三_{ZS}.txt': f'户籍_张三_{ZS}.txt',
         f'【车管所】车辆_张三_{ZS}.txt': f'车辆_张三_{ZS}.txt'}
     assert [k for k, v in ren.items() if not v['on']] == [f'【车管所】车辆_张三_{ZS}.txt']
     res = tidyup.run(str(lib), set(), the_plan=pl, only={x['rel'] for x in pl['items'] if x['on']}, log=Q, workers=1)

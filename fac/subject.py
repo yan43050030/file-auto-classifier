@@ -146,6 +146,8 @@ _BANK = {'交易金额', '发生额', '账号', '帐号', '卡号', '查询账�
          '账户余额', '付款人账号'}
 _FIXED = _BANK | {'商户代码', '银行卡号', '本机号码', '号码类别', '保单号', '保单序号', '信托登记系统产品编码', '产品登记编码',
                   '理财账号', '合约号'}
+_QUERY = ({'协查单位', '查询单位'}, {'查询项'}, {'查询状态', '是否有结果'})      # 协查平台的查询情况汇总表
+_QUERY_FILE = re.compile(r'查询|协查|反馈|汇总|清单|情况|调取|调证')
 _BLANK = {'', '-', '--', '无', '空', '/', 'null', 'none', 'nan'}
 
 
@@ -156,6 +158,39 @@ def _h(v):
 def _val(row, j):
     v = re.sub(r'\s+', ' ', str(row[j] if j is not None and j < len(row) else '')).strip()
     return '' if v.lower() in _BLANK else v
+
+
+def _is_query(heads):
+    return all(set(heads) & g for g in _QUERY)
+
+
+def _fill_down(heads, rows):
+    """查询情况汇总表里,同一个人的审批单、名称、号码只写在第一行(或合并单元格),下面空着的接上一行。
+    只写了别的审批单、没写名字的说不清是谁,不接。和 flowcore.materials 的读法一致。"""
+    from .flowcore import materials as M
+    who = [j for j, h in enumerate(heads) if h in M._QUERY_WHO]
+    name = [j for j in who if heads[j] in M._QUERY_NAME]
+    above, out = None, []
+    for row in rows:
+        mine = {j: row[j] for j in who if _val(row, j)}
+        if any(j in mine for j in name):
+            above = mine
+        elif above and any(_val(row, j) for j in range(len(row))) and all(above.get(j) == v for j, v in mine.items()):
+            row = [above.get(j, v) if j in above else v for j, v in enumerate(row)]
+        out.append(row)
+    return out
+
+
+def is_query_list(path, fname=''):
+    """是不是查询情况汇总表(查了哪些单位、有没有结果)。先看文件名,免得每份都打开。"""
+    if not path.lower().endswith(_SHEETS) or not _QUERY_FILE.search(fname or os.path.basename(path)):
+        return False
+    try:
+        if os.path.getsize(long_path(path)) > 5 * 1024 * 1024:
+            return False
+        return any(_is_query(h) for _s, _a, h, _d, _i in _tables(path))
+    except Exception:
+        return False
 
 
 def _tables(path, raw=None):
@@ -174,6 +209,9 @@ def _tables(path, raw=None):
         rows = df.fillna('').astype(str).values.tolist()
         for i, r in enumerate(rows[:15]):
             heads = [_h(c) for c in r]
+            if _is_query(heads):
+                out.append((sname, rows[:i], heads, _fill_down(heads, rows[i + 1:]), i))
+                break
             if sum(1 for h in heads if h) >= 3 and set(heads) & _FIXED:
                 out.append((sname, rows[:i], heads, rows[i + 1:], i))
                 break
@@ -186,12 +224,17 @@ def _row_subject(heads, prefer=None):
         return [j for k in keys for j, h in enumerate(heads) if h == k]
     cp = {j for j, h in enumerate(heads) if re.search(r'对方|对手|代办|法人|法定|受益|委托|担保|共有|权利人', h)}
     names, codes = [j for j in cols(_NAME) if j not in cp], [j for j in cols(_CODE) if j not in cp]
+    query = _is_query(heads)
+    if query:
+        names, codes = cols(('名称', '姓名', '查询对象名称', '查询主体名称')), cols(('查询号码', '证件号码'))
 
     def get(row):
         name = next((v for v in (_val(row, j) for j in names) if v and not re.fullmatch(r'[\d*\-xX]+', v)), '')
         code = next((v.upper() for v in (_val(row, j) for j in codes) if len(v) >= 8), '')
         if _h(name) in _NAME or _h(code) in _CODE:            # 分页导出、上下叠几段的,中间又来一行表头
             return '', ''
+        if query and not is_code(code) and not id_like(code):    # 按手机号、账号查的,号码不是证号
+            code = ''
         return name, code
     return get if names or codes else None
 
@@ -243,7 +286,7 @@ def from_table(path):
     people, _bn = _people(tables)
     if not people:
         return UNKNOWN
-    if len(people) > 1 and not any(set(h) & _BANK for _s, _a, h, _d, _i in tables):
+    if len(people) > 1 and not any(set(h) & _BANK or _is_query(h) for _s, _a, h, _d, _i in tables):
         return None
     return [(folder_of(n, c), n, c) for n, c in people.values()]
 

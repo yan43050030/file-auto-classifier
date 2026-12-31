@@ -189,7 +189,7 @@ def rows_of_wb(wb, s):
 
 
 def test_asset_workbook(lib):
-    rows = table(lib[1] / '资产信息表.xlsx', '财产明细')
+    rows = table(lib[1] / '资产信息表_软件生成.xlsx', '财产明细')
     kinds = {r['类别']: r for r in rows}
     assert '房产' in kinds and '车辆' in kinds
     assert '编造路1号' in kinds['房产']['名称 / 坐落 / 号牌'] and '京A00001' in kinds['车辆']['名称 / 坐落 / 号牌']
@@ -198,7 +198,7 @@ def test_asset_workbook(lib):
 
 def test_asset_notes_survive(lib):
     from fac import info_extract as IE
-    p = lib[1] / '资产信息表.xlsx'
+    p = lib[1] / '资产信息表_软件生成.xlsx'
     wb = openpyxl.load_workbook(p)
     ws = wb['财产明细']
     j = [c.value for c in ws[1]].index('备注') + 1

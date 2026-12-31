@@ -35,6 +35,7 @@ _SURNAMES_2 = ("欧阳", "司马", "上官", "诸葛", "东方", "皇甫", "尉�
 _PERSON_RE = re.compile(r"^[\u4e00-\u9fa5]{2,4}$|^[\u4e00-\u9fa5]{1,6}[·•][\u4e00-\u9fa5]{1,8}$")
 
 
+@lru_cache(maxsize=100_000)
 def is_org(name: str) -> bool:
     n = (name or "").strip()
     return bool(n) and any(w in n for w in _ORG_WORDS)
