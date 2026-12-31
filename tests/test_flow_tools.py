@@ -105,7 +105,7 @@ def test_group_inner_transfers_and_cards(lib):
     wb = openpyxl.load_workbook(path)
     assert wb.sheetnames == ['流水总表说明', '包含的账户', '流水总表', '按月收支', '对手合计']
     ws = wb['流水总表']
-    assert [c.value for c in ws[1]] == FB.HEAD and ws.max_row == 8 and ws['C2'].value == '王小芳'
+    assert [c.value for c in ws[1]] == FB.HEAD and ws.max_row == 8 and ws['A2'].value == '王小芳'
     at = os.stat(path).st_mtime_ns
     assert FB.write_group(str(lib), g)[0] == path and os.stat(path).st_mtime_ns == at     # 没变化不重写
 

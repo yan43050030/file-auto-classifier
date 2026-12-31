@@ -280,7 +280,7 @@ def _same_row(headers, row, raw):
 
 
 def color(ws, side_col=None, money_cols=(), tip_col=None):
-    """收入绿、支出红,重点提示浅橙底:用条件格式,几万行也不慢,排序、筛选后仍然对。重做时先去掉上次加的。"""
+    """收入红、支出绿,重点提示浅橙底:用条件格式,几万行也不慢,排序、筛选后仍然对。重做时先去掉上次加的。"""
     from openpyxl.formatting.formatting import ConditionalFormattingList
     from openpyxl.formatting.rule import FormulaRule
     from openpyxl.styles import Font, PatternFill
@@ -298,7 +298,7 @@ def color(ws, side_col=None, money_cols=(), tip_col=None):
 
 def paint_range(ws, side_col, money_cols, tip_col, last, FormulaRule, Font, PatternFill, L):
     if side_col:
-        for word, rgb in (('收', '00703C'), ('付', 'C00000')):
+        for word, rgb in (('收', 'C00000'), ('付', '00703C')):
             for j in sorted({side_col, *money_cols}):
                 ws.conditional_formatting.add(f'{L(j)}2:{L(j)}{last}',
                                               FormulaRule(formula=[f'${L(side_col)}2="{word}"'], font=Font(color=rgb)))

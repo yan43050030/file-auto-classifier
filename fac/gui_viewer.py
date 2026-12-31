@@ -40,10 +40,11 @@ GROUP = 'group:'                 # 「人员 / 企业」下拉里组合的标记
 
 class RecordModel(QAbstractTableModel):
     """逐笔交易表(几十万行也不卡:只画看得见的行)。"""
-    COLS = [('date', '日期'), ('time', '时间'), ('bank', '银行'), ('own', '本方账号 / 卡号'), ('dir', '收付'),
-            ('amount', '金额'), ('balance', '余额'), ('counterpart', '对方户名'), ('cptype', '对方类型'), ('cp_account', '对方账号'),
-            ('remark', '摘要 / 类型'), ('tags', '提示'), ('seen', '资料对照'), ('flag', '粗筛提示'), ('person', '人员'),
-            ('files', '来源文件'), ('row', '行号'), ('merged', '合并说明'), ('clash', '两份不一致')]
+    # 要紧的在前(和整理后的 Excel 同一个顺序)
+    COLS = [('person', '人员'), ('own', '本方账号 / 卡号'), ('date', '日期'), ('time', '时间'), ('dir', '收付'),
+            ('amount', '金额'), ('counterpart', '对方户名'), ('cp_account', '对方账号'),
+            ('memo', '摘要 / 类型'), ('tags', '提示'), ('seen', '资料对照'), ('flag', '粗筛提示'),
+            ('balance', '余额'), ('bank', '银行'), ('cptype', '对方类型'), ('files', '来源文件'), ('row', '行号'), ('merged', '合并说明'), ('clash', '两份不一致')]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -82,7 +83,7 @@ class RecordModel(QAbstractTableModel):
         if role == Qt.TextAlignmentRole and key in ('amount', 'balance', 'row'):
             return int(Qt.AlignRight | Qt.AlignVCenter)
         if role == Qt.ForegroundRole and key in ('amount', 'dir'):
-            return QColor('#15803D') if d['amount'] > 0 else QColor('#B91C1C')
+            return QColor('#B91C1C') if d['amount'] > 0 else QColor('#15803D')
         if role == Qt.BackgroundRole:
             if d.get('flag'):
                 return QColor('#FEF3C7')
@@ -227,7 +228,6 @@ class ViewerMixin:
         self.fv_model = RecordModel(self.tbl_fv)
         self.tbl_fv.setModel(self.fv_model)
         self.tbl_fv.setSortingEnabled(True)
-        self.tbl_fv.horizontalHeader().moveSection([k for k, _t in RecordModel.COLS].index('person'), 2)
         self.tbl_fv.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.tbl_fv.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.tbl_fv.setAlternatingRowColors(True)

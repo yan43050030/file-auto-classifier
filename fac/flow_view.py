@@ -77,6 +77,9 @@ def load_person(person_dir, cancel=None, step=None):
                 'remark': ' '.join(t for t in (x.get('remark'), x.get('tx_type'), x.get('channel')) if t),
                 'currency': (x.get('raw') or {}).get('currency', '') if isinstance(x.get('raw'), dict) else '',
                 'file': p.filename, 'path': p.path, 'row': x.get('row_no') or '', '_src': x})
+    note_cols = {}
+    for d in recs:
+        d['memo'] = memo(d['_src'], note_cols)
     recs.sort(key=lambda d: (d['date'], d['time']))
     sus_keys = {}
     for s in r.get('suspicious') or []:
@@ -93,6 +96,27 @@ def load_person(person_dir, cancel=None, step=None):
     return {'name': who, 'records': recs, 'accounts': r['accounts'], 'likely': r['likely'], 'decided': r['decided'], 'inside': r['inside'], 'maybe_dups': r['maybe_dups'], 'suspicious': r.get('suspicious') or [],
             'sus_counts': r.get('suspicious_counts') or {}, 'files': r['files'], 'total': r['total'],
             'fuzzy_dups': r.get('fuzzy_dups') or [], 'facts': r['facts']}
+
+
+def memo(x, known=None):
+    """看的摘要:摘要 + 原表的附言、备注、用途(识别时只取一列当摘要) + 交易类型、渠道,重复的不写两遍。
+    known:列名 → 是不是这类列,几十万笔时不用每次判断。只用来看,判断类型和数据包仍用原来的 remark。"""
+    from .fillin import group_of
+    known = {} if known is None else known
+    parts = [x.get('remark')]
+    rows = [x.get('raw')] + list(((x.get('_merge') or {}).get('others') or {}).values())
+    for raw in rows:
+        for h, v in (raw.items() if isinstance(raw, dict) else ()):
+            if h not in known:
+                known[h] = group_of(h) == '摘要附言' and h not in ('提示说明', '补全说明')
+            if known[h]:
+                parts.append(v)
+    out = []
+    for t in parts + [x.get('tx_type'), x.get('channel')]:
+        t = str(t or '').strip()
+        if t and t not in ('-', '--', 'nan', 'None') and not any(t in o for o in out):
+            out.append(t)
+    return ' '.join(out)
 
 
 def load_group(lib, group, index=None, load=None):
@@ -129,7 +153,7 @@ def filter_records(recs, own='', date_from='', date_to='', direction='', text=''
             continue
         if tag == SEEN and not d.get('seen') or tag and tag != SEEN and tag not in d['tags']:
             continue
-        if t and t not in ' '.join((d['counterpart'], d['cp_account'], d['remark'], f"{abs(d['amount']):.2f}",
+        if t and t not in ' '.join((d['counterpart'], d['cp_account'], d['remark'], d.get('memo') or '', f"{abs(d['amount']):.2f}",
                                     d['file'])).lower():
             continue
         out.append(d)

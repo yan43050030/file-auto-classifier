@@ -362,7 +362,7 @@ def finish_book(wb, tables, facts, widths=None):
         if ws.title.startswith((TIDY, CPS)) and ws.freeze_panes:
             ws.freeze_panes = 'A' + ws.freeze_panes.lstrip('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
         if ws.title.startswith(TIDY):
-            screen.to_back(ws)
+            screen.arrange(ws)
     for sname, res in tables or []:
         suffix = '' if len(tables) == 1 else f'-{sname}'
         for t in (TIDY, f'{TIDY}{suffix}'[:31]):
@@ -421,7 +421,7 @@ def _redo_counterparts(wb, titles, res, facts):
 
 TIDY, CPS = '整理后流水', '对手透视'
 MARK = 'FAC本方账号'                          # 写在工作簿自定义属性里:这份已经补过
-_VER = '4'                                    # 1:本方户名、账号、卡号;2:清洗账号后缀、补全、只整理流水表;3:收付、提示;4:微信从分换成元、对手透视跟着重做
+_VER = '5'                                    # 1:本方户名、账号、卡号;2:清洗账号后缀、补全、只整理流水表;3:收付、提示;4:微信从分换成元、对手透视跟着重做;5:要紧的列在前、收红付绿
 
 
 def _ver():
