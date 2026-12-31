@@ -115,6 +115,8 @@ def build_parser():
                    help='一个 Excel 含多人数据时按行拆分,每人一份')
     p.add_argument('--dedup', action='store_true',
                    help='同一人员文件夹内按内容去重(跨单位重复反馈只留一份)')
+    p.add_argument('--mark-batch', action='store_true',
+                   help='新放进归档库的文件名末尾标出是第几批,如「流水_张三_第3批.xlsx」')
     p.add_argument('--defer-big', action='store_true',
                    help='大流水(2 万笔以上)先搁置:这次不整理,记进待整理清单,以后用 --tidy-pending 整理')
     p.add_argument('--no-kick-dups', action='store_true',
@@ -316,7 +318,7 @@ def main(argv=None):
         keys = {it['key'] for it in scan['items'] if it['on'] and not it.get('info')} - {'claim'}
         if args.with_dup:
             keys |= {it['key'] for it in scan['items'] if it['key'] == 'dup' and it['n']}
-        ahead, pl = keys & {'loose', 'regroup', 'sync', 'dup'}, None
+        ahead, pl = keys & tidyup.AHEAD, None
         want = any(it['key'] == 'claim' and it['n'] for it in scan['items'])
         if want and not args.with_claim:
             print('  (「重新识别 / 认领」加 --with-claim 才做;和 --dry-run 一起用只列清单)')
@@ -435,7 +437,7 @@ def main(argv=None):
         auto_claim=not args.no_auto_claim,
         unit_mode=args.unit_mode,
         content_match=args.content_match, split_excel=args.split_excel,
-        dedup=args.dedup, kick_dups=not args.no_kick_dups, defer_big=args.defer_big,
+        dedup=args.dedup, kick_dups=not args.no_kick_dups, defer_big=args.defer_big, batch_mark=args.mark_batch,
         auto_pw_txt=args.auto_pw_txt and not args.no_auto_pw_txt, pw_files=args.pw_file,
         delete_ok=args.delete_ok,
         intelligent=not args.no_smart,

@@ -128,7 +128,7 @@ def test_groups_saved_renamed_and_dropped(lib):
     assert FB._find_folder(root, '王小芳_110101198501010021') == '重点_王小芳_110101198501010021'
     FB.drop_group(root, '一家/人')
     assert [g['name'] for g in FB.load_groups(root)] == ['改名'] and not os.path.exists(lib / '流水总表_一家_人.xlsx')
-    (lib / FB.GROUPS).write_text('坏了', encoding='utf-8')
+    (lib / '软件记录' / FB.GROUPS).write_text('坏了', encoding='utf-8')
     assert FB.load_groups(root) == []
 
 

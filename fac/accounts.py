@@ -864,9 +864,10 @@ def build(person_dir, summary=True, tidy=False, flow_sub='银行流水', log=pri
 
 def _ledger_moved(person_dir, old, new):
     """归档库里的流水从 xls / csv 转成了 xlsx:归档记录里记一笔"挪到新位置"。"""
-    from .library import LEDGER_NAME, Library
+    from . import keep
+    from .library import Library
     root = os.path.dirname(os.path.normpath(person_dir))
-    if not os.path.isfile(os.path.join(root, LEDGER_NAME)):
+    if not keep.has_ledger(root):
         return
     try:
         lib = Library(root)
@@ -1041,8 +1042,8 @@ def plan_folder(path):
         sub = os.path.join(path, n)
         if not n.startswith('.') and os.path.isdir(long_path(os.path.join(sub, FLOW_SUB))):
             people.append((sub, FLOW_SUB, True))
-    from .library import LEDGER_NAME
-    if people or os.path.isfile(long_path(os.path.join(path, LEDGER_NAME))):
+    from . import keep
+    if people or keep.has_ledger(path):
         unc = os.path.join(path, UNCLS)
         if flow_files(unc) if os.path.isdir(long_path(unc)) else False:
             people.append((unc, '', False))  # 未分类里的流水:只整理(没认出是谁,不写账户汇总表)
@@ -1882,7 +1883,8 @@ def _is_tidied_path(path):
 
 
 def _pending_file(root):
-    return os.path.join(root, PENDING_NAME)
+    from . import keep
+    return keep.find(root, PENDING_NAME)
 
 
 def load_pending(root):
@@ -1903,6 +1905,7 @@ def load_pending(root):
 
 def _save_pending(root, entries):
     import json
+    from . import keep
     f = _pending_file(root)
     if not entries:
         try:
@@ -1910,6 +1913,7 @@ def _save_pending(root, entries):
         except OSError:
             pass
         return
+    f = keep.dest(root, PENDING_NAME)
     rows = [{k: v for k, v in e.items() if k != 'path'} for e in entries]
     tmp = f + '.tmp'
     with open(long_path(tmp), 'w', encoding='utf-8') as fp:

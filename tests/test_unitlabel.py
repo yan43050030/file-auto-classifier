@@ -85,11 +85,11 @@ def test_old_names_are_fixed_and_undone(tmp_path):
     assert [k for k, v in ren.items() if not v['on']] == [f'【车管所】车辆_张三_{ZS}.txt']
     res = tidyup.run(str(lib), set(), the_plan=pl, only={x['rel'] for x in pl['items'] if x['on']}, log=Q, workers=1)
     assert res['moved'] == 2 and not res['failed']
-    left = [str(p.relative_to(lib)) for p in lib.rglob('*') if p.is_file() and not p.relative_to(lib).parts[0].startswith('原文件备份')]
+    left = [str(p.relative_to(lib)) for p in lib.rglob('*') if p.is_file() and not p.relative_to(lib).parts[0].startswith('软件记录')]
     assert sorted(os.path.basename(x) for x in left if '【' in x) == [f'【张某案协查反馈】重点_张三_{ZS}.txt', f'【车管所】车辆_张三_{ZS}.txt'], left
     assert all((lib / s['path']).is_file() for s in Library(str(lib)).current_files().values())
-    assert (lib / '文件名对照表.xlsx').read_bytes() != b'old'
+    assert (lib / '软件记录' / '文件名对照表.xlsx').read_bytes() != b'old'
     assert not [x for x in tidyup.plan(str(lib), log=Q, everything=True)['items'] if x.get('newname') and x['on']]
     tidyup.undo(str(lib), log=Q)
-    assert before <= {str(p.relative_to(lib)) for p in lib.rglob('*') if p.is_file()}
-    assert (lib / '文件名对照表.xlsx').read_bytes() == b'old'
+    assert before - {LEDGER_NAME, '文件名对照表.xlsx'} <= {str(p.relative_to(lib)) for p in lib.rglob('*') if p.is_file()}
+    assert (lib / '软件记录' / '文件名对照表.xlsx').read_bytes() == b'old'

@@ -63,7 +63,7 @@ def test_pipeline_short_names_and_no_duplicate_on_reimport(tmp_path):
     person = out / f'张三_{ID}'
     assert sorted(os.listdir(person / '其他数据')) == [f'保险信息_张三_{ID}.xlsx']
     assert sorted(os.listdir(person / '银行流水')) == [f'【工商银行】工商银行账户信息_张三_{ID}.xlsx']
-    assert (out / '文件名对照表.xlsx').exists()
+    assert (out / '软件记录' / '文件名对照表.xlsx').exists()
     # 重新导入:开着精简、关掉精简,都不会再放一份
     assert _run(batch, out, short_names=True)['reimport_skipped'] == 2
     assert _run(batch, out, short_names=False)['reimport_skipped'] == 2

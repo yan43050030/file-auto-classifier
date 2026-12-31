@@ -10,10 +10,11 @@ import json
 import os
 import re
 
+from . import keep
 from .util import long_path
 
 MARKER = '就地整理.json'
-_SKIP = ('.', '~$', '原文件备份_', '案件数据包')
+_SKIP = ('.', '~$', '原文件备份_', '案件数据包', keep.DIR)
 _assume = set()                       # 还没写标记、这次先按就地整理看的(体检时用)
 
 
@@ -37,24 +38,39 @@ class assume:
 
 
 def in_place(root):
-    from .library import LEDGER_NAME
-    if os.path.isfile(long_path(os.path.join(root, LEDGER_NAME))):
+    if keep.has_ledger(root):
         return False
-    return _norm(root) in _assume or os.path.isfile(long_path(os.path.join(root, MARKER)))
+    return _norm(root) in _assume or keep.has(root, MARKER)
 
 
 def is_root(root):
     """归档库,或就地整理的文件夹。"""
-    from .library import LEDGER_NAME
-    return os.path.isfile(long_path(os.path.join(root, LEDGER_NAME))) or in_place(root)
+    return keep.has_ledger(root) or in_place(root)
 
 
 def mark(root):
-    path = os.path.join(root, MARKER)
-    if not os.path.isfile(long_path(path)):
-        with open(long_path(path), 'w', encoding='utf-8') as fp:
+    if not keep.has(root, MARKER):
+        with open(long_path(keep.dest(root, MARKER)), 'w', encoding='utf-8') as fp:
             json.dump({'说明': '文件自动分类工具:这个文件夹按你自己的分法就地整理,不搬动、不改名。删掉这个文件不影响材料。', 'format': 1},
                       fp, ensure_ascii=False)
+
+
+def own_dirs(root):
+    """归档库最外层你自己建的文件夹:归档记录里没有登记,里面也不是「银行流水 / 其他数据」这种放法。哪里都不搬动它们。"""
+    from .doctype import CAT_FLOW, CAT_OTHER
+    from .emptyfile import BUCKET_EMPTY
+    from .library import SPECIAL_FOLDERS, Library
+    if in_place(root):
+        return []
+    tops = {os.path.normcase(st['path'].replace('\\', '/').split('/')[0]) for st in Library(root).current_files().values()}
+    out = []
+    for n in _subs(root):
+        p = os.path.join(root, n)
+        if n in SPECIAL_FOLDERS or os.path.normcase(n) in tops or \
+                any(os.path.isdir(long_path(os.path.join(p, c))) for c in (CAT_FLOW, CAT_OTHER, BUCKET_EMPTY)):
+            continue
+        out.append(p)
+    return out
 
 
 def _is_tool(name):

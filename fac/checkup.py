@@ -12,7 +12,9 @@
   stale     账户汇总表过期(银行流水文件夹里的文件和汇总表对不上)
   unc_tidy  「未分类」里的表格还没清洗
   claim     「未分类」里的表格可以按开户信息 / 卡号认领(界面先列清单再移动)
-  loose     直接放在归档库根目录的文件 / 文件夹(手动放进来的新材料):按人归档进去
+  putback   你自己建的文件夹被旧版拆开过:放回原样(见 putback.py)
+  loose     直接放在归档库根目录的文件(手动放进来的新材料):按人归档进去
+  own       你自己建的文件夹:默认不动,勾了才按人归档
   extract   人员信息表还没有,或比归档库里的表格旧
   pw        密码本放在归档库里
 
@@ -21,56 +23,35 @@
 
 import os
 
-from . import layout
+from . import keep, layout
 from .accounts import (FLOW_SUB, BOOK_PREFIX, SUMMARY_PREFIX, UNCLS, _is_tidied_path, flow_files, load_pending,
                        plan_folder)
-from .library import LEDGER_NAME, Library
+from .library import Library
 from .util import long_path
 
-KEYS = ('loose', 'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'dup', 'unc_tidy', 'extract', 'package', 'claim')
+KEYS = ('putback', 'loose', 'own', 'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'dup', 'unc_tidy', 'extract', 'package', 'claim')
 DEFAULT_ON = {'loose', 'regroup', 'sync', 'pending', 'untidied', 'pivot', 'stale', 'unc_tidy', 'extract', 'package'}
 # 认领要先看清单,默认不勾
-LOOSE_DIR = '手动放入的材料'
+from .putback import LOOSE_DIR  # noqa: E402
 
 
 def _loose_items(root):
-    """归档库根目录下手动放进来的东西:不是本软件生成的文件,也不是人员文件夹 / 特殊文件夹。"""
-    from .doctype import CAT_FLOW, CAT_OTHER
-    from .emptyfile import BUCKET_EMPTY
-    from .library import _TOOL_FILES, SPECIAL_FOLDERS
-    tops = set()
-    try:
-        for st in Library(root).current_files().values():
-            tops.add(os.path.normcase(st['path'].replace('\\', '/').split('/')[0]))
-    except Exception:
-        pass
-    out = []
+    """直接放在归档库最外层的单个文件(不是本软件生成的)。你自己建的文件夹不算,见 layout.own_dirs。"""
+    from .library import _TOOL_FILES
     try:
         names = sorted(os.listdir(long_path(root)))
     except OSError:
-        return out
-    for n in names:
-        p = os.path.join(root, n)
-        if n.startswith(('.', '~$', '原文件备份', '案件数据包')) or n in ('Thumbs.db', 'desktop.ini'):
-            continue
-        if os.path.isdir(long_path(p)):
-            if n in SPECIAL_FOLDERS or os.path.normcase(n) in tops:
-                continue
-            if any(os.path.isdir(long_path(os.path.join(p, c))) for c in (CAT_FLOW, CAT_OTHER, BUCKET_EMPTY)):
-                continue
-            try:
-                if not any(True for _ in os.scandir(long_path(p))):
-                    continue
-            except OSError:
-                continue
-            out.append(p)
-        elif n != LEDGER_NAME and not n.startswith(_TOOL_FILES) and not n.endswith('.tmp'):
-            out.append(p)
-    return out
+        return []
+    return [os.path.join(root, n) for n in names
+            if not n.startswith(('.', '~$', *_TOOL_FILES)) and n not in ('Thumbs.db', 'desktop.ini', *keep.NAMES)
+            and not n.endswith('.tmp') and os.path.isfile(long_path(os.path.join(root, n)))]
 
 
 def _ledger_root(path):
     path = os.path.normpath(path)
+    up = os.path.dirname(path)
+    if layout.in_place(path) or (keep.has_ledger(up) and path in layout.own_dirs(up)):
+        return path if layout.is_root(path) else ''       # 归档库里你自己建的文件夹:单独选它就按你的分法就地整理
     for d in (path, os.path.dirname(path), os.path.dirname(os.path.dirname(path))):
         if d and layout.is_root(d):
             return d
@@ -125,13 +106,14 @@ def will_write(scan, keys):
     """按勾选处理会改写哪些已有的文件(改写前要存一份)。"""
     root, files = scan['root'], scan['files']
     out = [f for k in ('pending', 'untidied', 'pivot', 'unc_tidy') if k in keys for f in files.get(k) or []]
+    out += [p for p in (keep.find(root, n) for n in keep.NAMES if n not in (keep.LEDGER, layout.MARKER)) if os.path.isfile(long_path(p))]
     for d in [root] + [layout.flow_dir(p) for p in scan.get('persons') or []]:
         try:
             names = os.listdir(long_path(d))
         except OSError:
             continue
         out += [os.path.join(d, n) for n in names if n.endswith(('.xlsx', '.json')) and
-                (n.startswith((SUMMARY_PREFIX, BOOK_PREFIX)) or (d == root and layout._is_tool(n) and n != layout.MARKER))]
+                (n.startswith((SUMMARY_PREFIX, BOOK_PREFIX)) or (d == root and layout._is_tool(n) and n not in keep.NAMES))]
     return out
 
 
@@ -211,7 +193,13 @@ def _inspect(path, pw_path=''):
     else:
         missing = 0
     files['sync'] = missing
-    files['loose'] = _loose_items(root) if root == path and not mine else []
+    top = root == path and not mine
+    files['loose'] = _loose_items(root) if top else []
+    files['own'] = layout.own_dirs(root) if top else []
+    from . import putback
+    back = putback.plan(root) if top else {'tops': []}
+    flat = putback.flattened(root) if back['tops'] else []
+    files['putback'] = back['tops']
     from . import info_extract
     from . import export_pkg, tidyup
     old = root == path and not mine and tidyup.is_old(root)
@@ -237,12 +225,23 @@ def _inspect(path, pw_path=''):
 
     def add(key, n, title, detail, ok=''):
         out.append({'key': key, 'n': n, 'title': title, 'detail': detail if n else ok,
-                    'on': bool(n) and key in DEFAULT_ON})
+                    'on': bool(n) and key in DEFAULT_ON, 'quiet': key == 'own'})
+    add('putback', len(back['tops']), '你自己建的文件夹被旧版拆开过,放回原样',
+        '以前的版本整理时把它们当成新材料归到了别处:' + '、'.join(back['tops'][:4]) + (' 等' if len(back['tops']) > 4 else '')
+        + '。勾上就按原来的结构和文件名放回最外层,当时归到别处的那几份收进备份;做完可以退回'
+        + (f'。另有 {len(flat)} 份可能是从你在人员文件夹里建的子文件夹挪出来的,原来的子文件夹没有记录,不会动:' + '、'.join(flat[:5])
+           + (' 等,全部见日志' if len(flat) > 5 else '') if flat else ''),
+        '没有被拆开过的')
+    ow = files['own']
     lz = files['loose']
-    add('loose', len(lz), '归档库里有手动放进来的新材料',
+    add('loose', len(lz), '归档库最外层有直接放进来的文件',
         '直接放在归档库根目录的:' + '、'.join(os.path.basename(x) for x in lz[:4]) + (' 等' if len(lz) > 4 else '')
-        + '。按人归档进去(压缩包会解压),银行流水接着清洗;原件先备份在「原文件备份_时间」',
+        + '。按人归档进去(压缩包会解压),银行流水接着清洗;原件先备份在「软件记录」里的「原文件备份_时间」',
         '归档库根目录没有手动放进来的文件')
+    add('own', len(ow), '你自己建的文件夹(默认不动)',
+        '、'.join(os.path.basename(x) for x in ow[:4]) + (' 等' if len(ow) > 4 else '')
+        + '。不勾就原样不动。勾上才会把里面的文件拆开、按人归档。只想清洗里面的流水:在上面单独选这个文件夹,会按你的分法就地整理',
+        '没有')
     rg = files['regroup']
     units = sorted({m['unit'] for m in rg if m['unit']})
     add('regroup', len(rg), '人员文件夹按压缩包 / 单位分了子文件夹,改成按资料类型分',
@@ -315,7 +314,7 @@ def _inspect(path, pw_path=''):
             out.append({'key': 'pw', 'n': 1, 'title': '密码本放在归档库里', 'detail': risk, 'on': False,
                         'info': True})
     return {'kind': 'folder' if mine else 'library', 'root': root, 'only_person': root != path, 'people': len(persons), 'persons': persons,
-            'old': old, 'items': out, 'files': files, 'todo': sum(1 for it in out if it['n'] and not it.get('info'))}
+            'old': old, 'items': out, 'files': files, 'todo': sum(1 for it in out if it['n'] and not it.get('info') and not it.get('quiet'))}
 
 
 def _ledger_dups(root, only, skip):
@@ -324,7 +323,7 @@ def _ledger_dups(root, only, skip):
     from .kickdup import HOW_FMT, HOW_SAME, _in_copy_dir
     from .library import parse_folder
     from .samecontent import no_data, same_source
-    if not os.path.isfile(os.path.join(root, LEDGER_NAME)):
+    if not keep.has_ledger(root):
         return []
     seen, out = {}, []
     skip = {os.path.normcase(x) for x in skip}
@@ -403,7 +402,7 @@ def _person_of(root, f):
 
 
 def _archive_loose(root, items, make_opts, log, progress, cancel):
-    """根目录手动放进来的东西:先挪进「手动放入的材料」,当作材料归档进归档库;原件备份挪到根目录。"""
+    """根目录手动放进来的东西:先挪进「手动放入的材料」,当作材料归档进归档库;原件备份挪到归档库的「软件记录」。"""
     import datetime
     import shutil
     from .pipeline import BACKUP_PREFIX, JobOptions, run_job
@@ -426,13 +425,24 @@ def _archive_loose(root, items, make_opts, log, progress, cancel):
     log(f'\n手动放进来的 {len(items)} 项,按人归档进去...')
     run_job(opts, log, progress or (lambda *a: None), lambda *a: None, cancel_event=cancel,
             done_cb=lambda s: got.update(s))
-    # 备份挪到根目录,「手动放入的材料」搬空了就删掉
-    stamp = f'{datetime.datetime.now():%Y%m%d_%H%M%S}'
-    for b in got.get('backups') or []:
+    # 备份挪到「软件记录」;没轮到处理的搬回原处,解压过的压缩包收进备份
+    bk = os.path.join(keep.folder(root), f'{BACKUP_PREFIX}归档前_{datetime.datetime.now():%Y%m%d_%H%M%S}')
+    for b in got.get('backups') or keep.backups(stage):
         if os.path.isdir(long_path(b)):
-            dst = unique_path(root, BACKUP_PREFIX + stamp)
-            shutil.move(long_path(b), long_path(dst))
-            got['backups'] = [dst]
+            bk = unique_path(os.path.dirname(bk), os.path.basename(bk))
+            shutil.move(long_path(b), long_path(bk))
+            got['backups'] = [bk]
+    undone = got.get('cancelled') or not got
+    for r, dirs, files in os.walk(long_path(stage)):
+        dirs[:] = [d for d in dirs if d != keep.DIR]
+        for f in files:
+            rel = os.path.relpath(os.path.join(r, f), long_path(stage))
+            dst = os.path.join(root if undone else bk, rel)
+            try:
+                os.makedirs(long_path(os.path.dirname(dst)), exist_ok=True)
+                shutil.move(os.path.join(r, f), long_path(unique_path(os.path.dirname(dst), os.path.basename(dst))))
+            except OSError as e:
+                log(f'  [提示] {rel} 留在了「{os.path.basename(stage)}」:{e}')
     try:
         for r, _d, _f in sorted(os.walk(long_path(stage)), key=lambda x: -len(x[0])):
             if not os.listdir(r):
@@ -444,11 +454,12 @@ def _archive_loose(root, items, make_opts, log, progress, cancel):
 
 def run(scan, keys, summary=True, log=print, progress=None, cancel=None, monitor=None, workers=None,
         make_opts=None):
-    """按勾选处理,日志另存一份在归档库「分类日志_体检_时间.txt」(卡住、出错时能看到做到哪一步)。"""
+    """按勾选处理,日志另存一份在归档库的「软件记录/日志」(卡住、出错时能看到做到哪一步)。"""
     import datetime
     import time
-    path = os.path.join(scan['root'], f'分类日志_体检_{datetime.datetime.now():%Y%m%d_%H%M%S}.txt')
+    keep.settle(scan['root'], log)
     try:
+        path = keep.log_path(scan['root'], f'分类日志_体检_{datetime.datetime.now():%Y%m%d_%H%M%S}.txt')
         fh = open(long_path(path), 'w', encoding='utf-8')
     except OSError:
         fh = None
@@ -481,8 +492,9 @@ def _run(scan, keys, summary=True, log=print, progress=None, cancel=None, monito
     files = scan['files']
     res = {'kind': 'checkup', 'summaries': [], 'tidied': 0, 'no_flow': [], 'failed': [], 'cancelled': False,
            'skipped': [], 'synced': None, 'people': 0, 'loose': None, 'info': None}
-    if 'loose' in keys and files.get('loose'):
-        res['loose'] = _archive_loose(root, files['loose'], make_opts, log, progress, cancel)
+    todo = [x for k in ('loose', 'own') if k in keys for x in files.get(k) or []]
+    if todo:
+        res['loose'] = _archive_loose(root, todo, make_opts, log, progress, cancel)
         if res['loose'].get('cancelled'):
             res['cancelled'] = True
             return res

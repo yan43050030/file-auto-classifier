@@ -117,7 +117,7 @@ def test_all_features_through_main_window(app, tmp_path, monkeypatch):
     check('文件名含流水 → 张三/银行流水 + 精简名「信息_姓名」,压缩包名「单位A」不写进文件名',
           '银行流水_张三.txt' in os.listdir(os.path.join(out, '张三', '银行流水')))
     check('反馈核对表 xlsx', os.path.exists(os.path.join(out, '反馈核对表.xlsx')))
-    check('日志文件写入输出目录', any(f.startswith('分类日志_') for f in os.listdir(out)))
+    check('日志文件写入输出目录', any(f.startswith('分类日志_') for f in os.listdir(os.path.join(out, '软件记录', '日志'))))
     check('界面日志有内容', '分类完成' in w.log.toPlainText())
 
     # ---------- 文件整理 ----------

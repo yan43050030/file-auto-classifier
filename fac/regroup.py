@@ -13,7 +13,8 @@ import shutil
 
 from .doctype import CAT_FLOW, CAT_OTHER, detect_category
 from .emptyfile import BUCKET_EMPTY
-from .library import LEDGER_NAME, SPECIAL_FOLDERS, Library
+from . import keep
+from .library import SPECIAL_FOLDERS, Library
 from .util import long_path, unique_path
 
 KEEP = {CAT_FLOW, CAT_OTHER, BUCKET_EMPTY, '重复副本'}
@@ -50,6 +51,12 @@ def _named(fname, unit):
 def plan(root, persons=None):
     """返回要挪的文件:[{'src', 'dest_dir', 'name', 'person', 'unit'}]。"""
     moves = []
+    from .tidyup import _hand_moved
+    lib = Library(root)
+    hand = _hand_moved(lib)                # 只动软件自己放的;你建的子文件夹、你挪过的都不动
+    ours = {os.path.normcase(os.path.normpath(st['path'])) for rid, st in lib.current_files().items() if not st['gone'] and rid not in hand}
+    if not ours:
+        return []
     for pdir in persons or _person_dirs(root):
         try:
             entries = sorted(os.listdir(long_path(pdir)))
@@ -79,12 +86,12 @@ def plan(root, persons=None):
                 cat = detect_category(p, n, '')
                 moves.append({'src': p, 'dest_dir': os.path.join(pdir, cat), 'unit': '', 'person': pdir,
                               'name': n})
-    return moves
+    return [m for m in moves if os.path.normcase(os.path.relpath(m['src'], long_path(root) if m['src'].startswith('\\\\?\\') else root)) in ours]
 
 
 def apply(root, moves, log=print):
     """按 plan 挪文件、更新归档记录、删掉挪空的单位子文件夹。返回 (挪了几个, 涉及的人员文件夹)。"""
-    lib = Library(root) if os.path.isfile(long_path(os.path.join(root, LEDGER_NAME))) else None
+    lib = Library(root) if keep.has_ledger(root) else None
     by_path = {}
     if lib is not None:
         for rid, st in lib.current_files().items():

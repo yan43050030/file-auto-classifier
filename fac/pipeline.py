@@ -21,9 +21,10 @@ from .intelligent import detect_names, build_name_id_map, IntelligentMatcher
 from .company import build_company_map, CompanyMatcher, known_names_from_files
 from .emptyfile import empty_reason, BUCKET_EMPTY, DEFAULT_MAX_KB
 from .doctype import detect_category, is_bank_related, is_bank_flow, is_pboc, CAT_FLOW
-from .library import Library, SPECIAL_FOLDERS, LEDGER_NAME, OVER_DIR, parse_folder
+from .library import Library, SPECIAL_FOLDERS, OVER_DIR, parse_folder
 from .naming import shorten_name, shorten_unit, with_date
 from . import extract as ex
+from . import keep
 from .report import write_matrix_report, write_name_map
 
 _RULE_CN = {
@@ -52,7 +53,7 @@ class JobOptions:
                  empty_max_kb=DEFAULT_MAX_KB, short_names=False,
                  account_summary=False, tidy_flows=False, lib_roster=False,
                  extract_info=False, case_package=False, auto_claim=False, kick_dups=False,
-                 defer_big=False):
+                 defer_big=False, batch_mark=False):
         self.inputs = list(inputs)
         self.out_dir = out_dir
         self.roster = roster
@@ -64,6 +65,7 @@ class JobOptions:
         self.split_excel = split_excel
         self.dedup = dedup
         self.kick_dups = kick_dups      # 重复的踢出去(见 kickdup)
+        self.batch_mark = batch_mark    # 新放进来的文件名末尾标「_第3批」
         self.defer_big = defer_big      # 大流水先搁置:不整理,记进待整理清单
         self.auto_pw_txt = auto_pw_txt
         self.pw_files = list(pw_files or [])
@@ -104,7 +106,7 @@ class JobOptions:
 
 class PlanItem:
     __slots__ = ('src', 'fname', 'unit', 'action', 'targets', 'persons', 'via',
-                 'empty', 'category', 'new_name', 'auto_targets', 'doubt', 'by_subject')
+                 'empty', 'category', 'new_name', 'hand_name', 'auto_targets', 'doubt', 'by_subject')
 
     def __init__(self, src, fname, unit, action, targets, persons=None, via=''):
         self.src = src            # 临时目录里的文件路径
@@ -117,6 +119,7 @@ class PlanItem:
         self.empty = ''           # 非空 = 疑似空值的原因(放入 目标/疑似空值/)
         self.category = ''        # 资料类型(银行流水/其他数据),unit_mode=category 时用
         self.new_name = ''        # 精简后的文件名(预览显示用;实际以存放时为准)
+        self.hand_name = ''       # 预览里手改的文件名
         self.auto_targets = []    # 预览手改之前的自动分类结果(防重复导入用)
         self.by_subject = False   # 拆分时按表里写的姓名 / 证号拆(不是按名单)
         self.doubt = ''           # 非空 = 需要核对的原因(不是靠名单 / 证号直接认出来的)
@@ -136,7 +139,7 @@ class PlanItem:
         return self.via
 
 
-BACKUP_PREFIX = '原文件备份_'
+BACKUP_PREFIX = keep.BACKUP_PREFIX
 _JUNK_FILES = {'thumbs.db', 'desktop.ini', '.ds_store'}
 
 
@@ -179,12 +182,12 @@ def _unit_from_path(parts, root_name):
 
 def _skip_dir(path, name, out_abs):
     """遍历输入文件夹时跳过:输出目录 / 归档库、原文件备份、临时目录、流水整理版 / 流水原件。"""
-    if name.startswith(('.', BACKUP_PREFIX, '案件数据包')) or name in ('流水整理版', '流水原件'):
+    if name.startswith(('.', BACKUP_PREFIX, '案件数据包')) or name in ('流水整理版', '流水原件', keep.DIR):
         return True
     ap = os.path.normcase(os.path.abspath(path))
     if out_abs and (ap == out_abs or ap.startswith(out_abs + os.sep)):
         return True
-    return os.path.isfile(os.path.join(path, LEDGER_NAME))
+    return keep.has_ledger(path)
 
 
 class Inputs:
@@ -207,10 +210,12 @@ def _collect_inputs(inputs, auto_pw_txt, log, out_dir=None):
     for p in inputs:
         if os.path.isdir(p):
             root_abs = os.path.abspath(p)
-            if os.path.isfile(os.path.join(p, LEDGER_NAME)):
+            if keep.has_ledger(p):
                 log(f'  [提示] {p} 是归档库(分类结果),不能当输入,已跳过。')
                 continue
             root_name = os.path.basename(root_abs)
+            if root_name.startswith('手动放入的材料'):
+                root_name = ''               # 整理时的临时文件夹,不是人名也不是来源
             from . import layout
             tool_top = layout._is_tool if layout.in_place(p) else (lambda _f: False)     # 就地整理时生成的表不是材料
             # 输入本身在归档库里(体检时手动放进来的材料):下面的子文件夹不能按「输出目录」跳过
@@ -282,10 +287,15 @@ def _collect_inputs(inputs, auto_pw_txt, log, out_dir=None):
     return res
 
 
+def _backup_dir(root, stamp):
+    keep.settle(root)
+    return os.path.join(root, keep.DIR, BACKUP_PREFIX + stamp)
+
+
 def _backup_original(src, root, bk_dirs, stamp):
-    """散放的原文件先在「所选文件夹/原文件备份_时间/原相对路径」留一份:
+    """散放的原文件先在「所选文件夹/软件记录/原文件备份_时间/原相对路径」留一份:
     同一磁盘用硬链接(不占空间、瞬间完成),不行再复制。返回备份路径,失败返回 None。"""
-    bk_root = bk_dirs.setdefault(root, os.path.join(root, BACKUP_PREFIX + stamp))
+    bk_root = bk_dirs.setdefault(root, _backup_dir(root, stamp))
     rel = os.path.relpath(os.path.abspath(src), root)
     if rel.startswith('..'):
         rel = os.path.basename(src)
@@ -337,12 +347,10 @@ def run_job(opts: JobOptions, log, progress, ask_password,
     empty_matrix = summary['empty_matrix']
 
     os.makedirs(opts.out_dir, exist_ok=True)
-    log_path = os.path.join(
-        opts.out_dir,
-        f'分类日志_{datetime.datetime.now():%Y%m%d_%H%M%S}.txt')
+    keep.settle(opts.out_dir, log)
     log_fp = None
     try:
-        log_fp = open(log_path, 'a', encoding='utf-8')
+        log_fp = open(keep.log_path(opts.out_dir, f'分类日志_{datetime.datetime.now():%Y%m%d_%H%M%S}.txt'), 'a', encoding='utf-8')
     except Exception:
         pass
 
@@ -364,6 +372,8 @@ def run_job(opts: JobOptions, log, progress, ask_password,
     flow_touched = set()  # 本次放入了银行流水的人员 / 企业文件夹(之后重做账户汇总)
     # 归档库:输出目录里已有的人员/企业文件夹 + 历次归档记录(支持反复导入新反馈)
     lib = Library(opts.out_dir, log=tee)
+    from . import batch
+    lib.batch = batch.following(lib)
     new_lib = [not lib.current_files()]                 # 新建的归档库:记下是按哪一版规则归的
 
     kicker = None
@@ -372,7 +382,10 @@ def run_job(opts: JobOptions, log, progress, ask_password,
         kicker = Kicker(lib, opts.out_dir, tee)
     label_of = {}        # 文件 → 文件名前面加的【单位】(压缩包名不像来源单位时看里面的文件夹,都不像就不加)
 
-    def place(src, fname, unit, folder, move, sub='', category='', auto=''):
+    def marked(name):
+        return batch.mark(name, lib.batch) if opts.batch_mark else name
+
+    def place(src, fname, unit, folder, move, sub='', category='', auto='', hand=''):
         """把 src 放入 out/folder[/…],按 unit_mode 组织。返回是否实际放入。
 
         unit_mode=category:  人员/企业/【疑似空值|银行流水|其他数据】/【单位】文件名
@@ -436,6 +449,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 return False
             if kick == 'copy':
                 base = os.path.join(base, COPY_DIR)
+        name = hand or marked(name)
         os.makedirs(long_path(base), exist_ok=True)
         # 精简后重名(内容不同,如两批保险信息):先补上原文号块里的日期,再不行加 (1)
         if date and os.path.exists(long_path(os.path.join(base, name))):
@@ -504,7 +518,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             return
         if loose_files:
             tee(f'发现 {len(loose_files)} 个非压缩包文件(含之前已解压、散放的材料),将直接分类'
-                f'(不经过解压);原文件归档前会先在所选文件夹的「{BACKUP_PREFIX}…」里留一份备份。')
+                f'(不经过解压);原文件归档前会先在所选文件夹的「{keep.DIR}」里留一份备份。')
         if not archives:
             tee('未找到压缩包,将仅对直接文件分类。')
 
@@ -877,9 +891,9 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             if opts.unit_mode == 'category' and not item.empty and \
                     not all(t in SPECIAL_FOLDERS for t in item.targets):
                 item.category = detect_category(item.src, item.fname, item.unit)
-            if opts.short_names and item.targets:
-                item.new_name = _target_name(item.fname, item.unit,
-                                             item.targets[0], opts, label_of.get(item.src, item.unit))[0]
+            if (opts.short_names or opts.batch_mark) and item.targets:
+                item.new_name = marked(_target_name(item.fname, item.unit,
+                                                    item.targets[0], opts, label_of.get(item.src, item.unit))[0])
 
         # ---- 4. 预览确认(试运行) ----
         if opts.preview and confirm_cb is not None:
@@ -920,7 +934,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                     for j, t in enumerate(item.targets if item.action != 'split' else []):
                         place(item.src, item.fname, item.unit, t, move=False,
                               sub=BUCKET_EMPTY if item.empty else '', category=item.category,
-                              auto=autos[min(j, len(autos) - 1)] if autos else '')
+                              auto=autos[min(j, len(autos) - 1)] if autos else '', hand=item.hand_name)
                     summary['files'] += 1
                     continue
                 if item.action == 'split':
@@ -933,7 +947,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                         place(item.src, item.fname, item.unit, t, move=last,
                               sub=sub, category=item.category,
                               auto=autos[j] if j < len(autos) else
-                              (autos[0] if autos else ''))
+                              (autos[0] if autos else ''), hand=item.hand_name)
                 summary['files'] += 1
                 if bk and os.path.exists(long_path(item.src)):
                     # 已导入过 / 去重跳过的:原处那份也收进备份(备份里已有),原文件夹才清爽
@@ -948,7 +962,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             # 系统/临时文件(Thumbs.db 等)也收进备份,免得原文件夹删不空
             leftovers = got.pre_extracted + [(f, r) for f, r in got.junk if r in bk_dirs]
             for arc, root in leftovers:
-                bk_root = bk_dirs.setdefault(root, os.path.join(root, BACKUP_PREFIX + stamp))
+                bk_root = bk_dirs.setdefault(root, _backup_dir(root, stamp))
                 dst = os.path.join(bk_root, os.path.relpath(arc, root))
                 try:
                     os.makedirs(long_path(os.path.dirname(dst)), exist_ok=True)
@@ -973,6 +987,9 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 os.path.isdir(long_path(os.path.join(opts.out_dir, '未分类'))):
             ck()
             _auto_claim(opts, tee, stats, summary, flow_touched)
+
+        if summary['files'] > summary['reimport_skipped']:
+            summary['batch'] = lib.batch
 
         # ---- 6. 汇总 + 反馈核对表 ----
         new = summary['files'] - summary['reimport_skipped']
