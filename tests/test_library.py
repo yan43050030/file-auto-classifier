@@ -138,7 +138,7 @@ def test_name_only_folder_upgraded_when_id_arrives(tmp_path):
     assert not (out / '张三').exists()                       # 升级改名,没有分家
     person = out / f'张三_{ID}'
     assert len(os.listdir(person / '银行流水')) == 2
-    ledger = (out / LEDGER_NAME).read_text(encoding='utf-8')
+    ledger = (out / '软件记录' / LEDGER_NAME).read_text(encoding='utf-8')
     assert '"rename"' in ledger
     wb = openpyxl.load_workbook(out / '反馈核对表.xlsx')
     names = [r[0].value for r in wb.active.iter_rows()]
@@ -263,13 +263,13 @@ def test_user_scenario_batches_marks_and_full_reimport(tmp_path):
                   '第2批_建设银行.zip': {f'{n}_交易明细.xlsx': flow(n, 500) for n in people[:3]}},
                  out, roster)
     assert r3['reimport_skipped'] == r3['files'] == 18      # 全部识别为已导入
-    folders = sorted(p.name for p in out.iterdir() if p.is_dir())
+    folders = sorted(p.name for p in out.iterdir() if p.is_dir() and p.name != '软件记录')
     assert len(folders) == 5 and f'赵六_{ids["赵六"]}_重点人员' in folders   # 没有分家
     assert sorted(p.name for p in (out / f'赵六_{ids["赵六"]}_重点人员').rglob('*.txt')) == \
         ['赵六_人口和户籍信息.txt', '赵六_铁路总公司票面信息.txt']
     for p, t in snapshot.items():                            # 标记过的文件一个没动
         assert p.exists() and p.stat().st_mtime == t, p
-    material = [p for p in out.rglob('*.xlsx') if p.parent != out]
+    material = [p for p in out.rglob('*.xlsx') if p.parent.name not in ('软件记录', out.name)]
     assert len(material) == 5 + 3                            # 流水 8 个,没有多出副本
     # 你挪动/改名的文件已同步进记录:对照表里是现在的位置
     st = Library(str(out)).current_files()
@@ -382,7 +382,7 @@ def test_ledger_records_who_for_case_intel(tmp_path):
     run({'税务.zip': {f'某某科技有限公司_{co}_纳税信息.txt': '纳税' * 9,
                       '张三_户籍.txt': '户籍' * 9,
                       '无关回执.txt': '回执' * 9}}, out, f'张三,{ID}')
-    recs = [_json.loads(x) for x in (out / LEDGER_NAME).read_text(encoding='utf-8').splitlines()]
+    recs = [_json.loads(x) for x in (out / '软件记录' / LEDGER_NAME).read_text(encoding='utf-8').splitlines()]
     by = {r['name']: r for r in recs if r.get('type') == 'file'}
     assert by['张三_户籍.txt']['kind'] == 'person'
     assert by['张三_户籍.txt']['who_name'] == '张三' and by['张三_户籍.txt']['who_code'] == ID

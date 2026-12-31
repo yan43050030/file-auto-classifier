@@ -236,7 +236,7 @@ class TasksMixin:
         else:
             who = f'只看 {os.path.basename(scan.get("input", ""))}' \
                 if scan.get('only_person') else f'{scan["people"]} 个人员 / 企业'
-            todo = [it for it in scan['items'] if it['n'] and not it.get('info')]
+            todo = [it for it in scan['items'] if it['n'] and not it.get('info') and not it.get('quiet')]
             self.lbl_fix.setToolTip(scan['root'])
             self.lbl_fix.setText(
                 (f'<b>按你自己的分法就地整理</b>「{_short(scan["root"])}」({self._fix_groups(scan)};不搬动、不改名,原件留底),检查了 '
@@ -244,7 +244,7 @@ class TasksMixin:
                 + f'{len(scan["items"])} 项:'
                 + ('<span style="color:#15803D;"><b>都正常,没有要补做的。</b></span>' if not todo else
                    f'<b style="color:#B45309;">{len(todo)} 项要处理</b>,勾好点「一键处理勾选的」。'))
-            self.btn_fix_run.setEnabled(bool(todo))
+            self.btn_fix_run.setEnabled(any(it['n'] and not it.get('info') for it in scan['items']))
         self.btn_fix_again.setVisible(kind == 'folder' and not scan.get('only_person'))
         from . import tidyup
         b = tidyup.last(d) if kind in ('folder', 'library') else None
@@ -325,7 +325,7 @@ class TasksMixin:
                 lay.insertWidget(lay.count() - 1, row)
                 continue
             else:
-                cb = QCheckBox(f'⚠ {it["title"]}({it["n"]})')
+                cb = QCheckBox(('' if it.get('quiet') else '⚠ ') + f'{it["title"]}({it["n"]})')
                 cb.setChecked(it['on'])
                 cb.setToolTip(it['detail'])
                 cb.setStyleSheet('font-weight:600;color:#92400E;')
@@ -363,7 +363,7 @@ class TasksMixin:
         from . import tidyup
         kw = dict(summary=summ, log=self._log, progress=self._on_progress, cancel=self._cancel, monitor=self._flow_mon,
                   make_opts=lambda inputs, out: self._job_opts(inputs, out))
-        ahead = {'loose', 'regroup', 'sync', 'dup'}
+        ahead = tidyup.AHEAD
 
         def bad(e):
             self._log(f'处理失败: {e}')
@@ -405,7 +405,7 @@ class TasksMixin:
             f'把这个文件夹当作材料归档(不重新解压):\n{d}\n\n'
             f'按人 / 企业归档、清洗银行流水、更新人员信息表,结果并进归档库:\n'
             f'{self.txt_lib.text().strip() or "(自动:所选文件夹里的「分类结果」)"}\n\n'
-            '文件会搬进归档库并按设置改名;搬之前先按原来的文件夹结构备份在「原文件备份_日期」里,'
+            '文件会搬进归档库并按设置改名;搬之前先按原来的文件夹结构备份在「软件记录」里的「原文件备份_日期」,'
             '确认新分的没问题后可手动删除备份。继续?',
             QMessageBox.Yes | QMessageBox.No)
         if r != QMessageBox.Yes:
@@ -575,9 +575,12 @@ class TasksMixin:
         unc = stats.get('未分类', 0)
         rows = [('按人归档', f'{files} 个文件 → {len(people)} 个人员 / 企业文件夹'
                  + (f';{skipped} 个以前导入过,已跳过' if skipped else ''), lib or None)]
+        if summary.get('batch'):
+            rows.append(('这次是第几批', f'第 {summary["batch"]} 批,新放进来的可以单独列出来看;归得不对的,手动换文件夹、改名字',
+                         ('看这一批 / 改…', lambda: self._adjust_open(latest=True))))
         if summary.get('doubts'):
             rows.append(('需要核对', f'<span style="color:#B45309;">{len(summary["doubts"])} 个</span>'
-                         '不是靠名单或证号直接认出的(按文件夹名推测、内容里找到的……),清单在反馈核对表第二页', None))
+                         '不是靠名单或证号直接认出的(按文件夹名推测、内容里找到的……),清单在反馈核对表第二页', ('逐个看 / 改…', lambda: self._adjust_open(latest=True))))
         if summary.get('claimed'):
             rows.append(('从未分类认领', f'{summary["claimed"]} 份原本认不出是谁的,按文件名里的证号、开户信息的'
                          '户名证号、卡号放进了对应的人(同一人的开户信息和各家银行流水在一起)', None))
@@ -621,7 +624,7 @@ class TasksMixin:
             rows.append(('分卷不全', f'<span style="color:#DC2626;">{len(summary["orphans"])} 个</span>分卷找不到首卷,'
                          '没有解压;请把同一套分卷放在一起再导入', None))
         if summary.get('backups'):
-            rows.append(('原文件备份', '散放的原文件按原结构备份在「原文件备份_时间」,确认无误后可手动删除',
+            rows.append(('原文件备份', '散放的原文件按原结构备份在「软件记录」里的「原文件备份_时间」,确认无误后可手动删除',
                          summary['backups'][0]))
         if summary.get('pw_risk'):
             rows.append(('⚠ 密码本', '<span style="color:#B45309;">密码本放在归档库 / 材料文件夹里,建议挪走</span>',

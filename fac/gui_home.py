@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QFrame, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QWidget, QSizePolicy,
                                QListWidget, QListWidgetItem, QGridLayout, QButtonGroup)
 
+from . import keep
 from .gui_style import TEXT_SEC, CARD_BG, BORDER, PRIMARY
 
 # (图标, 名字, 页面序号, 模式)
@@ -270,9 +271,8 @@ class HomeMixin:
         """工作台:人数、未分类、跳过的大流水马上算;「需要补做」在后台体检(只读)后填上。"""
         if not hasattr(self, '_wb_cards'):
             return
-        from .library import LEDGER_NAME
         lib = self.txt_lib.text().strip()
-        is_lib = bool(lib) and os.path.isfile(os.path.join(lib, LEDGER_NAME))
+        is_lib = bool(lib) and keep.has_ledger(lib)
         if not lib:
             self.lbl_wb_lib.setText('还没选 —— 第一次归档时放在材料旁的「分类结果」,也可以点「更换…」选以前的归档库')
         else:
@@ -319,7 +319,7 @@ class HomeMixin:
             self._set_card('todo', '?')
             self.lbl_wb_note.setText(f'体检没做成:{scan.get("error", "")}')
             return
-        items = [it for it in scan.get('items') or [] if it.get('n') and not it.get('info')]
+        items = [it for it in scan.get('items') or [] if it.get('n') and not it.get('info') and not it.get('quiet')]
         self._set_card('todo', len(items), warn=bool(items))
         if items:
             self.lbl_wb_note.setText('需要补做:' + '、'.join(it['title'] for it in items[:6])
@@ -329,11 +329,7 @@ class HomeMixin:
 
     def _refresh_recent(self, lib):
         self.lst_recent.clear()
-        try:
-            logs = [os.path.join(lib, f) for f in os.listdir(lib)
-                    if f.startswith('分类日志_') and f.endswith('.txt')]
-        except OSError:
-            logs = []
+        logs = keep.logs(lib)
         logs.sort(key=lambda f: os.path.getmtime(f), reverse=True)
         import datetime
         for f in logs[:8]:

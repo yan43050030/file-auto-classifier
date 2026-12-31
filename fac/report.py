@@ -5,6 +5,7 @@ import csv
 import os
 import datetime
 
+from . import keep
 from .util import unique_path
 
 
@@ -43,10 +44,10 @@ def write_name_map(out_dir, records, log=None):
         for col, w in zip('ABCDEF', (18, 24, 60, 40, 40, 14)):
             ws.column_dimensions[col].width = w
         ws.freeze_panes = 'A2'
-        p = _fixed_path(out_dir, '文件名对照表.xlsx')
+        p = _fixed_path(keep.folder(out_dir), os.path.basename(keep.dest(out_dir, '文件名对照表.xlsx')))
         wb.save(p)
     except ImportError:
-        p = _fixed_path(out_dir, '文件名对照表.csv')
+        p = _fixed_path(keep.folder(out_dir), '文件名对照表.csv')
         with open(p, 'w', newline='', encoding='utf-8-sig') as fp:
             w = csv.writer(fp)
             w.writerow(header)
@@ -94,7 +95,7 @@ def write_matrix_report(out_dir: str, matrix: dict, log, empty=None, doubts=None
         [sum(matrix.values())]
 
     written = []
-    csv_path = _fixed_path(out_dir, '反馈核对表.csv')
+    csv_path = _fixed_path(keep.folder(out_dir), os.path.basename(keep.dest(out_dir, '反馈核对表.csv')))
     with open(csv_path, 'w', newline='', encoding='utf-8-sig') as fp:
         w = csv.writer(fp)
         w.writerow(header)

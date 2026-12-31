@@ -203,7 +203,7 @@ def test_cli_and_folder_names(tmp_path):
     AM.save(str(lib), [{'folder': '张三', 'a': '1', 'fa': 'a.csv', 'b': '2', 'fb': 'b.xls', 'same': True, 'why': ''}])
     AM.save(str(lib), [{'folder': '张三', 'a': '2', 'fa': 'b.xlsx', 'b': '1', 'fb': 'a.xlsx', 'same': False, 'why': ''}])     # 甲乙换位、转过格式,算同一条
     assert len(AM.load(str(lib))) == 1 and not AM.load(str(lib))[0]['same']
-    assert os.path.isfile(lib / AM.FILE)
+    assert os.path.isfile(lib / '软件记录' / AM.FILE)
 
 
 def test_old_library_wrong_copy_comes_back(tmp_path):

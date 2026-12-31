@@ -33,8 +33,9 @@ class Item:
 
 def ledger_files(root):
     """归档记录:{归档路径(统一写法): (原文件名, 来源单位, sha1)}。"""
-    from .library import LEDGER_NAME, Library
-    if not os.path.isfile(long_path(os.path.join(root, LEDGER_NAME))):
+    from . import keep
+    from .library import Library
+    if not keep.has_ledger(root):
         return {}
     try:
         return {os.path.normcase(os.path.normpath(st['path'])): (st['name'], st['unit'], st.get('sha1') or '')
@@ -97,10 +98,11 @@ def collect(root, log=None, progress=None, cancel=None):
     """整个归档库(或一个文件夹)的协查资料 → [Item],只列读出了内容、或有没认出的表的。"""
     from .accounts import _read, plan_folder
     from .info_extract import _person_folders
-    from .library import LEDGER_NAME, UNCLS_DIR
+    from . import keep
+    from .library import UNCLS_DIR
     root = os.path.normpath(root)
     unc = os.path.join(root, UNCLS_DIR)
-    lib = os.path.isfile(long_path(os.path.join(root, LEDGER_NAME))) or plan_folder(root)[0] == 'library'
+    lib = keep.has_ledger(root) or plan_folder(root)[0] == 'library'
     folders = (_person_folders(root) + ([unc] if os.path.isdir(long_path(unc)) else [])) if lib else [root]
     known = ledger_files(root)
     jobs = [(d, p) for d in folders for p in _files(d)]

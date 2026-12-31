@@ -19,6 +19,7 @@ from decimal import Decimal
 
 from . import acctmerge as AM
 from . import flow_tags as FT
+from . import keep
 from .accounts import BOOK_PREFIX, FLOW_SUB
 from .own_account import plain
 from .util import long_path
@@ -381,7 +382,7 @@ def write_person(person_dir, data, log=print, index=None):
 def load_groups(lib):
     """[{'name': 组合名, 'members': [{'folder': 人员文件夹, 'accounts': [账号 / 卡号] 或 [] = 全部}]}]"""
     try:
-        with open(long_path(os.path.join(lib, GROUPS)), encoding='utf-8') as fp:
+        with open(long_path(keep.find(lib, GROUPS)), encoding='utf-8') as fp:
             got = json.load(fp)
         return [{'name': str(g['name']), 'members': [{'folder': str(m['folder']), 'accounts': [str(a) for a in m.get('accounts') or []]}
                                                      for m in g['members']]} for g in got['groups'] if g.get('members')]
@@ -390,7 +391,7 @@ def load_groups(lib):
 
 
 def save_groups(lib, groups):
-    path = os.path.join(lib, GROUPS)
+    path = keep.dest(lib, GROUPS)
     tmp = path + '.tmp'
     with open(long_path(tmp), 'w', encoding='utf-8') as fp:
         json.dump({'format': 1, 'groups': groups}, fp, ensure_ascii=False, indent=1)

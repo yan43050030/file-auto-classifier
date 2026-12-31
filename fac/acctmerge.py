@@ -14,6 +14,7 @@ import json
 import os
 from decimal import Decimal
 
+from . import keep
 from .util import long_path
 
 FILE = '同一账户.json'
@@ -35,7 +36,7 @@ def _norm(a):
 def load(lib):
     """[{'folder', 'a': 账号, 'fa': 文件, 'b', 'fb', 'same': bool, 'why'}]"""
     try:
-        with open(long_path(os.path.join(lib, FILE)), encoding='utf-8') as fp:
+        with open(long_path(keep.find(lib, FILE)), encoding='utf-8') as fp:
             got = json.load(fp)
         return [{'folder': str(x['folder']), 'a': str(x['a']), 'fa': str(x['fa']), 'b': str(x['b']), 'fb': str(x['fb']),
                  'same': bool(x['same']), 'why': str(x.get('why') or '')} for x in got['pairs']]
@@ -63,12 +64,12 @@ def _stem(f):
 def save(lib, answers):
     """answers:和 load 的结果同样的几条;说的是同两个账户的,换成新的回答。"""
     new = {_ident(x): x for x in answers}
-    keep = [x for x in load(lib) if _ident(x) not in new]
+    rest = [x for x in load(lib) if _ident(x) not in new]
     answers = [x for x in answers if x['same'] is not None]          # None:撤回,以后重新问
-    path = os.path.join(lib, FILE)
+    path = keep.dest(lib, FILE)
     tmp = path + '.tmp'
     with open(long_path(tmp), 'w', encoding='utf-8') as fp:
-        json.dump({'format': 1, 'pairs': keep + [{k: x[k] for k in ('folder', 'a', 'fa', 'b', 'fb', 'same', 'why')} for x in answers]},
+        json.dump({'format': 1, 'pairs': rest + [{k: x[k] for k in ('folder', 'a', 'fa', 'b', 'fb', 'same', 'why')} for x in answers]},
                   fp, ensure_ascii=False, indent=1)
     os.replace(long_path(tmp), long_path(path))
 

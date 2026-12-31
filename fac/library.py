@@ -13,16 +13,17 @@ import re
 import json
 import datetime
 
+from . import keep
 from .idcard import valid_id18, valid_id15
 from .company import valid_uscc
 from .util import long_path, sha1_of
 from .accounts import is_generated
 
-LEDGER_NAME = '归档记录.jsonl'
+LEDGER_NAME = keep.LEDGER
 # 这些是工具自己的功能文件夹,不是人员/企业
 OVER_DIR = '解压超限'
 UNCLS_DIR = '未分类'
-SPECIAL_FOLDERS = {UNCLS_DIR, '解压失败', '暂未解压', OVER_DIR, '原始反馈'}
+SPECIAL_FOLDERS = {keep.DIR, UNCLS_DIR, '解压失败', '暂未解压', OVER_DIR, '原始反馈'}
 # 结果目录顶层的工具自身文件(不是归档的材料)
 _TOOL_FILES = ('反馈核对表', '文件名对照表', '分类日志_', '整理台账_', '整理报告', '整理历史',
                '人员往来_', '待整理流水', '涉案信息摘录', '人员信息表.xlsx', '资产信息表.xlsx', '重复资料清单', '流水总表_', '共同对手', '流水组合', '补充调取线索', '就地整理.json', '同一账户.json')
@@ -87,9 +88,11 @@ class Library:
     def __init__(self, out_dir, log=None):
         self.out_dir = out_dir
         self.log = log or (lambda m: None)
+        self.batch = 0               # 这次归档是第几批(见 batch.py)
         self.by_code, self.by_name = {}, {}
         self.renames = {}            # 旧文件夹名 -> 新文件夹名(执行时才真正改名)
         self.existing = set()
+        self._own_dirs = None
         try:
             names = os.listdir(long_path(out_dir))
         except OSError:
@@ -101,7 +104,6 @@ class Library:
                 continue
             self._index(n)
             self.existing.add(n)
-        self.ledger_path = os.path.join(out_dir, LEDGER_NAME)
         # 已导入文件:(对象键, 单位键, 原文件名, sha1)。对象键优先用证号/信用代码,
         # 这样用户给人员文件夹改了名(加备注)也认得出是同一人的旧文件
         self._imported = set()
@@ -121,6 +123,10 @@ class Library:
                 if rec.get('auto'):
                     # 预览里手动改归过:按"自动分类结果"也记一份,重新导入时认得出
                     self._imported.add((self._who(rec['auto']),) + k)
+
+    @property
+    def ledger_path(self):
+        return keep.find(self.out_dir, LEDGER_NAME)
 
     @staticmethod
     def _norm_rel(rel):
@@ -152,6 +158,13 @@ class Library:
 
     # ---------- 目标文件夹对齐 ----------
 
+    def _own(self, folder):
+        """你自己建的文件夹(见 layout.own_dirs):可以往里放,不给它改名。"""
+        if self._own_dirs is None:
+            from .layout import own_dirs
+            self._own_dirs = {os.path.basename(p) for p in own_dirs(self.out_dir)}
+        return folder in self._own_dirs
+
     def resolve(self, target):
         """把本次计划的目标文件夹对到已有文件夹上。返回最终使用的文件夹名。"""
         if not target or target in SPECIAL_FOLDERS:
@@ -162,7 +175,7 @@ class Library:
         name, code = parse_folder(target)
         if code and _code_key(name, code) in self.by_code:
             old = self.by_code[_code_key(name, code)]                   # 证号/信用代码相同 = 同一人/企业
-            if name and old.upper() == code and old not in self.renames:
+            if name and old.upper() == code and old not in self.renames and not self._own(old):
                 # 旧文件夹就是光秃秃的证号、这次知道了名称:升级为「名称_证号」
                 # (用户自己加过备注的文件夹名一律不动)
                 self.renames[old] = target
@@ -176,6 +189,8 @@ class Library:
         if code:
             plain = [f for f in cands if not parse_folder(f)[1] and f == name]
             if len(plain) == 1 and len(cands) == 1:
+                if self._own(plain[0]):
+                    return plain[0]
                 old = plain[0]                         # 旧的只有名称:升级改名
                 self.renames[old] = target
                 self._unindex(old)
@@ -252,7 +267,7 @@ class Library:
     def _append(self, rec):
         rec.setdefault('time', datetime.datetime.now().isoformat(timespec='seconds'))
         try:
-            with open(self.ledger_path, 'a', encoding='utf-8') as f:
+            with open(keep.dest(self.out_dir, LEDGER_NAME), 'a', encoding='utf-8') as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + '\n')
         except OSError:
             pass
@@ -267,6 +282,8 @@ class Library:
                'folder': folder, 'unit': unit,
                'name': name, 'sha1': digest, 'category': category,
                'empty': bool(empty), 'path': rel_path}
+        if self.batch:
+            rec['batch'] = self.batch
         if ckey:
             rec['ckey'] = ckey                 # 内容摘要(重复的踢出去用,见 samecontent)
         if auto_folder and auto_folder != folder:
@@ -363,7 +380,7 @@ class Library:
                 missing.append((rid, st))
         unreg = []
         for root, dirs, files in os.walk(long_path(self.out_dir)):
-            dirs[:] = [d for d in dirs if not d.startswith(('.', '原文件备份_', '案件数据包'))]
+            dirs[:] = [d for d in dirs if not d.startswith(('.', '原文件备份_', '案件数据包')) and d != keep.DIR]
             rel_root = os.path.relpath(root, long_path(self.out_dir))
             for f in files:
                 rel = os.path.normpath(os.path.join(rel_root, f))

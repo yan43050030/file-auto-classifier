@@ -167,22 +167,24 @@ def test_all_checks_listed_and_loose_material(tmp_path):
     scan = CK.inspect(str(out))
     assert [i['key'] for i in scan['items']] == [k for k in CK.KEYS]
     assert all(i['detail'] for i in scan['items'])
-    # 手动放进来:根目录一个文件 + 一个文件夹
+    # 手动放进来:根目录一个文件 + 一个自己建的文件夹(默认不动,这里勾上)
     (out / '李四_工行.csv').write_bytes(icbc_csv())
     nd = out / '农业银行反馈'
     nd.mkdir()
     (nd / '李四_农行开户信息.xlsx').write_bytes(opening_xlsx())
     scan = CK.inspect(str(out))
     k = _keys(scan)
-    assert k.get('loose') == 2, k
+    assert k.get('loose') == 1 and k.get('own') == 1, k
     on = {i['key'] for i in scan['items'] if i['on']}
+    assert 'own' not in on
+    on.add('own')
     res = CK.run(scan, on, log=Q, workers=1, make_opts=opts)
     assert res['loose'] and res['loose']['files'] == 2
     li = next(p for p in out.iterdir() if p.name.startswith('李四'))
     assert any(f.name.endswith('.xlsx') and '工行' in f.name for f in (li / '银行流水').iterdir())
     assert not (out / '农业银行反馈').exists() and not (out / '李四_工行.csv').exists()
     assert not (out / CK.LOOSE_DIR).exists()
-    bks = [p for p in out.iterdir() if p.name.startswith('原文件备份_')]
+    bks = [p for p in (out / '软件记录').iterdir() if p.name.startswith('原文件备份_归档前_')]
     assert len(bks) == 1 and (bks[0] / '李四_工行.csv').is_file()
     assert res['info'] and res['info']['out']
     again = CK.inspect(str(out))

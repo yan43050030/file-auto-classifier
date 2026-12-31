@@ -34,6 +34,7 @@ from .organize import LAYOUT_PRESETS
 from .rules import Rule
 from . import config as conf
 from . import extract as ex
+from . import keep
 
 from .gui_style import QSS, TEXT_SEC, CARD_BG, BORDER, PRIMARY, apply_theme  # noqa: F401
 from .gui_style import fit_tree_columns, roomy_dialog
@@ -41,6 +42,7 @@ from .gui_organize import OrganizeMixin
 from .gui_tasks import TasksMixin
 from .gui_home import HomeMixin
 from .gui_viewer import ViewerMixin
+from .gui_adjust import AdjustMixin
 from .gui_tips import apply_tooltips, TIPS
 from .gui_bridge import UiBridge, in_main_thread
 
@@ -159,7 +161,7 @@ class _FlowLayout(QLayout):
 
 # ---------- 主窗口 ----------
 
-class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow):
+class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f'{APP_NAME} {VERSION}')
@@ -361,7 +363,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         self.btn_res_claim.setEnabled(False)
         rr.addWidget(self.btn_res_claim)
         self.btn_res_pending = QPushButton('整理跳过的大流水')
-        self.btn_res_pending.setToolTip('跳过或没整理成的大流水记在归档库的「待整理流水.json」里;'
+        self.btn_res_pending.setToolTip('跳过或没整理成的大流水记在归档库的待整理清单里;'
                                         '点这里只整理它们,别的流水不动。以后打开软件也能接着整理。')
         self.btn_res_pending.clicked.connect(self._accounts_pending)
         self.btn_res_pending.setEnabled(False)
@@ -500,6 +502,9 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         self.btn_accounts.setMenu(m)
         self.btn_between = QPushButton('👥 人员往来…')
         self.btn_between.clicked.connect(self._person_flows)
+        self.btn_adjust = QPushButton('✏ 改归类 / 改名字…')
+        self.btn_adjust.setToolTip('不同意软件归的:列出归档库里的文件(可以只看最近一批),手动换到别的文件夹、改资料类型、改文件名和文件夹名')
+        self.btn_adjust.clicked.connect(lambda: self._adjust_open())
         self.btn_fix = QPushButton('🩺 整理已有文件夹…')
         self.btn_fix.setToolTip('旧版整理过的归档库、你自己分好的文件夹、整理后又放了新文件的,都用这个:先列出要改什么,'
                                 '勾选后一键处理,没变的跳过,可以退回。自己分好的不搬动、不改名')
@@ -574,9 +579,12 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                  '归档库里的「案件数据包」文件夹,每次归档后整体重写:人员、账户、交易(已去重)、协查资料。'
                  'Case Intel 选中归档库就能导入,重复导入不会多出来'),
                 ('preview', '先预览清单,确认后再执行', '先看「哪个文件 → 哪个文件夹」',
-                 '弹出「哪个文件 → 哪个文件夹」,分错的可以直接改')]:
+                 '弹出「哪个文件 → 哪个文件夹」,分错的可以直接改,存的文件名也能改'),
+                ('batch_mark', '新文件名后面标出批次', '如「流水_张三_第3批.xlsx」,一眼看出哪些是新回来的',
+                 '每次归档算一批。勾上后,这次新放进归档库的文件名末尾带「_第3批」,以前的文件不动、不改名;'
+                 '重复导入仍按原文件名判断。不勾也能在「✏ 改归类 / 改名字」里按批次查看')]:
             cb = QCheckBox(label)
-            cb.setChecked(True)
+            cb.setChecked(key != 'batch_mark')
             cb.setStyleSheet('font-weight:600;')
             cb.setToolTip(where)
             self._out_ck[key] = cb
@@ -610,7 +618,9 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                 (self.btn_sync, '手动挪动 / 改名 / 删除后',
                  '你在归档库里手动挪动、改名、删除过文件:让归档记录跟上,涉及的人重新清洗'),
                 (self.btn_between, '两人 / 两家人互转统计',
-                 '流水清洗以后:选两个人(或两家人),按名下全部银行卡统计互相转了多少,附依据流水')]):
+                 '流水清洗以后:选两个人(或两家人),按名下全部银行卡统计互相转了多少,附依据流水'),
+                (self.btn_adjust, '归错了:换人、改类型、改名',
+                 '不同意软件归的:列出归档库里的文件(可以只看最近一批),手动换到别的文件夹、改资料类型、改文件名和文件夹名;可以退回')]):
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             btn.setMinimumWidth(0)
             r, col = divmod(i, 2)
@@ -1124,13 +1134,12 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             return []
 
     def _refresh_lib_info(self):
-        from .library import LEDGER_NAME
         out = self.txt_lib.text().strip()
         if not out:
             self.lbl_lib_info.setText('选好后一直记住,以后的新反馈都并进来。')
         elif not os.path.isdir(out):
             self.lbl_lib_info.setText('新的归档库(开始归档时自动创建)。')
-        elif os.path.isfile(os.path.join(out, LEDGER_NAME)):
+        elif keep.has_ledger(out):
             n = len(self._library_people())
             self.lbl_lib_info.setText(f'已有归档库 · {n} 个人员/企业 · 新反馈会并进原文件夹,导入过的自动跳过')
         else:
@@ -1179,7 +1188,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
 
     def _pending_count(self):
         out = self.txt_lib.text().strip()
-        if not out or not os.path.isfile(os.path.join(out, '待整理流水.json')):
+        if not out or not keep.has(out, '待整理流水.json'):
             return 0
         try:
             from . import accounts
@@ -1422,7 +1431,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         b.clicked.connect(lambda: QApplication.clipboard().setText('\n'.join(self._log_lines)))
         bar.addWidget(b)
         b = QPushButton('打开日志文件夹')
-        b.setToolTip('每次运行的完整日志另存为输出目录里的「分类日志_时间.txt」')
+        b.setToolTip('每次运行的完整日志另存在归档库的「软件记录/日志」里')
         b.clicked.connect(self._open_out)
         bar.addWidget(b)
         lay.addLayout(bar)
@@ -1564,10 +1573,10 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
     def _sync_library(self):
         """把你在结果目录里手动做的调整(挪动/改名/删除)写进归档记录,
         并刷新反馈核对表与文件名对照表。"""
-        from .library import Library, LEDGER_NAME
+        from .library import Library
         from .report import write_matrix_report, write_name_map
         out = self.txt_out.text().strip()
-        if not out or not os.path.isfile(os.path.join(out, LEDGER_NAME)):
+        if not out or not keep.has_ledger(out):
             QMessageBox.information(
                 self, '提示', '输出目录里没有归档记录(归档记录.jsonl)。\n'
                               '请先选择按人归档的结果目录。')
@@ -1862,6 +1871,8 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             res = dict(res, tidied=0)
         if res.get('moved') is not None and res.get('kind') == 'checkup':
             msg = f'重新识别:处理 {res["moved"]} 份,涉及 {res.get("claimed_people", 0)} 个人员/企业。\n' + msg
+        if res.get('by_hand') and res.get('kind') == 'checkup':
+            msg = f'按你改的处理了 {res.get("moved") or 0} 份文件。\n' + msg.split('\n', 1)[-1]
         if res.get('kind') == 'claim':
             msg = (f'从「未分类」移出 {res.get("moved", 0)} 份,放到 {res.get("people", 0)} 个人员/企业;'
                    f'留在未分类 {len(res.get("left") or [])} 份。\n' + msg)
@@ -1883,7 +1894,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
         if res['failed']:
             msg += f'\n{len(res["failed"])} 个生成失败,详见日志。'
         if res.get('backup'):
-            msg += f'\n\n改写前的文件存在「{os.path.basename(res["backup"])}」;不满意可以在体检窗口点「↩ 退回上次整理」。'
+            msg += f'\n\n改写前的文件存在「软件记录」里;不满意可以在「🩺 整理已有文件夹」里点「↩ 退回上次整理」。'
         if len(res['summaries']) == 1:
             msg += f'\n\n{res["summaries"][0]}'
         elif res['summaries']:
@@ -2276,6 +2287,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                     '  共同对手.xlsx                  ← 同时和案内几个人往来的对手\n'
                     '  补充调取线索.xlsx              ← 可能没调取的账户、余额接不上的日期、起止时间不齐的账户\n'
                     '  案件数据包/                    ← 给 Case Intel 导入用,每次归档自动更新\n'
+                    '  软件记录/                      ← 日志、备份、归档记录,平时不用看,别删\n'
                     '</pre>'
                     '<p><b>银行流水清洗</b>(右边可取消勾选):每人的银行流水做账户汇总表,'
                     '并在流水文件里加「整理后流水」「对手透视」和可拖动的「透视表」;理财等反复买进赎回不算收支。</p>'
@@ -2287,7 +2299,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                     '账户汇总表和人员信息表按累计的材料重做。旧版整理的、自己分好的文件夹,或手动往归档库里放了文件的,点「🩺 整理已有文件夹」:先体检,确认后再动。'
                     '「👥 人员往来」要你选人,所以不自动做。</p>'
                     '<p>勾着「先预览清单」时,开始后先弹出「哪个文件 → 哪个文件夹」的清单,确认后才动文件,'
-                    '分错的可以在清单里直接改。</p>')
+                    '分错的可以在清单里直接改;归档以后发现不对,点「✏ 改归类 / 改名字」。</p>')
         t = QTextEdit()
         t.setReadOnly(True)
         t.setHtml(html)
@@ -2358,10 +2370,9 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                 (cfg.get('out_dir', '') if mode == 'organize' and 'org_out_dir' not in cfg else '')
             if org_dir:
                 self.txt_org.setText(org_dir)
-            from .library import LEDGER_NAME
             # 已经是归档库的目录:当作你选定的,添加新材料时不再跟着变
             self._manual['person'] = bool(cfg.get('out_fixed', False)) or bool(
-                cfg.get('out_dir') and os.path.isfile(os.path.join(cfg['out_dir'], LEDGER_NAME)))
+                cfg.get('out_dir') and keep.has_ledger(cfg['out_dir']))
             self._manual['organize'] = bool(cfg.get('org_out_fixed', False))
             pass                    # 详细日志改成单独窗口后,打开软件时不自动弹出
             if cfg.get('roster_text'):
@@ -2608,8 +2619,8 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             dlg.setWindowTitle(f'预览归档计划(共 {len(plan)} 个文件)')
             roomy_dialog(dlg, 1180, 640)
             lay = QVBoxLayout(dlg)
-            tip = QLabel('双击"归入文件夹"一格可直接改;选中多行(Ctrl/Shift)后'
-                         '点"改归到…"可批量改。改动只影响本次归档。')
+            tip = QLabel('双击「归入文件夹」「存为」可直接改;选中多行(Ctrl/Shift)后'
+                         '点「改归到…」可批量改。改动只影响本次归档。')
             tip.setStyleSheet(f'color:{TEXT_SEC};')
             lay.addWidget(tip)
             tree = QTreeWidget()
@@ -2652,9 +2663,13 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
             # 列宽按内容定,文字多时出现横向滚动条,不再被截成省略号
             fit_tree_columns(tree)
 
+            from . import adjust
+            lib_dir = self.txt_lib.text().strip()
+            have = adjust.folders(lib_dir) if lib_dir and os.path.isdir(lib_dir) else []
+
             def _dbl(it, col):
-                if col == 2 and (it.flags() & Qt.ItemIsEditable):
-                    tree.editItem(it, 2)
+                if col in (2, 4) and (it.flags() & Qt.ItemIsEditable):
+                    tree.editItem(it, col)
             tree.itemDoubleClicked.connect(_dbl)
             lay.addWidget(tree)
 
@@ -2669,7 +2684,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                                             '请先选中要改的行(拆分行不可改)。')
                     return
                 folders = sorted({t for _it, pi in rows
-                                  for t in pi.targets} | {'未分类'})
+                                  for t in pi.targets} | {'未分类'} | set(have))
                 choice, ok = QInputDialog.getItem(
                     dlg, '改归到', '目标文件夹(可直接输入新名称):',
                     folders, 0, True)
@@ -2695,6 +2710,10 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, QMainWindow)
                 for it, pi in rows:
                     if pi.action != 'place':
                         continue
+                    if show_new and it.text(4).strip() != (pi.new_name or pi.fname):
+                        name, err = adjust.check_name(it.text(4), pi.fname)
+                        if not err:
+                            pi.hand_name = pi.new_name = name
                     txt = it.text(2).strip()
                     if txt and txt != pi.display_target():
                         new_targets = [safe_rel_path(t.strip())

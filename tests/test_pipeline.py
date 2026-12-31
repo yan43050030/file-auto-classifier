@@ -61,9 +61,9 @@ def test_end_to_end_unit_subfolder(tmp_path):
     csv_text = open(result['reports'][0], encoding='utf-8-sig').read()
     assert '公安局反馈' in csv_text and '银行反馈' in csv_text and f'张三_{ID_A}' in csv_text
     # 日志文件已写入
-    assert any(f.startswith('分类日志') for f in os.listdir(out))
+    assert any(f.startswith('分类日志') for f in os.listdir(os.path.join(out, '软件记录', '日志')))
     # 临时目录已清理
-    assert not any(f.startswith('.分类tmp') for f in os.listdir(out))
+    assert not any(f.startswith('.分类tmp') for f in os.listdir(os.path.join(out, '软件记录', '日志')))
 
 
 def test_unit_prefix_mode(tmp_path):
@@ -130,7 +130,7 @@ def test_preview_cancel_leaves_output_clean(tmp_path):
     assert seen['n'] == 5
     assert result['cancelled']
     # 除日志外,输出目录不应有归档结果
-    entries = [f for f in os.listdir(out) if not f.startswith('分类日志')]
+    entries = [f for f in os.listdir(out) if f != '软件记录']
     assert entries == []
 
 
@@ -334,17 +334,17 @@ def test_messy_extracted_folder_is_tidied_with_backup(tmp_path):
     assert [f.name[0] for f in (ls / '其他数据').glob('*户籍*')] == ['户']        # 「某某查询结果」不是来源
     assert not (out / '未分类').exists()
     # 原文件按原结构备份,原处只剩结果目录和备份
-    bk = [d for d in src.iterdir() if d.name.startswith('原文件备份_')]
+    bk = [d for d in (src / '软件记录').iterdir() if d.name.startswith('原文件备份_')]
     assert len(bk) == 1 and res['backups'] == [str(bk[0])]
     assert (bk[0] / '建设银行反馈' / '张三' / '交易流水.xlsx').read_text(encoding='utf-8') == 'a'
     assert (bk[0] / '某某查询结果.zip').is_file()               # 已解压过的包不再解,收进备份
     assert (bk[0] / '张三' / 'Thumbs.db').is_file()
-    assert sorted(x.name for x in src.iterdir()) == sorted(['分类结果', bk[0].name])
+    assert sorted(x.name for x in src.iterdir()) == sorted(['分类结果', '软件记录'])
     # 结果目录在输入文件夹里:再跑一次不会把归档库自己当材料
     logs, res = run(JobOptions([str(src)], str(out), Roster.from_text('张三\n李四'),
                                intelligent=False, unit_mode='category', short_names=True))
     assert not (out / '未分类').exists()
-    assert len(list(out.glob('分类日志_*.txt'))) >= 1 and not list(out.rglob('*【*】分类日志*'))
+    assert len(list(out.glob('软件记录/日志/分类日志_*.txt'))) >= 1 and not list(out.rglob('*【*】分类日志*'))
 
 
 def test_archive_library_as_input_is_refused(tmp_path):
@@ -355,7 +355,7 @@ def test_archive_library_as_input_is_refused(tmp_path):
     logs, _ = run(JobOptions([str(out)], str(tmp_path / 'out2'), Roster.from_text('张三'),
                              intelligent=False, unit_mode='category'))
     assert any('是归档库' in m for m in logs)
-    assert (out / '归档记录.jsonl').is_file()
+    assert (out / '软件记录' / '归档记录.jsonl').is_file()
 
 
 def test_reimport_of_extracted_folder_matches_archive_import(tmp_path):

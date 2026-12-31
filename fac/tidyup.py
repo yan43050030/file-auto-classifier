@@ -16,7 +16,7 @@ import os
 import shutil
 import tempfile
 
-from . import layout
+from . import keep, layout
 from .library import LEDGER_NAME, SPECIAL_FOLDERS, UNCLS_DIR, Library, parse_folder
 from .util import long_path, safe_folder_name, sha1_of, unique_path
 
@@ -24,6 +24,7 @@ RULES = 3                               # 识别规则的版次:归档记录里�
 BACKUP = '原文件备份_整理前_'
 LOG = '整理记录.jsonl'
 RAW = '原始反馈'
+AHEAD = {'loose', 'own', 'regroup', 'sync', 'dup'}      # 先做的几项:各有自己的备份或清单,不在「退回」范围里
 
 
 # ---------- 这个库是不是旧版整理的 ----------
@@ -38,7 +39,7 @@ def rules_of(lib):
 
 def is_old(root):
     """归档库里的文件是旧版规则归的。没有归档记录的不算。"""
-    if not os.path.isfile(long_path(os.path.join(root, LEDGER_NAME))):
+    if not keep.has_ledger(root):
         return False
     lib = Library(root)
     return rules_of(lib) < RULES and any(not st['gone'] for st in lib.current_files().values())
@@ -69,7 +70,7 @@ def _hand_moved(lib):
             old, new = state[r['id']], r.get('path') or ''
             state[r['id']] = new
             same = _n(os.path.splitext(old)[0]) == _n(os.path.splitext(new)[0])
-            if not (r.get('claimed') or r.get('by') or r.get('regroup') or same):
+            if r.get('hand') or not (r.get('claimed') or r.get('by') or r.get('regroup') or same):
                 out.add(r['id'])
     return out
 
@@ -269,7 +270,7 @@ class Keeper:
 
     def __init__(self, root):
         self.root = root
-        self.dir = unique_path(root, f'{BACKUP}{datetime.datetime.now():%Y%m%d_%H%M%S}')
+        self.dir = unique_path(keep.folder(root), f'{BACKUP}{datetime.datetime.now():%Y%m%d_%H%M%S}')
         os.makedirs(long_path(self.dir))
         self._w({'op': 'start', 'package': os.path.isdir(long_path(os.path.join(root, '案件数据包'))), 'rules': rules_of(Library(root)), 'marker': layout.in_place(root),
                  'time': datetime.datetime.now().isoformat(timespec='seconds')})
@@ -297,17 +298,50 @@ class Keeper:
             return
         dst = os.path.join(self.dir, '改写前', *rel.split('/'))
         os.makedirs(long_path(os.path.dirname(dst)), exist_ok=True)
-        shutil.copy2(long_path(path), long_path(dst))
+        self._copy(path, dst, rel)
         self.saved.add(_n(rel))
         self._w({'op': 'save', 'path': rel})
+
+    def _copy(self, path, dst, rel):
+        """以前备份过一模一样的,链接到那一份,不再多占空间(备份里的文件不会再被改写)。"""
+        size, digest = os.path.getsize(long_path(path)), None
+        for b in [x for x in keep.backups(self.root, BACKUP) if _n(x) != _n(self.dir)][:5]:
+            old = os.path.join(b, '改写前', *rel.split('/'))
+            try:
+                if os.path.getsize(long_path(old)) != size:
+                    continue
+                digest = digest or sha1_of(path)
+                if sha1_of(old) == digest:
+                    os.link(long_path(old), long_path(dst))
+                    return
+            except OSError:
+                continue
+        shutil.copy2(long_path(path), long_path(dst))
+
+    def _drop_same(self):
+        """处理完发现其实没改动的,备份里不留。"""
+        for r in _read(self.dir):
+            if r['op'] != 'save':
+                continue
+            src, now = os.path.join(self.dir, '改写前', *r['path'].split('/')), os.path.join(self.root, *r['path'].split('/'))
+            try:
+                if os.path.getsize(long_path(src)) == os.path.getsize(long_path(now)) and sha1_of(src) == sha1_of(now):
+                    self._w({'op': 'same', 'path': r['path']})
+                    os.remove(long_path(src))
+                    d = os.path.dirname(src)
+                    while _n(d) != _n(self.dir) and not os.listdir(long_path(d)):
+                        os.rmdir(long_path(d))
+                        d = os.path.dirname(d)
+            except OSError:
+                continue
 
     def snapshot(self):
         """现在有哪些文件(处理完对照,多出来的记成 new)。数据包每次整体重写,不记。"""
         out = {}
         for r, dirs, files in os.walk(long_path(self.root)):
-            dirs[:] = [d for d in dirs if not d.startswith(('.', '原文件备份', '案件数据包'))]
+            dirs[:] = [d for d in dirs if not d.startswith(('.', '原文件备份', '案件数据包')) and d != keep.LOGS]
             for f in files:
-                if not f.startswith(('分类日志_', LEDGER_NAME, '~$')):
+                if not f.startswith(('分类日志_', LEDGER_NAME, layout.MARKER, '~$')):
                     p = os.path.join(r, f)
                     out[_n(os.path.relpath(p, long_path(self.root)))] = p
         return out
@@ -320,6 +354,7 @@ class Keeper:
         for k, p in self.snapshot().items():
             if k not in before:
                 self._w({'op': 'new', 'path': os.path.relpath(p, long_path(self.root)).replace(os.sep, '/'), 'id': ''})
+        self._drop_same()
         self._w({'op': 'done', 'lost': len([k for k in gone if k not in self.saved])})
 
     def empty(self):
@@ -337,20 +372,17 @@ def _read(d):
                     continue                 # 断电时写了一半的最后一行
     except OSError:
         pass
-    return out
+    same = {r['path'] for r in out if r.get('op') == 'same'}
+    return [r for r in out if r.get('op') != 'same' and not (r.get('op') == 'save' and r['path'] in same)]
 
 
 def last(root):
     """最近一次还能退回的处理:{'dir', 'time', 'moves', 'saves', 'news'};没有返回 None。"""
-    try:
-        names = sorted((n for n in os.listdir(long_path(root)) if n.startswith(BACKUP)), reverse=True)
-    except OSError:
-        return None
-    for n in names:
-        recs = _read(os.path.join(root, n))
+    for d in keep.backups(root, BACKUP):
+        recs = _read(d)
         if recs and not any(r['op'] == 'undone' for r in recs):
             c = {k: sum(1 for r in recs if r['op'] == k) for k in ('rename', 'move', 'save', 'new')}
-            return {'dir': os.path.join(root, n), 'time': recs[0].get('time', '').replace('T', ' '), 'moves': c['move'] + c['rename'],
+            return {'dir': d, 'time': recs[0].get('time', '').replace('T', ' '), 'moves': c['move'] + c['rename'],
                     'saves': c['save'], 'news': c['new']}
     return None
 
@@ -358,6 +390,7 @@ def last(root):
 def undo(root, log=print):
     """退回最近一次处理。处理之后你又改过的文件,现在的样子先收进备份的「退回前」再换回去,不会丢。"""
     root = os.path.normpath(root)
+    keep.settle(root, log)
     b = last(root)
     if b is None:
         log('没有可以退回的整理。')
@@ -367,6 +400,8 @@ def undo(root, log=print):
     n = {'moved': 0, 'restored': 0, 'removed': 0, 'failed': 0}
 
     def full(rel):
+        if rel in keep.NAMES:                  # 收进「软件记录」之前做的整理
+            return keep.find(root, rel)
         return os.path.join(root, *rel.split('/'))
 
     def stash(rel):
@@ -419,6 +454,9 @@ def undo(root, log=print):
             elif op == 'led':
                 lib._append({'type': 'move', 'id': r['id'], 'path': r['path'], 'folder': r['path'].replace('\\', '/').split('/')[0],
                              'by': 'undo'})
+            elif op == 'putback':
+                for x in r['backups']:
+                    lib._append({'type': 'putback', 'backup': x, 'undo': True})
             elif op == 'start':
                 if os.path.isfile(long_path(lib.ledger_path)):
                     lib._append({'type': 'rules', 'v': r.get('rules') or 0})
@@ -435,7 +473,7 @@ def undo(root, log=print):
     elif os.path.isdir(long_path(os.path.join(root, export_pkg.PKG_DIR))):         # 当时才有的数据包
         shutil.rmtree(long_path(os.path.join(root, export_pkg.PKG_DIR)), ignore_errors=True)
     if not recs[0].get('marker') and layout.in_place(root):
-        os.remove(long_path(os.path.join(root, layout.MARKER)))
+        os.remove(long_path(keep.find(root, layout.MARKER)))
     return dict(n, dir=d)
 
 
@@ -461,14 +499,14 @@ def apply(root, the_plan, only=None, keeper=None, log=print):
         parts = os.path.relpath(p, root).split(os.sep)
         return os.path.join(root, new_name.get(parts[0], parts[0]), *parts[1:])
 
-    def put(src, dest_dir, name, rid, folder, category, was, cat0, basis):
+    def put(src, dest_dir, name, rid, folder, category, was, cat0, basis, hand=False):
         os.makedirs(long_path(dest_dir), exist_ok=True)
         dst = unique_path(dest_dir, name) if os.path.exists(long_path(os.path.join(dest_dir, name))) else os.path.join(dest_dir, name)
         shutil.move(long_path(src), long_path(dst))
         keeper.move(src, dst, rid, was, cat0)
         if rid:
-            lib._append({'type': 'move', 'id': rid, 'path': os.path.relpath(dst, root), 'folder': folder, 'category': category,
-                         'claimed': basis, 'by': 'tidyup'})
+            lib._append(dict({'type': 'move', 'id': rid, 'path': os.path.relpath(dst, root), 'folder': folder, 'category': category},
+                             **({'hand': True} if hand else {'claimed': basis, 'by': 'tidyup'})))
         return dst
     state = lib.current_files()
     for a, b in the_plan['renames']:
@@ -487,7 +525,7 @@ def apply(root, the_plan, only=None, keeper=None, log=print):
                 continue
             if it['action'] == 'name':
                 d = os.path.dirname(src)
-                dst = put(src, d, it['newname'], it.get('rid'), was, it['category'], was, cat0, it['basis'])
+                dst = put(src, d, it['newname'], it.get('rid'), was, it['category'], was, cat0, it['basis'], it.get('hand'))
                 if raw != src and os.path.isfile(long_path(raw)):      # 留底的原件跟着改名
                     put(raw, os.path.dirname(raw), os.path.splitext(os.path.basename(dst))[0] + os.path.splitext(raw)[1], '', '', '', '', '', '')
                 log(f'  {it["rel"]} → {os.path.basename(dst)}({it["basis"]})')
@@ -497,7 +535,7 @@ def apply(root, the_plan, only=None, keeper=None, log=print):
                 continue
             folder = new_name.get(it['folder'], it['folder'])
             cat = it['category']
-            dst = put(src, os.path.join(root, folder, cat), it.get('newname') or os.path.basename(src), it.get('rid'), folder, cat, was, cat0, it['basis'])
+            dst = put(src, os.path.join(root, folder, cat), it.get('newname') or os.path.basename(src), it.get('rid'), folder, cat, was, cat0, it['basis'], it.get('hand'))
             if raw != src and os.path.isfile(long_path(raw)):          # 留底的原件跟着走
                 if cat == FLOW_SUB:
                     od = os.path.join(root, folder, cat, ORIG_DIR)
@@ -538,6 +576,8 @@ def _split(root, it, src, raw, lib, keeper, put, touch, was, cat0, log):
     from .roster import Roster
     from .subject import split
     from .unitlabel import from_archive
+    from . import batch
+    nums = batch.numbers(lib)
     tmp = tempfile.mkdtemp(prefix='.分类tmp_', dir=long_path(root))
     try:
         parts, lost = split(raw, tmp)
@@ -554,6 +594,7 @@ def _split(root, it, src, raw, lib, keeper, put, touch, was, cat0, log):
             os.makedirs(long_path(d), exist_ok=True)
             dst = unique_path(d, name)
             shutil.move(long_path(path), long_path(dst))
+            lib.batch = nums.get(it.get('rid')) or lib.batch
             lib.record(folder, it['unit'], os.path.basename(path), sha1_of(dst), cat, False, os.path.relpath(dst, root))
             rid = next((k for k, st in reversed(list(lib.current_files().items())) if _n(st['path']) == _n(os.path.relpath(dst, root))), '')
             keeper.new(dst, rid)
@@ -582,25 +623,35 @@ def run(root, keys, the_plan=None, only=None, summary=True, log=print, progress=
     kw = dict(summary=summary, log=log, progress=progress, cancel=cancel, monitor=monitor, workers=workers, make_opts=make_opts)
     scan = scan or checkup.inspect(root)
     res = None
-    first = keys & {'loose', 'regroup', 'sync', 'dup'}
+    first = keys & AHEAD
     if first and the_plan is None:
         res = checkup.run(scan, first, **kw)
         if res.get('cancelled') or res['failed']:
             return res
         scan = checkup.inspect(scan.get('input') or root)
-    keys -= {'loose', 'regroup', 'sync', 'dup', 'claim'}
+    keys -= AHEAD | {'claim'}
     if not keys and the_plan is None:
         return res
     top = scan['root']
+    keep.settle(top, log)
     keeper = Keeper(top)
     if scan['kind'] == 'folder':
         layout.mark(top)
     moved, touched = 0, []
+    if 'putback' in keys:
+        from . import putback
+        moved, touched = putback.apply(top, keeper, log)
+        keys -= {'putback'}
+        if moved:
+            scan = checkup.inspect(top)
+            keys |= {'stale', 'extract', 'package'}
+            scan['files']['extract'] = scan['files']['package'] = 1
+            scan['files']['stale'] = sorted(set(scan['files']['stale']) | {d for d in touched if os.path.isdir(long_path(layout.flow_dir(d)))})
     if the_plan is not None:
         moved, touched = apply(top, the_plan, only, keeper, log)
         log(f'重新识别:处理 {moved} 份,补全文件夹名 {len(the_plan["renames"])} 个,涉及 {len(touched)} 个人员/企业;'
             f'留在「未分类」{len(the_plan["left"])} 份。')
-        table = os.path.join(top, '文件名对照表.xlsx')
+        table = keep.find(top, '文件名对照表.xlsx')
         if moved and os.path.isfile(long_path(table)):        # 对照表里写现在的名字和位置
             from .report import write_name_map
             keeper.save(table)

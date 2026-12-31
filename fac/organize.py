@@ -18,6 +18,7 @@ from .filetypes import categorize, detect_source, ext_of
 from .filedate import best_date
 from .rules import match_rules
 from . import health
+from . import keep
 from .health import _safe_mtime
 from .undo import Journal, default_journal_path
 from .report import write_organize_report
@@ -170,7 +171,7 @@ def find_libraries(inputs, out_dir=None):
         if not os.path.isdir(p_abs):
             continue
         for root, dirs, names in os.walk(p_abs):
-            if LEDGER_NAME in names:
+            if LEDGER_NAME in names or keep.has_ledger(root):
                 found.append(os.path.abspath(root))
                 dirs[:] = []
     return found
@@ -219,6 +220,7 @@ def collect_files(inputs, out_dir, skip_hidden=True, log=None,
             if skip_roots and _within(root_abs, skip_roots):
                 dirs[:] = []          # 归档库:保持不动
                 continue
+            dirs[:] = [d for d in dirs if d != keep.DIR]
             if skip_hidden:
                 dirs[:] = [d for d in dirs if not d.startswith('.')]
             for n in names:
@@ -391,11 +393,9 @@ def run_organize(opts: OrganizeOptions, log, progress,
                'cancelled': False, 'reports': [], 'journal': '',
                'stats': {}, 'health': {}, 'empty_dirs': 0}
     os.makedirs(opts.out_dir, exist_ok=True)
-    log_path = os.path.join(
-        opts.out_dir, f'分类日志_{datetime.datetime.now():%Y%m%d_%H%M%S}.txt')
     log_fp = None
     try:
-        log_fp = open(log_path, 'a', encoding='utf-8')
+        log_fp = open(keep.log_path(opts.out_dir, f'分类日志_{datetime.datetime.now():%Y%m%d_%H%M%S}.txt'), 'a', encoding='utf-8')
     except Exception:
         pass
 

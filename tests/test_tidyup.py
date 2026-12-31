@@ -33,7 +33,7 @@ def _tree(d):
     for r, _dirs, fs in os.walk(d):
         for f in fs:
             rel = os.path.relpath(os.path.join(r, f), d)
-            if f.startswith(('分类日志', LEDGER_NAME)) or rel.startswith(('原文件备份', '案件数据包')):
+            if f.startswith(('分类日志', LEDGER_NAME)) or rel.startswith(('软件记录', '案件数据包')):
                 continue
             with open(os.path.join(r, f), 'rb') as fp:
                 out[rel] = hashlib.sha1(fp.read()).hexdigest()
@@ -131,7 +131,7 @@ def test_own_folders_tidied_in_place(tmp_path):
     assert (d / '1.张三' / '建行' / '流水.xlsx').is_file() and (d / '1.张三' / '说明.txt').read_text(encoding='utf-8') == '随手记的'
     assert (d / '李四的材料' / '工行.xlsx').is_file()
     assert set(before.values()) <= set(_tree(d).values())   # 每份原件的内容都还在
-    assert (d / layout.MARKER).is_file() and (d / '案件数据包' / 'manifest.json').is_file()
+    assert (d / '软件记录' / layout.MARKER).is_file() and (d / '案件数据包' / 'manifest.json').is_file()
     assert not (d / '未分类').exists() and not (d / LEDGER_NAME).exists()
     # 再运行:没有要做的
     scan = CK.inspect(str(d))

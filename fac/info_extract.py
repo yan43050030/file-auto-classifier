@@ -15,7 +15,7 @@ import re
 from .accounts import (FLOW_SUB, SUMMARY_PREFIX, MADE, UNCLS, _SKIP_DIRS, _is_tidied_path, _read, plan_folder)
 from .company import valid_uscc
 from .idcard import id15_to_18, valid_id15, valid_id18
-from .library import LEDGER_NAME
+from . import keep
 from .util import long_path
 
 OUT_NAME = '人员信息表.xlsx'
@@ -281,7 +281,7 @@ def collect(root, log=print, progress=None, cancel=None, notes=None, materials=N
     from .flowcore import statement_parser as SP
     kind, _items = plan_folder(root)
     unc = os.path.join(root, UNCLS)
-    if kind == 'library' or os.path.isfile(long_path(os.path.join(root, LEDGER_NAME))):
+    if kind == 'library' or keep.has_ledger(root):
         kind = 'library'
         folders = _person_folders(root)
         if os.path.isdir(long_path(unc)):

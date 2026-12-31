@@ -179,7 +179,7 @@ def test_package_file_list(tmp_path):
             return list(csv.DictReader(fp))
     files = read('归档文件.csv')
     assert sorted(f['情况'] for f in files) == sorted(['已计入流水', '开户信息', '疑似空值', '其他资料']), files
-    led = {r['id']: r for r in map(json.loads, open(out / '归档记录.jsonl', encoding='utf-8')) if r['type'] == 'file'}
+    led = {r['id']: r for r in map(json.loads, open(out / '软件记录' / '归档记录.jsonl', encoding='utf-8')) if r['type'] == 'file'}
     assert all(led[f['归档编号']]['sha1'] == f['sha1'] and (out / f['归档路径']).is_file() for f in files)
     man = json.load(open(os.path.join(pkg, 'manifest.json'), encoding='utf-8'))
     det = read('登记明细.csv')
