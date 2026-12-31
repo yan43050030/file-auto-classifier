@@ -354,6 +354,9 @@ def tables_hook(flow_bytes, name, bank='', parsed=None, pairs=(), facts=None, st
 def finish_book(wb, tables, facts):
     """整理页标出补的格子;对方户名补过、账号清洗过的,「对手透视」按补全后的重做。"""
     from . import fillin as FI
+    for ws in wb.worksheets:                  # 以前整理过的,左边两列也冻结着:只留表头行
+        if ws.title.startswith((TIDY, CPS)) and ws.freeze_panes:
+            ws.freeze_panes = 'A' + ws.freeze_panes.lstrip('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
     for sname, res in tables or []:
         suffix = '' if len(tables) == 1 else f'-{sname}'
         for t in (TIDY, f'{TIDY}{suffix}'[:31]):

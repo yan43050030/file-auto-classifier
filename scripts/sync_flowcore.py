@@ -113,6 +113,10 @@ def main(ci: Path) -> None:
                     "from . import fund_kinds as FK")
     qt = qt.replace("from backend.services.acct_norm import", "from .acct_norm import")
     qt = qt.replace("from backend.services.known_info import", "from .known_info import")
+    # 只冻结表头行,左边的列不冻结(用户要求;Case Intel 也会这样改,改了以后这里就不用替换了)
+    good = "ws.freeze_panes = ws.cell(row=header_row + 1, column=1)"
+    qt = qt.replace("ws.freeze_panes = ws.cell(row=header_row + 1, column=min(3, ncol) if ncol > 3 else 1)", good)
+    assert good in qt, "quick_tools._style 冻结的写法变了,请更新 sync_flowcore.py"
     # tidy_one 保存前留一个钩子:本工具在同一个工作簿里加数据透视表,省一次读写
     t = ("def tidy_one(fname: str, b: bytes, drop_mode: str = \"delete\", sort_time: bool = False,\n"
          "             known: Optional[Known] = None) -> ")
