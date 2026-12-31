@@ -108,7 +108,7 @@ python 文件自动分类工具.py -i a.zip b.rar -o out --kw 张三 --kw "李�
 ```bash
 pip install -r requirements-lock.txt     # 锁定版本,含 pyinstaller;和 GitHub 打包用的一致
 
-pyinstaller --onefile --windowed --name 文件自动分类工具V5.15.0 ^
+pyinstaller --onefile --windowed --name 文件自动分类工具V5.16.0 ^
   --icon app.ico --add-data "app.ico;." --add-binary "UnRAR.exe;." ^
   --collect-submodules py7zr --collect-submodules rarfile --collect-submodules pyzipper ^
   --collect-submodules send2trash --collect-submodules openpyxl ^
@@ -119,7 +119,7 @@ pyinstaller --onefile --windowed --name 文件自动分类工具V5.15.0 ^
   文件自动分类工具.py
 ```
 
-生成的 `dist/文件自动分类工具V5.15.0.exe` 拷到任意 Windows 电脑双击即用,无需安装 Python 或 WinRAR。
+生成的 `dist/文件自动分类工具V5.16.0.exe` 拷到任意 Windows 电脑双击即用,无需安装 Python 或 WinRAR。
 (如不需要 Word/PDF 内容匹配,可不装 python-docx / pdfplumber,体积更小。)
 
 > 每次发版由 GitHub Actions 在 Windows 环境自动跑完测试后打包,
@@ -145,6 +145,7 @@ pyinstaller --onefile --windowed --name 文件自动分类工具V5.15.0 ^
 | `fac/pivot.py` | 整理后流水里的 Excel 原生数据透视表 |
 | `fac/flow_tags.py` | 每笔流水的时段、金额档、对手类型、提示,以及按月、按对手合计 |
 | `fac/flow_book.py` / `fac/gui_group.py` | 流水总表、几个人几张卡一起看、共同对手 / 勾选窗口 |
+| `fac/notes.py` | 备注类文字凑全(摘要、备注、留言、附言、用途……几列都带上) |
 | `fac/leads.py` | 补充调取线索(没调取的账户、余额断点、起止时间) |
 | `fac/profile.py` | 人员的关联人、财产、出行等概况,看流水时的资料对照 |
 | `fac/flowcore/flow_layout.py` | 流水表的列顺序和列宽规则(从 Case Intel 同步) |

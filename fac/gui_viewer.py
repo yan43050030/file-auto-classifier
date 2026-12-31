@@ -42,9 +42,9 @@ class RecordModel(QAbstractTableModel):
     """逐笔交易表(几十万行也不卡:只画看得见的行)。"""
     # 要紧的在前(和整理后的 Excel 同一个顺序)
     COLS = [('person', '人员'), ('own', '本方账号 / 卡号'), ('date', '日期'), ('time', '时间'), ('dir', '收付'),
-            ('amount', '金额'), ('counterpart', '对方户名'), ('cp_account', '对方账号'),
+            ('amount', '金额'), ('balance', '余额'), ('counterpart', '对方户名'), ('cp_account', '对方账号'),
             ('memo', '摘要 / 类型'), ('tags', '提示'), ('seen', '资料对照'), ('flag', '粗筛提示'),
-            ('balance', '余额'), ('bank', '银行'), ('cptype', '对方类型'), ('files', '来源文件'), ('row', '行号'), ('merged', '合并说明'), ('clash', '两份不一致')]
+            ('bank', '银行'), ('cptype', '对方类型'), ('files', '来源文件'), ('row', '行号'), ('merged', '合并说明'), ('clash', '两份不一致')]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -98,6 +98,8 @@ class RecordModel(QAbstractTableModel):
                 return f'{d["flag"]}:{d["why"]}'
             if key == 'files':
                 return d.get('path') or ''
+            if key == 'memo':                       # 列里放不下的,停一下看全
+                return d.get('memo') or ''
             if key == 'seen' and d.get('seen'):
                 return d['seen'] + '\n(按姓名、证件号、电话对上的;只凭姓名的不一定是同一个人)'
         return None

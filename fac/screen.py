@@ -9,7 +9,7 @@ from .flowcore import flow_layout as FL
 
 ENV = 'FAC_WRAP'
 LINE, ONE = 15, 19
-_OURS = {20, 36, 52, 68, ONE, *(LINE * k + 4 for k in range(1, 9))}      # 软件设过的行高;别的是用户自己拉的
+_OURS = {20, 36, 52, 68, ONE, *(LINE * k + 4 for k in range(1, 21))}      # 软件设过的行高;别的是用户自己拉的
 
 
 def wrap_on():

@@ -19,6 +19,7 @@ import os
 import re
 from collections import defaultdict
 
+from . import notes
 from .util import long_path
 
 PREFIX = '人员往来_'
@@ -112,6 +113,7 @@ def load_person(person_dir, log=None):
     for x in parsed:
         own = {o['account']: o for o in x.res.meta.get('own_accounts') or []}
         bank_file = A._bank_of(x.filename)
+        cols = notes.columns(x.res.records)
         for r in x.res.records:
             oa = r.get('own_account') or ''
             o = own.get(oa) or {}
@@ -131,6 +133,7 @@ def load_person(person_dir, log=None):
                 'cp_acct': (r.get('counterpart_account') or '').strip(),
                 'memo': ' '.join(dict.fromkeys(filter(None, [r.get('remark'), r.get('tx_type'),
                                                               r.get('channel')])))[:120],
+                'note': notes.text(r, cols, kinds=True),
                 'file': x.filename, 'row': r.get('row_no'),
             })
     p.txs.sort(key=lambda t: t['dt'])
@@ -286,7 +289,7 @@ def _transfer(d, p, q, by_folder):
     lead = p or q
     t = lead['t']
     cents = abs(t['cents'])
-    memo = ' / '.join(dict.fromkeys(x['t']['memo'] for x in (p, q) if x and x['t']['memo']))
+    memo = ' / '.join(dict.fromkeys(x['t']['note'] for x in (p, q) if x and x['t']['note']))
     from_who = p['who'] if p else q['cp_who']
     to_who = q['who'] if q else p['cp_who']
     from_acct = p['t']['acct'] if p else _cp_label(q['t'])
@@ -296,7 +299,7 @@ def _transfer(d, p, q, by_folder):
         'date': t['dt'].strftime('%Y-%m-%d'), 'time': t['dt'].strftime('%H:%M') if (t['dt'].hour or t['dt'].minute) else '',
         'from': p['name'] if p else q['cp_name'], 'from_account': from_acct,
         'to': q['name'] if q else p['cp_name'], 'to_account': to_acct,
-        'memo': memo[:200],
+        'memo': memo,
         'source': '两边流水都有,已配成一笔' if p and q else ('只见付款方流水' if p else '只见收款方流水'),
         'basis': lead['basis'],
         'payer_tx': p['t'] if p else None, 'payee_tx': q['t'] if q else None,
