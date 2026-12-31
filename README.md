@@ -147,7 +147,7 @@ pyinstaller --onefile --windowed --name 文件自动分类工具V5.15.0 ^
 | `fac/flow_book.py` / `fac/gui_group.py` | 流水总表、几个人几张卡一起看、共同对手 / 勾选窗口 |
 | `fac/leads.py` | 补充调取线索(没调取的账户、余额断点、起止时间) |
 | `fac/profile.py` | 人员的关联人、财产、出行等概况,看流水时的资料对照 |
-| `fac/flow_layout.py` | 流水表的列顺序和列宽规则(纯函数,和 Case Intel 同一份) |
+| `fac/flowcore/flow_layout.py` | 流水表的列顺序和列宽规则(从 Case Intel 同步) |
 | `fac/screen.py` | 按上面的规则调整理页:挪列、列宽、行高、自动换行开关 |
 | `fac/own_account.py` | 整理后流水里的本方账号、本方卡号(含给以前整理过的补上) |
 | `fac/flowcore/` | 流水识别核心(Case Intel 同步副本,勿手改;`python scripts/sync_flowcore.py <case-intel 目录>` 更新) |

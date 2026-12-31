@@ -144,7 +144,7 @@ def test_flow_book_row_card_first():
 
 
 def _order(rows, *head):
-    from fac import flow_layout as FL
+    from fac.flowcore import flow_layout as FL
     from fac.fillin import group_of
     o, n = FL.tidy_order(list(head), lambda j: [r[j] for r in rows], group_of)
     got = [head[j] for j in o]

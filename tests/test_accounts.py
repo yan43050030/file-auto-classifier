@@ -497,7 +497,7 @@ def test_large_flow_tidy_keeps_formats_beyond_2000_rows(tmp_path):
     wb = openpyxl.load_workbook(d / '流水_软件整理.xlsx')
     ws = wb['整理后流水']
     money_col = next(c.column for c in ws[1] if c.value in ('收入金额', '交易金额', '金额'))
-    assert ws.cell(2500, money_col).number_format == '#,##0.00'
+    assert ws.cell(2500, money_col).number_format == '#,##0.00_ '
     assert wb['透视表']._pivots and wb['透视数据'].max_row == 2601
 
 
