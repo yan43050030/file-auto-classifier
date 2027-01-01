@@ -146,6 +146,7 @@ pyinstaller --onefile --windowed --name 文件自动分类工具V5.16.0 ^
 | `fac/flow_tags.py` | 每笔流水的时段、金额档、对手类型、提示,以及按月、按对手合计 |
 | `fac/flow_book.py` / `fac/gui_group.py` | 流水总表、几个人几张卡一起看、共同对手 / 勾选窗口 |
 | `fac/notes.py` | 备注类文字凑全(摘要、备注、留言、附言、用途……几列都带上) |
+| `fac/leftover.py` | 「手动放入的材料」里没归档完的文件:不当人员,认得出是谁的归到那个人 |
 | `fac/leads.py` | 补充调取线索(没调取的账户、余额断点、起止时间) |
 | `fac/profile.py` | 人员的关联人、财产、出行等概况,看流水时的资料对照 |
 | `fac/flowcore/flow_layout.py` | 流水表的列顺序和列宽规则(从 Case Intel 同步) |
