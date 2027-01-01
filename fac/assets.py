@@ -63,10 +63,11 @@ def _one_sheet_flow(path):
 def _files(folder):
     from .accounts import _SKIP_DIRS, COPY_DIR, MADE
     from .info_extract import _flow_names
+    from .keep import BACKUP_PREFIX
     from .layout import walk
     below = {}
     for r, dirs, files in walk(folder):
-        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and d != COPY_DIR and not d.startswith('.'))
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and d != COPY_DIR and not d.startswith(('.', BACKUP_PREFIX)))
         flows = below[r] = below.get(os.path.dirname(r), set()) | (_flow_names(r) if any(f.startswith(MADE) for f in files) else set())
         for f in sorted(files):
             p = os.path.join(r, f)
@@ -98,12 +99,14 @@ def collect(root, log=None, progress=None, cancel=None):
     """整个归档库(或一个文件夹)的协查资料 → [Item],只列读出了内容、或有没认出的表的。"""
     from .accounts import _read, plan_folder
     from .info_extract import _person_folders
-    from . import keep
+    from . import keep, leftover
     from .library import UNCLS_DIR
     root = os.path.normpath(root)
     unc = os.path.join(root, UNCLS_DIR)
     lib = keep.has_ledger(root) or plan_folder(root)[0] == 'library'
-    folders = (_person_folders(root) + ([unc] if os.path.isdir(long_path(unc)) else [])) if lib else [root]
+    loose = leftover.dirs(root) if lib else []
+    folders = (_person_folders(root) + ([unc] if os.path.isdir(long_path(unc)) else []) + loose) if lib else [root]
+    whose = leftover.Whose(root) if loose else None
     known = ledger_files(root)
     jobs = [(d, p) for d in folders for p in _files(d)]
     out = []
@@ -124,7 +127,7 @@ def collect(root, log=None, progress=None, cancel=None):
                 log(f'  [提示] {os.path.basename(p)} 没读出资料:{e}')
             continue
         if book.records or book.unknown:
-            out.append(Item(os.path.basename(d) if lib and d != unc else '', p, rel.replace('\\', '/'), name, unit, sha,
+            out.append(Item(whose(p) if d in loose else os.path.basename(d) if lib and d != unc else '', p, rel.replace('\\', '/'), name, unit, sha,
                             book.records, book.unknown))
     return out
 

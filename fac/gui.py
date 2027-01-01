@@ -1899,6 +1899,11 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
         if res.get('ask'):
             msg += (f'\n\n有 {res["ask"]} 对账号、卡号不全的账户可能是同一个,没有合并。到「流水查看」页选这个人,点黄色的'
                     '「🔗 是不是同一账户」确认。')
+        left = res.get('left_loose')
+        if left:
+            from .library import LOOSE_DIR
+            msg += (f'\n\n「{LOOSE_DIR}」里还剩 {len(left)} 个文件没有归档:' + '、'.join(os.path.basename(f) for f in left[:5])
+                    + (' 等' if len(left) > 5 else '') + '。关掉正在打开它们的程序,再整理一次;子文件夹里的请自己挪到要放的位置。')
         if res['no_flow']:
             msg += f'\n{len(res["no_flow"])} 个没有认出流水(可能是 PDF / 扫描件 / 回函)。'
         if res['failed']:

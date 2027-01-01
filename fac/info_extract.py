@@ -12,6 +12,7 @@
 import os
 import re
 
+from . import leftover
 from .accounts import (FLOW_SUB, SUMMARY_PREFIX, MADE, UNCLS, _SKIP_DIRS, _is_tidied_path, _read, plan_folder)
 from .company import valid_uscc
 from .idcard import id15_to_18, valid_id15, valid_id18
@@ -87,7 +88,7 @@ def _tables(folder):
     out, flows = [], {}
     for r, dirs, files in walk(folder):
         flows[r] = flows.get(os.path.dirname(r), set()) | (_flow_names(r) if any(f.startswith(MADE) for f in files) else set())
-        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith('.'))
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith(('.', keep.BACKUP_PREFIX)))
         for f in sorted(files):
             p = os.path.join(r, f)
             if f.startswith(('~$', '.', *MADE)) or not f.lower().endswith(SHEET_EXTS + DOC_EXTS) or f in flows[r]:
@@ -287,8 +288,11 @@ def collect(root, log=print, progress=None, cancel=None, notes=None, materials=N
         folders = _person_folders(root)
         if os.path.isdir(long_path(unc)):
             folders.append(unc)
+        loose = leftover.dirs(root)
+        folders += loose
     else:
-        folders = [root]
+        folders, loose = [root], []
+    whose = leftover.Whose(root) if loose else None
     from . import assets
     items = {it.path: it for it in materials} if materials is not None else \
         {it.path: it for it in assets.collect(root, cancel=cancel)}
@@ -304,7 +308,7 @@ def collect(root, log=print, progress=None, cancel=None, notes=None, materials=N
         b = _read(path)
         if not b:
             continue
-        person = '' if d == unc or kind != 'library' else os.path.basename(d)
+        person = whose(path) if d in loose else '' if d == unc or kind != 'library' else os.path.basename(d)
         from . import parse_cache
         rows = [] if path.lower().endswith(DOC_EXTS) else parse_cache.parse_opening(os.path.basename(path), b)
         # 没有账号 / 卡号 / 银行的不算银行开户信息(户籍表、通讯录也有姓名证号),交给通用摘录

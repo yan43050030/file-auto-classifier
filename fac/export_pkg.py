@@ -102,7 +102,8 @@ def _file_rows(lib, recs, used):
     from .library import Library, SPECIAL_FOLDERS, UNCLS_DIR
     from .util import sha1_of
     opened = {_norm(r['file']) for r in recs if r.get('source') == '银行开户信息'}
-    from . import layout
+    from . import layout, leftover
+    from .keep import BACKUP_PREFIX
     L, in_place = Library(lib), layout.in_place(lib)
     items, seen = [], set()
     for rid, st in L.current_files().items():
@@ -115,16 +116,18 @@ def _file_rows(lib, recs, used):
     if layout.in_place(lib):
         dirs_ = [(layout.label(d), d) for d in layout.people(lib)]
     else:
-        dirs_ = [(f, os.path.join(lib, f)) for f in sorted(L.existing) + [UNCLS_DIR]]
+        dirs_ = [(f, os.path.join(lib, f)) for f in sorted(L.existing) + [UNCLS_DIR]] + [('', d) for d in leftover.dirs(lib)]
+    whose = leftover.Whose(lib)
     for folder, pdir in dirs_:
         for root, dirs, files in layout.walk(pdir):
-            dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
+            dirs[:] = sorted(d for d in dirs if not d.startswith(('.', BACKUP_PREFIX)))
             for f in sorted(files):
                 rel = os.path.relpath(os.path.join(root, f), long_path(lib))
                 if f.startswith(('~$', '.')) or is_generated(rel) or _norm(rel) in seen:
                     continue
                 try:
-                    items.append((folder, '', sha1_of(_original(pdir, os.path.join(root, f))), '', f, rel))
+                    p = os.path.join(root, f)
+                    items.append((folder or whose(p) or UNCLS_DIR, '', sha1_of(_original(pdir, p)), '', f, rel))
                 except OSError:
                     continue
     out = []
@@ -289,6 +292,24 @@ def _name_folders(lib, rows, head, cancel=None):
     return rows
 
 
+def _unsure_names(lib, rows, head):
+    """文件夹是你自己建的、名字看不出是谁(「补充反馈」「工行材料」)、里面又不止一个人的:姓名留空,不拿文件夹名顶替,
+    也不随便写其中一个人,免得 Case Intel 多建一个人。"""
+    from . import layout
+    from .library import Library
+    i_name, i_code = head.index('姓名 / 名称'), head.index('证件号 / 信用代码')
+    made = set() if layout.in_place(lib) else {st['folder'] for st in Library(lib).current_files().values()}
+    out = []
+    for r in rows:
+        r = list(r)
+        if r[0] not in made and os.path.isdir(long_path(os.path.join(lib, str(r[0])))) and not layout.like_person(str(r[0])):
+            names = [x for x in str(r[i_name] or '').split('、') if x and x != r[0]]
+            if len(names) != 1:
+                r[i_name] = r[i_code] = ''
+        out.append(r)
+    return out
+
+
 def _as_read(x, v):
     """合并前的一笔:取值用这一份原来的。"""
     from .fillin import clean_acct
@@ -337,6 +358,7 @@ def _export(lib, out, log, progress, cancel, books=False):
     people_rows, _rev = IE.summarize(recs) if recs else ([], [])
     if layout.in_place(lib):
         people_rows = _name_folders(lib, people_rows, IE.HEAD_SUM, cancel)
+    people_rows = _unsure_names(lib, people_rows, IE.HEAD_SUM)
     n_people = _w(os.path.join(out, '人员.csv'), IE.HEAD_SUM, people_rows)
 
     det_head = ['人员文件夹'] + IE.HEAD_DETAIL

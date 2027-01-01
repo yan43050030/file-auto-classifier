@@ -42,7 +42,8 @@ def _loose_items(root):
         names = sorted(os.listdir(long_path(root)))
     except OSError:
         return []
-    return [os.path.join(root, n) for n in names
+    from . import leftover
+    return leftover.files(root, top=True) + [os.path.join(root, n) for n in names
             if not n.startswith(('.', '~$', *_TOOL_FILES)) and n not in ('Thumbs.db', 'desktop.ini', *keep.NAMES)
             and not n.endswith('.tmp') and os.path.isfile(long_path(os.path.join(root, n)))]
 
@@ -200,6 +201,8 @@ def _inspect(path, pw_path=''):
     back = putback.plan(root) if top else {'tops': []}
     flat = putback.flattened(root) if back['tops'] else []
     files['putback'] = back['tops']
+    if back['tops']:                            # 要放回原样的:里面的压缩包由放回原样处理,不再归档一遍
+        files['loose'] = [f for f in files['loose'] if os.path.dirname(f) == root]
     from . import info_extract
     from . import export_pkg, tidyup
     old = root == path and not mine and tidyup.is_old(root)
@@ -473,7 +476,13 @@ def run(scan, keys, summary=True, log=print, progress=None, cancel=None, monitor
             except (OSError, ValueError):
                 pass
     try:
-        return _run(scan, keys, summary, tee, progress, cancel, monitor, workers, make_opts)
+        res = _run(scan, keys, summary, tee, progress, cancel, monitor, workers, make_opts)
+        from . import leftover
+        left = res['left_loose'] = leftover.clean(scan['root'])
+        if left:
+            tee(f'[提示] 「{LOOSE_DIR}」里还剩 {len(left)} 个文件没有归档:' + '、'.join(os.path.basename(f) for f in left[:20])
+                + (' 等' if len(left) > 20 else ''))
+        return res
     except Exception as e:
         tee(f'[错误] {e}')
         raise

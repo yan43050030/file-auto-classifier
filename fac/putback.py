@@ -16,7 +16,7 @@ from . import keep
 from .library import Library
 from .util import long_path, sha1_of
 
-LOOSE_DIR = '手动放入的材料'
+from .library import LOOSE_DIR  # noqa: E402
 ASIDE = '当时归到别处的'
 _STAMP = re.compile(r'(\d{8}_\d{6})')
 

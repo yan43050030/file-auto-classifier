@@ -23,7 +23,24 @@ LEDGER_NAME = keep.LEDGER
 # 这些是工具自己的功能文件夹,不是人员/企业
 OVER_DIR = '解压超限'
 UNCLS_DIR = '未分类'
-SPECIAL_FOLDERS = {keep.DIR, UNCLS_DIR, '解压失败', '暂未解压', OVER_DIR, '原始反馈'}
+LOOSE_DIR = '手动放入的材料'        # 整理时的临时文件夹;没挪完会留下,可能带「(2)」
+
+
+def is_loose(name):
+    return str(name or '').startswith(LOOSE_DIR)
+
+
+class _Special(set):
+    """不是人员、企业的文件夹名。「手动放入的材料」后面可能带编号,按开头认。"""
+
+    def __contains__(self, name):
+        return super().__contains__(name) or is_loose(name)
+
+    def __sub__(self, other):
+        return _Special(super().__sub__(other))
+
+
+SPECIAL_FOLDERS = _Special({keep.DIR, UNCLS_DIR, '解压失败', '暂未解压', OVER_DIR, '原始反馈'})
 # 结果目录顶层的工具自身文件(不是归档的材料)
 _TOOL_FILES = ('反馈核对表', '文件名对照表', '分类日志_', '整理台账_', '整理报告', '整理历史',
                '人员往来_', '待整理流水', '涉案信息摘录', '人员信息表.xlsx', '资产信息表.xlsx', '人员信息表_软件生成', '资产信息表_软件生成', '重复资料清单', '流水总表_', '共同对手', '流水组合', '补充调取线索', '就地整理.json', '同一账户.json')
