@@ -71,8 +71,8 @@ def _within(t, o):
     return t in o and (t == o or t in _CUT.split(o) or len(t) >= 4 and not re.fullmatch(r'[\d.\-]+', t))
 
 
-def text(x, known=None, kinds=False):
-    """一笔的全部备注类文字,重复的不写两遍。known:columns 的结果;kinds:后面再接上交易类型、渠道。"""
+def text(x, known=None, kinds=False, sep=' '):
+    """一笔的全部备注类文字,重复的不写两遍。known:columns 的结果;kinds:后面再接上交易类型、渠道。sep:几段之间用什么隔开。"""
     known = {} if known is None else known
     parts = [x.get('remark')]
     for raw in _raws(x):
@@ -92,4 +92,4 @@ def text(x, known=None, kinds=False):
             t = str(t or '').strip()
             if t not in _EMPTY and not any(t in o for o in out):
                 out.append(t)
-    return ' '.join(out)
+    return sep.join(out)

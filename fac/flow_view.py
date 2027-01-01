@@ -80,7 +80,8 @@ def load_person(person_dir, cancel=None, step=None):
     from . import notes
     cols = notes.columns(d['_src'] for d in recs)
     for d in recs:
-        d['memo'] = notes.text(d['_src'], cols, kinds=True)
+        d['segs'] = notes.text(d['_src'], cols, kinds=True, sep='；')
+        d['memo'] = notes.text(d['_src'], cols, kinds=True) if '；' in d['segs'] else d['segs']
     recs.sort(key=lambda d: (d['date'], d['time']))
     sus_keys = {}
     for s in r.get('suspicious') or []:
@@ -133,7 +134,7 @@ def filter_records(recs, own='', date_from='', date_to='', direction='', text=''
             continue
         if tag == SEEN and not d.get('seen') or tag and tag != SEEN and tag not in d['tags']:
             continue
-        if t and t not in ' '.join((d['counterpart'], d['cp_account'], d['remark'], d.get('memo') or '', f"{abs(d['amount']):.2f}",
+        if t and t not in ' '.join((d['counterpart'], d['cp_account'], d['remark'], d.get('memo') or '', d.get('real') or '', f"{abs(d['amount']):.2f}",
                                     d['file'])).lower():
             continue
         out.append(d)

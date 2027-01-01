@@ -118,7 +118,7 @@ def screen(parsed, own_numbers, holder_names, rl=None, births=None, family=None)
     from .flowcore import festivals as FE
     from .flowcore import fund_kinds as FK
     from .flowcore import names as NM
-    from .flowcore import quick_tools as QT
+    from .flowcore import cash_kind
     from .flowcore import statement_parser as SP
 
     rl = {**DEFAULTS, **(rl or rules())}
@@ -195,7 +195,7 @@ def screen(parsed, own_numbers, holder_names, rl=None, births=None, family=None)
 
         # 存取现:摘要是现金类、且没有对方账号("ATM 转账给某人"这类有对方账号的照常往下查)
         person = bool(cp) and cp not in holders and NM.is_person_name(cp)
-        if QT._CASH.search(text) and not cp_acct:
+        if cash_kind.side(not is_in, text, cp_acct, '' if cp in holders else r.get('counterpart') or ''):
             if a >= big:
                 add('大额存取现', f'单笔{"存现" if is_in else "取现"} {a:,.2f} 元')
             continue

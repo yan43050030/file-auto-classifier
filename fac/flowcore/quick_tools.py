@@ -26,6 +26,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Callable, Optional
 
+from . import cash_kind
 from . import flow_layout as FL
 from . import fund_kinds as FK
 from . import statement_parser as SP
@@ -184,7 +185,6 @@ def _dt(r: dict) -> str:
 # ═══════════════════════════════════════════════════════════
 # 一、账户快捷统计
 # ═══════════════════════════════════════════════════════════
-_CASH = re.compile(r"现金|ATM|atm|取现|存现|取款|存款机|柜面存|柜面取")
 
 
 @dataclass
@@ -253,7 +253,8 @@ def stats_from_parsed(parsed: list[Parsed]) -> dict:
                     continue
             s[d] += abs(amt)
             cnt[d] += 1
-            if _CASH.search(f"{r.get('channel', '')} {r.get('remark', '')} {r.get('tx_type', '')}"):
+            if cash_kind.side(amt < 0, f"{r.get('channel', '')} {r.get('remark', '')} {r.get('tx_type', '')}", r.get("counterpart_account") or "",
+                              r.get("counterpart") or "", a.name):
                 s[f"cash_{d}"] += abs(amt)
                 cnt[f"cash_{d}"] += 1
         bals = [(r["balance_after"], _dt(r)) for r in rs if r.get("balance_after") is not None]

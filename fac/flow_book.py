@@ -28,18 +28,18 @@ from .util import long_path
 GROUPS = '流水组合.json'
 COMMON = '共同对手_软件生成.xlsx'
 PER_SHEET = 100_000
-_FMT = '5'                         # 表的样子变了就加一,旧表会重写
+_FMT = '6'                         # 表的样子变了就加一,旧表会重写
 _MARK = 'FAC流水总表'
 
 # _row 里各项的顺序;表里的顺序见 HEAD
 _FIELDS = ['日期', '时间', '人员', '户名', '银行', '本方账户', '收付', '收入', '支出', '余额', '币种', '对方户名', '对方类型',
-           '对方账号', '摘要', '提示', '资料对照', '来源文件', '行号', '合并说明', '两份不一致', '本方账号']
+           '对方账号', '摘要', '提示', '资料对照', '来源文件', '行号', '合并说明', '两份不一致', '本方账号', '实际对手']
 # 要紧的在前,普通屏幕不左右滑动就能看到(和 flow_layout 同一个顺序);有外币时币种跟在余额后面
 _WIDTHS = {'人员': 9, '本方账户': 21, '日期': 11, '时间': 9, '收付': 6, '收入': 14, '支出': 14, '余额': 15, '对方户名': 22, '对方账号': 21, '摘要': 28,
-           '提示': 16, '资料对照': 18, '币种': 8, '对方类型': 10, '户名': 14, '银行': 12, '来源文件': 30, '行号': 7,
+           '提示': 16, '实际对手': 22, '资料对照': 18, '币种': 8, '对方类型': 10, '户名': 14, '银行': 12, '来源文件': 30, '行号': 7,
            '合并说明': 30, '两份不一致': 30, '本方账号': 24}
 HEAD = list(_WIDTHS)
-_FOLD = ('对方户名', '摘要', '提示', '资料对照')
+_FOLD = ('对方户名', '摘要', '提示', '实际对手', '资料对照')
 
 
 # ---------- 几个人、几张卡合在一起 ----------
@@ -122,7 +122,7 @@ def merge(members, index=None):
     AM.mark(recs)
     if index is not None:
         for x in recs:
-            x['seen'] = '' if x.get('inner') or x['cptype'] in (FT.PAY, FT.BANK) else index.look(x['folder'], x)
+            x['seen'] = FT.seen(index, x['folder'], x)
     recs.sort(key=lambda x: (x['date'], x['time']))
     return {'records': recs, 'accounts': accts, 'names': names}
 
@@ -254,7 +254,7 @@ def _row(x, cards=None):
             a if a > 0 else None, -a if a < 0 else None, x['balance'] if x['balance'] not in (None, '') else None,
             x.get('fx') or '人民币', x['counterpart'], x['cptype'], x['cp_account'], x.get('memo') or x['remark'], '、'.join(x['tags']), x.get('seen') or '', x.get('files') or x['file'],
             str(x['row'] or ''), x.get('merged') or '', x.get('clash') or '',
-            x['own'] if card and FT.norm(card) != FT.norm(x['own']) else '']
+            x['own'] if card and FT.norm(card) != FT.norm(x['own']) else '', x.get('real') or '']
 
 
 def _pages(rows):
@@ -383,7 +383,7 @@ def write(path, title, got):
         put(r, FT.MONTH_MONEY)
     done()
     ws, put, done = _sheet(wb, '对手合计', FT.CP_HEAD, [28, 10, 9, 15, 9, 15, 15, 9, 12, 12, 30, 40, 8],
-                           '同名的合在一起,不一定是同一个人,请看对方账号。')
+                           '同名的合在一起,不一定是同一个人,请看对方账号。经支付平台付的,按摘要附言里写的实际对手算,看不出的写「商户不明」。')
     for r in FT.by_counterpart(recs, lambda x: label.get(FT.norm(x['own'])) or x['own']):
         put(r, FT.CP_MONEY)
     done()
@@ -556,12 +556,15 @@ class Common:
         for x in got['records']:
             if not FT.outside(x) or x['cptype'] in (FT.NONE, FT.BANK):
                 continue
-            name, acct = FT.plain_name(x['counterpart']), FT.norm(x['cp_account'])
+            if x.get('real') and not x.get('real_name'):         # 只知道经哪个平台,不知道是谁
+                continue
+            real, typ = x.get('real_name'), x['real_type'] if x.get('real') else x['cptype']
+            name, acct = FT.plain_name(real or x['counterpart']), '' if real else FT.norm(x['cp_account'])
             if not name and not acct:
                 continue
             if name and acct:
                 self.acct_name.setdefault(acct, set()).add(name)
-            v = self.pairs.setdefault((name or '#' + acct, folder), {'type': x['cptype'], 'in': [0, Decimal(0)], 'out': [0, Decimal(0)],
+            v = self.pairs.setdefault((name or '#' + acct, folder), {'type': typ, 'in': [0, Decimal(0)], 'out': [0, Decimal(0)],
                                                                     'first': x['date'], 'last': x['date'], 'accts': OrderedDict(), 'fx': set()})
             c = v['in' if x['amount'] > 0 else 'out']
             c[0] += 1
@@ -619,7 +622,7 @@ class Common:
         if not _same(path, digest):
             wb = Workbook(write_only=True)
             _ws, put, done = _sheet(wb, '共同对手', COMMON_HEAD, [24, 10, 8, 36, 16, 20, 9, 15, 9, 15, 15, 12, 12, 34, 8],
-                                    '同时和案内几个人往来的对手(人员的收入 / 支出)。个人和单位排在前面,支付平台、公用收费单位参考意义不大。'
+                                    '同时和案内几个人往来的对手(人员的收入 / 支出)。个人和单位排在前面。经支付平台付的,按摘要附言里写的实际对手算;看不出是谁的不列。商户、公用收费单位参考意义不大。'
                                     '「只是同名」的要核对是不是同一个人。本人账户互转、理财往返、银行内部的不列。')
             for r in top:
                 put(r, (7, 9, 10))

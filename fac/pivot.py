@@ -128,6 +128,7 @@ def tagged(res, recs, own_info=None):
 
 def rows_from_records(res, bank='', raw_cols=(), own_info=None):
     """SP.ParseResult → 透视数据的行(按时间排好)。raw_cols 给了就在后面接上原表行号和原表这些列。"""
+    from . import flow_tags as FT
     from .flowcore import fund_kinds as FK
     own = {o['account']: o for o in res.meta.get('own_accounts') or []}
     out = []
@@ -146,7 +147,7 @@ def rows_from_records(res, bank='', raw_cols=(), own_info=None):
         out.append([d, d[:7], d[:4], o.get('name') or r.get('own_name') or '', acct or '(未写账号)',
                     '收' if amt > 0 else '付', float(abs(amt)), float(amt) if amt > 0 else None,
                     float(-amt) if amt < 0 else None, float(amt),
-                    cp_label(r), cp or '（无对方户名）', (r.get('counterpart_account') or '').strip(),
+                    FT.cp_name(tag) if tag['real'] else cp_label(r), cp or '（无对方户名）', (r.get('counterpart_account') or '').strip(),
                     memo, (r.get('tx_type') or '').strip(), FK.NAMES[kind] + '往返' if kind else '一般收支',
                     tag['cptype'], tag['period'], tag['band'], '、'.join(tag['tags']) or '(无)']
                    + ([str(r.get('row_no', ''))] + [_clean_text(raw.get(h, '')) for h in raw_cols] if raw_cols else []))
