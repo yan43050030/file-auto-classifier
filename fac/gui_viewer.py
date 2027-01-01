@@ -43,7 +43,7 @@ class RecordModel(QAbstractTableModel):
     # 要紧的在前(和整理后的 Excel 同一个顺序)
     COLS = [('person', '人员'), ('own', '本方账号 / 卡号'), ('date', '日期'), ('time', '时间'), ('dir', '收付'),
             ('amount', '金额'), ('balance', '余额'), ('counterpart', '对方户名'), ('cp_account', '对方账号'),
-            ('memo', '摘要 / 类型'), ('tags', '提示'), ('seen', '资料对照'), ('flag', '粗筛提示'),
+            ('memo', '摘要 / 类型'), ('tags', '提示'), ('real', '实际对手'), ('seen', '资料对照'), ('flag', '粗筛提示'),
             ('bank', '银行'), ('cptype', '对方类型'), ('files', '来源文件'), ('row', '行号'), ('merged', '合并说明'), ('clash', '两份不一致')]
 
     def __init__(self, parent=None):
@@ -444,8 +444,7 @@ class ViewerMixin:
         from . import flow_tags as FT
         folder = os.path.basename(self.cmb_fv_person.currentData() or '')
         for x in data['records']:
-            x['seen'] = '' if x.get('inner') or x['cptype'] in (FT.SELF, FT.PAY, FT.BANK) else \
-                index.look(x.get('folder') or folder, x)
+            x['seen'] = FT.seen(index, x.get('folder') or folder, x) if x['cptype'] != FT.SELF else ''
         data['index'] = index
         if self.cmb_fv_tag.currentData():
             self._fv_apply()
@@ -509,13 +508,16 @@ class ViewerMixin:
         import html
         from . import flow_tags as FT
         x = self.fv_model.rows[index.row()]
-        name, acct = FT.plain_name(x['counterpart']), FT.norm(x['cp_account'])
+        def who(y):
+            """(户名, 账号):经支付平台的按实际对手,看不出的按「经……」。"""
+            return (FT.plain_name(FT.cp_name(y)), '') if y.get('real') else (FT.plain_name(y['counterpart']), FT.norm(y['cp_account']))
+        name, acct = who(x)
         if not name and not acct:
             self.lbl_fv_row.setText('这一笔没写对方。')
             return
-        same = [y for y in data['records'] if (acct and FT.norm(y['cp_account']) == acct) or (name and FT.plain_name(y['counterpart']) == name)]
+        same = [y for y in data['records'] if (acct and who(y)[1] == acct) or (name and who(y)[0] == name)]
         i, o = [y for y in same if y['amount'] > 0], [y for y in same if y['amount'] < 0]
-        lines = [f'<b>{html.escape(name or x["cp_account"])}</b>({x["cptype"]})',
+        lines = [f'<b>{html.escape(name or x["cp_account"])}</b>({x["real_type"] if x.get("real") else x["cptype"]})',
                  f'共 {len(same)} 笔:收 {len(i)} 笔 {_money(sum(y["amount"] for y in i))},付 {len(o)} 笔 {_money(-sum(y["amount"] for y in o))}',
                  f'{min(y["date"] for y in same)[:10]} 至 {max(y["date"] for y in same)[:10]}']
         if x['tags']:

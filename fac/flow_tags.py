@@ -16,12 +16,12 @@ BANDS = ((1000, '1千以下'), (10000, '1千-1万'), (50000, '1万-5万'), (1000
 BAND_TOP = '100万以上'
 SELF, PERSON, ORG, PAY, BANK, OTHER, NUM, NONE = (
     '本人账户', '个人', '单位', '支付平台', '银行内部', '其他户名', '只有账号', '未写对方')
+SHOP = '商户'                     # 经支付平台、扫码付款的店铺
 GROUP = '组内互转'
 ROUND = '往返'                    # 理财往返、证券往返、定期往返
 
 _PAY = re.compile(r'财付通|支付宝|微信|零钱|备付金|网联|银联|拉卡拉|快钱|易宝|云闪付|翼支付|京东支付|美团支付|抖音支付|余额宝')
 _BANK = re.compile(r'结息|利息|手续费|工本费|年费|短信费|待清算|待结算|过渡|暂收|暂付|内部户|应付|应收|批量|业务清算')
-_NOT_CASH = re.compile(r'现金管理|现金宝|现金分期|现金贷')
 _MASKED = re.compile(r'^[\u4e00-\u9fa5]{1,2}[xX*＊某]{1,30}[\u4e00-\u9fa5]{0,2}$')      # 打了码的姓名:张*、李xx、王*明
 _SHOP = re.compile(r'店|咖啡|餐|饮|火锅|烧烤|果品|票务|互联网票|医院|[三一二]院$|商厦|商场|驿站|快递|物流|广场|影城|公寓|园$|坊$|馆$')
 _NIGHT_MIN = Decimal(1000)
@@ -80,21 +80,54 @@ def _type_of_name(n):
     return ORG if NM.is_org(n) else OTHER
 
 
-def of_record(r):
-    """识别结果的一条 → 这里用的样子。"""
+def of_record(r, cols=None):
+    """识别结果的一条 → 这里用的样子。cols:notes.columns 的结果,没给就只按列名认备注类的列。"""
+    from . import notes
     text = ' '.join(t for t in (r.get('remark'), r.get('tx_type'), r.get('channel')) if t)
     return {'date': r.get('tx_date') or '', 'time': r.get('tx_time') or '', 'amount': _dec(r.get('amount')),
             'own': r.get('own_account') or r.get('own_card') or '', 'counterpart': r.get('counterpart') or '',
             'cp_account': r.get('counterpart_account') or '', 'remark': text, 'fx': r.get('_fx') or '',
-            'balance': r.get('balance_after')}
+            'balance': r.get('balance_after'),
+            # 支付平台的才要把几列备注凑全,去里面找实际对手
+            'segs': notes.text(r, _BY_NAME if cols is None else cols, kinds=True, sep='；')
+            if _maybe_real(r.get('counterpart') or '', ' '.join(str(v) for v in (r.get('remark'), *(r.get('raw') or {}).values()) if v)) else ''}
+
+
+_BY_NAME = {}                     # 列名是不是备注类(只看列名,和文件无关)
+
+
+@lru_cache(maxsize=100_000)
+def _platform(name):
+    from .flowcore import real_cp as RC
+    return RC.is_platform(name)
+
+
+def _maybe_real(name, text):
+    return _platform(name) or '码' in text or '商户消费' in text or '商家消费' in text or '面对面收款' in text or '当面付' in text
+
+
+def real_of(x, holders=()):
+    """对方是支付平台、清算机构(或扫码付给店铺)的,从摘要附言里找实际对手 → (名字, 类型, 给人看的写法)。
+    规则和 Case Intel 同一份(flowcore.real_cp)。对方就是原来写的那个 → ('', '', '');看不出是谁的,名字是空的、写法照实说。"""
+    from .flowcore import real_cp as RC
+    name, text = (x.get('counterpart') or '').strip(), x.get('segs') or x.get('remark') or ''
+    if not _maybe_real(name, text):
+        return '', '', ''
+    r = RC.who(name, text)
+    if not r.via and not (r.name and x['amount'] < 0):
+        return '', '', ''
+    if r.name and plain_name(r.name) in holders:             # 自己的零钱、钱包
+        return '', SELF, r.label
+    return r.name, {'person': PERSON, 'shop': SHOP}.get(r.kind, PAY), r.label
 
 
 def annotate(recs, own=(), holders=(), rules=None):
     """recs:[{date, time, amount, own, counterpart, cp_account, remark}];每条补上
-    period、band、cptype、round(哪类往返)、cash(存现 / 取现)、tags([提示])。
+    period、band、cptype、round(哪类往返)、cash(存现 / 取现)、tags([提示])、
+    real(实际对手,给人看)、real_name、real_type。counterpart、cptype 仍是原表写的那个。
     own:本人名下的账号卡号;holders:本人户名。"""
     from .flowcore import fund_kinds as FK
-    from .flowcore import quick_tools as QT
+    from .flowcore import cash_kind
     from . import suspicious
     big = Decimal((rules or suspicious.rules())['big'])
     own = {norm(n) for n in own if n}
@@ -108,8 +141,10 @@ def annotate(recs, own=(), holders=(), rules=None):
         kind = FK.round_trip(f'{text} {x["counterpart"]}'.strip(), x['cp_account'], int(amt * 100))
         x['round'] = FK.NAMES[kind] + ROUND if kind else ''
         x['cash'] = ''
-        if not x['cp_account'] and QT._CASH.search(text) and not _NOT_CASH.search(text):
+        if cash_kind.side(amt < 0, text, x['cp_account'], x['counterpart']) or \
+                plain_name(x['counterpart']) in holders and cash_kind.side(amt < 0, text, x['cp_account']):
             x['cash'] = '存现' if amt > 0 else '取现'
+        x['real_name'], x['real_type'], x['real'] = real_of(x, holders)
         tags = x['tags'] = []
         if x['round']:
             tags.append(x['round'])
@@ -138,13 +173,25 @@ def annotate(recs, own=(), holders=(), rules=None):
     return recs
 
 
+def seen(index, folder, x):
+    """资料对照(profile.Index.look):经支付平台付给个人的,按实际对手去对。"""
+    if x.get('inner') or x['cptype'] == BANK:
+        return ''
+    if x.get('real'):
+        return index.look(folder, {'counterpart': x['real_name']}) if x['real_type'] == PERSON and x['real_name'] else ''
+    return '' if x['cptype'] == PAY else index.look(folder, x)
+
+
 def outside(x):
     """算不算对外的收支:理财等往返、本人账户互转、组内互转不算。"""
     return not (x['round'] or x['cptype'] == SELF or x.get('inner'))
 
 
 def cp_name(x):
+    """合计时算在谁头上:经支付平台的算实际对手;看不出的写「经……,商户不明」,不把平台当成一个大对手。"""
     from .pivot import cp_label
+    if x.get('real'):
+        return x.get('real_name') or x['real']
     return cp_label({'counterpart': x['counterpart'], 'counterpart_account': x['cp_account'], 'remark': x.get('remark')})
 
 
@@ -206,19 +253,20 @@ def by_counterpart(recs, own_label=None):
         if not outside(x):
             continue
         label = cp_name(x)
+        typ = x['real_type'] if x.get('real') else x['cptype']
         if x['cp_account'] and not plain_name(x['counterpart']):
             got = names.get(norm(x['cp_account'])) or ()
             label = next(iter(got)) if len(got) == 1 else label
         k = (x.get('fx') or '', plain_name(label))
-        c = out.setdefault(k, {'name': label, 'type': x['cptype'], 'in': [0, zero], 'out': [0, zero], 'first': x['date'],
+        c = out.setdefault(k, {'name': label, 'type': typ, 'in': [0, zero], 'out': [0, zero], 'first': x['date'],
                                'last': x['date'], 'accts': OrderedDict(), 'own': OrderedDict()})
         if c['type'] in (NUM, NONE):
-            c['type'] = x['cptype']
+            c['type'] = typ
         v = c['in' if x['amount'] > 0 else 'out']
         v[0] += 1
         v[1] += abs(x['amount'])
         c['first'], c['last'] = min(c['first'], x['date']), max(c['last'], x['date'])
-        if x['cp_account']:
+        if x['cp_account'] and not x.get('real'):          # 平台的收款账号不是实际对手的
             c['accts'].setdefault(norm(x['cp_account']), x['cp_account'])
         c['own'].setdefault(own_label(x) if own_label else x['own'], None)
     rows = []

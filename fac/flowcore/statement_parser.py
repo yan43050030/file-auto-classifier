@@ -714,7 +714,7 @@ _GENERIC_REMARK = {"正常", "无", "-", "--", "/", "成功", "交易成功", "n
 def _is_cash_flag(v: str) -> bool:
     """现金标志："现金交易""现金""现" → 是；"其他""转账""转" → 否。"""
     t = _norm(v)
-    return ("现" in t and "转" not in t) or t in ("cash", "c")
+    return ("现" in t and not re.search(r"转|非|汇", t)) or t in ("cash", "c")
 
 
 def _float_born(s: str) -> bool:

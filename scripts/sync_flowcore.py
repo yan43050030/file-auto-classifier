@@ -65,6 +65,16 @@ def main(ci: Path) -> None:
     assert "backend." not in fl
     (DST / "flow_layout.py").write_text(HEADER + fl, "utf-8")
 
+    # 存取现判断;支付平台后面的实际对手(数据库行用的两个函数不带)
+    ck = (svc / "cash_kind.py").read_text("utf-8")
+    assert "backend." not in ck
+    (DST / "cash_kind.py").write_text(HEADER + ck, "utf-8")
+    rc = (svc / "real_cp.py").read_text("utf-8")
+    db = _extract(rc, r"^@lru_cache\(maxsize=20000\)\ndef _plat", r"^def to_person")
+    rc = rc.replace(db, "").replace("from backend.services.fund_review import rules as R", "from . import names as R")
+    assert "backend." not in rc, "real_cp 里还有未替换的 backend 依赖"
+    (DST / "real_cp.py").write_text(HEADER + rc, "utf-8")
+
     ki = (svc / "known_info.py").read_text("utf-8")
     ki = ki.replace("from backend.services.acct_norm import", "from .acct_norm import")
     assert "backend." not in ki, "known_info 里还有未替换的 backend 依赖"
@@ -113,6 +123,7 @@ def main(ci: Path) -> None:
     qt = (svc / "quick_tools.py").read_text("utf-8")
     qt = qt.replace("from backend.services import statement_parser as SP",
                     "from . import statement_parser as SP")
+    qt = qt.replace("from backend.services import cash_kind", "from . import cash_kind")
     qt = qt.replace("from backend.services import fund_kinds as FK",
                     "from . import fund_kinds as FK")
     qt = qt.replace("from backend.services import flow_layout as FL",
