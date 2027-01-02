@@ -46,7 +46,7 @@ from typing import Any, Iterable, Optional
 import pandas as pd
 
 from . import acct_norm as _acct_norm
-from .acct_norm import drop_mark
+from .acct_norm import drop_mark, overseer
 
 # ── 标准字段 ──────────────────────────────────────────────────────────
 # key: (显示名, 分组, 说明)
@@ -1932,7 +1932,7 @@ def bank_from_text(text: str) -> str:
     """表头上方标题、文件名里写着的银行名（认不出是哪家大行时用）：如"某某农村商业银行个人账户明细"。"""
     for m in _BANK_RE.finditer(text or ""):
         name = re.sub(r"^(?:个人|对公|账户|交易|明细|流水|查询|打印)+", "", m.group(1))
-        if len(name) >= 4:
+        if len(name) >= 4 and not overseer(name):
             return name
     return ""
 
@@ -2157,8 +2157,12 @@ def _open_table(df: pd.DataFrame) -> list[dict]:
                     continue
                 if f not in r:
                     r[f] = v
+                elif f == "bank_name" and overseer(r[f]):
+                    r[f] = v                          # 反馈单位写的是人民银行，后面的列才是开户银行
                 elif f == "open_phone" and v not in r[f].split("、"):
                     r[f] = f"{r[f]}、{v}"[:64]       # 联系电话、联系手机、住宅电话都留
+        if overseer(r.get("bank_name", "")):
+            del r["bank_name"]
         _backfill_account(r)
         if r.get("open_name") or r.get("account_no") or r.get("open_id"):
             r["_row"] = int(idx) + 1
