@@ -86,7 +86,12 @@ def load_config() -> dict:
     return cfg
 
 
+LOCKED = False      # Case Intel 打开的这一次不改平时的设置(见 gui_link)
+
+
 def save_config(cfg: dict):
+    if LOCKED:
+        return
     try:
         os.makedirs(CONF_DIR, exist_ok=True)
         with open(CONF_FILE, 'w', encoding='utf-8') as f:

@@ -338,6 +338,24 @@ def _open_info(parsed_open, SP):
 _NO_BANK = re.compile(r'(?:^|(?<=[【】_\s(（]))(?:线上|线下|网上|手机|商业)银行|银行业|银行数据')
 
 
+def _left_rows(parsed, own0, copy_of):
+    """没算进流水的行(日期、金额认不出,交易失败,合计行……)→ [{file, own, row_no, reason, raw}]。
+    本方账号跟着交易换成合并以后的写法,才对得上账户汇总里的账户;行里没写账号、这份文件又只有一个账户的,就是它。"""
+    out = []
+    for p, (res0, before) in zip(parsed, own0):
+        rows = getattr(res0, 'left', None) or []
+        if not rows or p.filename in copy_of:
+            continue
+        after = [r.get('own_account') or '' for r in p.res.records]
+        to = {_norm_acct(a): b for a, b in zip(before, after)} if len(before) == len(after) else {}
+        only = after[0] if len(set(after)) == 1 else ''
+        for x in rows:
+            own = x.get('own') or ''
+            out.append({'file': p.filename, 'own': to.get(_norm_acct(own), own) if own else only, 'row_no': x.get('row_no') or '',
+                        'reason': x['reason'], 'raw': x.get('raw') or {}})
+    return out
+
+
 def _bank_of(text):
     from .flowcore.bankname import canonical_bank
     try:
@@ -416,10 +434,12 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
     quality = {p.filename: _quality(p.res.meta, p.res.records) for p in parsed if p.res}
     dup_groups, copy_of, digests = _dup_groups(flow_paths + dup_paths, by_path, same_bytes, log)
     fuzzy = []
+    own0 = [(p.res, [r.get('own_account') or '' for r in p.res.records]) for p in parsed if p.res]
     _unify_own(parsed, [recs for _n, recs in opened])
     from . import acctmerge as AM
     decided, maybe, inside = AM.for_person(person_dir), [], []
     likely = AM.unite(parsed, decided, who_name, _card_accounts(parsed, [recs for _n, recs in opened]).items(), inside)
+    left = _left_rows([p for p in parsed if p.res], own0, copy_of)
     dropped = AM.combine(parsed, fuzzy, maybe, decided)
     fz_n = Counter(x['file'] for x in fuzzy)
     r = QT.stats_from_parsed(parsed)
@@ -531,7 +551,7 @@ def summarize(paths, log=None, who_name='', step=None, cancel=None, person_dir=N
     by_month, by_cp = _month_and_cp(parsed, accts, who_name, facts, log) if tables else ([], [])
     return {'accounts': accts, 'total': t, 'files': files, 'by_month': by_month, 'by_cp': by_cp, 'flow_paths': flow_paths, 'fuzzy_dups': fuzzy,
             'suspicious': sus, 'suspicious_counts': sus_counts,
-            'parsed_by_path': by_path, 'facts': facts, 'opened': [recs for _n, recs in opened], 'maybe_dups': maybe, 'likely': likely, 'decided': decided, 'inside': inside, 'merged': parsed,
+            'parsed_by_path': by_path, 'facts': facts, 'opened': [recs for _n, recs in opened], 'maybe_dups': maybe, 'likely': likely, 'decided': decided, 'inside': inside, 'merged': parsed, 'left': left,
             'dup_paths': dup_paths, 'dup_groups': dup_groups,
             'tidy_paths': [p_ for p_ in flow_paths + dup_paths if os.path.basename(p_) not in copy_of],
             'between': r.get('between') or []}

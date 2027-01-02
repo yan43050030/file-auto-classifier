@@ -852,12 +852,12 @@ def newest(root):
 
 def is_stale(root):
     """人员信息表没有,或者比归档库里的表格旧(有新放进来 / 改动过的文件)。返回 (要不要重做, 原因)。"""
-    from .export_pkg import made_at
+    from .export_pkg import made_at, no_books
     try:
         t = os.path.getmtime(long_path(find(root, OUT_NAME)))
     except OSError:
         t = made_at(root)                       # 上次做过、但没读到人员信息的,不反复提醒
-        if not t:
+        if not t or no_books(root):
             return True, '还没有人员信息表'
     if newest(root) > t + 1:
         return True, '归档库里有比人员信息表新的表格(新放进来或改动过)'

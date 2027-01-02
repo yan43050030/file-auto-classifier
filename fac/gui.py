@@ -44,6 +44,7 @@ from .gui_home import HomeMixin
 from .gui_viewer import ViewerMixin
 from .gui_adjust import AdjustMixin
 from .gui_tips import apply_tooltips, TIPS
+from .gui_link import LinkMixin
 from .gui_bridge import UiBridge, in_main_thread
 
 # ---------- 拖拽 ----------
@@ -161,7 +162,7 @@ class _FlowLayout(QLayout):
 
 # ---------- 主窗口 ----------
 
-class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin, QMainWindow):
+class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin, LinkMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f'{APP_NAME} {VERSION}')
@@ -2607,6 +2608,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
         self.progress.setValue(pct)
         self.lbl_prog.setVisible(True)
         self.lbl_prog.setText(f'{pct}% · {name} {cur}/{total}')
+        self.link_progress(phase, cur, total)
 
     # ---------- 后台交互 ----------
 
@@ -2624,7 +2626,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
                 QLineEdit.Password, '')
             return pwd if ok else None
 
-        return self._bridge.call_sync(_prompt)
+        return self._bridge.call_sync(lambda: self.link_wait('password', _prompt))
 
     def _confirm_plan(self, plan):
         """后台线程调用:在主线程弹预览对话框,阻塞等待确认。"""
@@ -2739,7 +2741,9 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
                             pi.via += '·手改'
             return dlg._ok
 
-        return self._bridge.call_sync(_show)
+        if self.link_skip_review(plan):
+            return True
+        return self._bridge.call_sync(lambda: self.link_wait('review', _show))
 
     # ---------- 运行 ----------
 
@@ -2875,7 +2879,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
             opts.preview = preview
         opts.auto_claim = True       # 未分类里的开户信息 / 流水按户名证号、卡号放到人
         opts.flow_monitor = getattr(self, '_flow_mon', None)
-        return opts
+        return self.link_opts(opts)
 
     def _on_done(self, summary):
         self.btn_run.setEnabled(True)
@@ -2884,6 +2888,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
         self.btn_cancel.setText('取消')
         self.progress.setValue(0 if summary.get('cancelled') else 100)
         self.lbl_prog.setText('已取消' if summary.get('cancelled') else '完成')
+        linked = self.link_done(summary)
         if summary.get('cancelled'):
             self.lbl_result.setText('已取消。已处理的部分保留,详见日志。')
             return
@@ -2894,6 +2899,8 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
             self._on_organize_done(summary)
             return
         self._show_result_person(summary)
+        if linked:
+            return
         if not summary.get('files') and not summary.get('stats'):
             QMessageBox.information(self, '完成', '没有归档任何文件(详见「详细日志」)。')
             return
@@ -2980,6 +2987,7 @@ class MainWindow(HomeMixin, ViewerMixin, TasksMixin, OrganizeMixin, AdjustMixin,
         gc.collect()
         gc.enable()
         conf.save_config(self._gather_cfg())
+        self.link_close()
         event.accept()
 
 
@@ -2998,12 +3006,25 @@ def _enable_hidpi():
         pass
 
 
-def main():
+def main(handoff=False):
+    from PySide6.QtCore import QTimer
+    from . import handoff as HO
     _enable_hidpi()
     app = QApplication(sys.argv)
     apply_theme(app)
+    HO.register()
+    link = None
+    if handoff:
+        try:
+            link = HO.Link.from_env()
+            link.take()
+        except HO.LinkError as e:
+            QMessageBox.warning(None, APP_NAME, str(e))
+            sys.exit(3)
     win = MainWindow()
     win.show()
+    if link is not None:
+        QTimer.singleShot(0, lambda: win.link_start(link))
     sys.exit(app.exec())
 
 

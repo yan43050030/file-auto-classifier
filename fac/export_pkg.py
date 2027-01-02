@@ -156,8 +156,9 @@ def _file_rows(lib, recs, used):
     return out
 
 
-def export(lib, out_dir=None, log=print, progress=None, cancel=None):
+def export(lib, out_dir=None, log=print, progress=None, cancel=None, books=True):
     """→ {'kind': 'package', 'out': 目录, 'people': n, 'accounts': n, 'transactions': n, ...}"""
+    # books=False:只出数据包,不更新流水总表、共同对手这些给人看的表
     lib = os.path.normpath(lib)
     final = out_dir or os.path.join(lib, PKG_DIR)
     # 先写到旁边,全部写好再换上去:中途取消、出错时旧的还在
@@ -165,7 +166,7 @@ def export(lib, out_dir=None, log=print, progress=None, cancel=None):
     shutil.rmtree(long_path(out), ignore_errors=True)
     os.makedirs(long_path(out))
     try:
-        res = _export(lib, out, log, progress, cancel, books=os.path.dirname(os.path.normpath(final)) == lib)
+        res = _export(lib, out, log, progress, cancel, books=books and os.path.dirname(os.path.normpath(final)) == lib)
         if res.get('cancelled'):
             return res
         _swap(out, final)
@@ -205,6 +206,15 @@ def made_at(lib):
         return os.path.getmtime(long_path(os.path.join(lib, PKG_DIR, 'manifest.json')))
     except OSError:
         return 0
+
+
+def no_books(lib):
+    """这份数据包是只给 Case Intel 做的,没有同时做给人看的表。"""
+    try:
+        with open(long_path(os.path.join(lib, PKG_DIR, 'manifest.json')), encoding='utf-8') as fp:
+            return json.load(fp).get('books') is False
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def is_stale(lib):
@@ -383,6 +393,8 @@ def _export(lib, out, log, progress, cancel, books=False):
                '推断不出方向笔数', '认列', '与其他文件重叠(未重复计算)', '其中模糊判定', '文件内完全相同行组数', '说明']
     fz_head = ['人员文件夹', '留下的文件', '行号', '没算的文件', '行号', '本方账号', '日期', '时间(两边)', '金额',
                '对方户名', '对方账号', '余额(两边)', '另一份补上的', '两份不一致']
+    left_head = ['人员文件夹', '本方账号/卡号', '来源文件', '原表行号', '原因', '原表各列(JSON)']
+    left_rows = []
     used = {}                 # 归档库里的相对位置 → 这份流水文件的识别情况
     acc_rows, sus_rows, fq_rows, fz_rows = [], [], [], []
     tx_rows, other_rows = _Spool(os.path.join(out, '交易.tmp')), _Spool(os.path.join(out, '另一份.tmp'))
@@ -426,6 +438,8 @@ def _export(lib, out, log, progress, cancel, books=False):
             for v in vs:                     # 另一份里的同一笔:原样写进另一个文件,由导入的一方合并
                 if v is not keep:
                     other_rows.append(_tx_row(f, dict(x, file=v['src'], row=v.get('row_no') or '', flag=''), _as_read(x, v), main))
+        for x in d.get('left') or ():
+            left_rows.append([f, plain(x['own']), x['file'], x['row_no'], x['reason'], json.dumps(x['raw'], ensure_ascii=False, default=str)])
         for s in d['suspicious']:
             sus_rows.append([f, s['kind'], s['date'], s['time'], plain(s['own']), s['dir'], f"{s['amount']:.2f}",
                              s['counterpart'], s['cp_account'], s['remark'], s['why'], s['file'], s['row']])
@@ -487,11 +501,13 @@ def _export(lib, out, log, progress, cancel, books=False):
     same = AM.csv_rows(lib, inside)
     if same:
         counts[AM.CSV_NAME] = _w(os.path.join(out, AM.CSV_NAME), AM.CSV_HEAD, same)
+    if left_rows:
+        counts['没导入的流水.csv'] = _w(os.path.join(out, '没导入的流水.csv'), left_head, left_rows)
     from . import suspicious as SU
     manifest = {
         'format': FORMAT, 'tool': '文件自动分类工具', 'version': VERSION,
         'created': time.strftime('%Y-%m-%d %H:%M:%S'), 'library': lib,
-        'people_folders_with_flows': len(folders), 'files': counts,
+        'people_folders_with_flows': len(folders), 'files': counts, 'books': books,
         'suspicious_rules': SU.rules(),
         'notes': ['金额单位:元;收入为正、支出为负(交易.csv 的「金额」带符号)。',
                   '交易已跨文件去重:同一账户分几次调取、时间段重叠的只算一次(含时间 / 余额写法不同的同一笔,见疑似重复.csv)。',
@@ -505,6 +521,7 @@ def _export(lib, out, log, progress, cancel, books=False):
                   '话单、银联流水在 协查资料.csv 里,不进 交易.csv:银联和银行流水记的是同一笔消费。'],
         'columns': {'人员.csv': IE.HEAD_SUM, '登记明细.csv': det_head, '归档文件.csv': FILE_HEAD, '账户.csv': acc_head, '交易.csv': tx_head, '可疑交易.csv': sus_head,
                     '文件情况.csv': fq_head, '疑似重复.csv': fz_head, assets.CSV_NAME: assets.CSV_HEAD,
+                    **({'没导入的流水.csv': left_head} if left_rows else {}),
                     **({FB.GROUP_CSV: FB.GROUP_HEAD} if groups else {}),
                     **({AM.OTHER_CSV: tx_head} if other_rows.n else {}), **({AM.CSV_NAME: AM.CSV_HEAD} if same else {})},
     }
