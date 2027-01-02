@@ -74,11 +74,24 @@ jobs:
           }
           Get-FileHash $exe.FullName -Algorithm SHA256 | Format-List
 
+      - name: 便携版压缩包(放进一个文件夹,Case Intel 能自动找到)
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem dist/*.exe | Select-Object -First 1
+          $ver = python -c "import fac; print(fac.VERSION)"
+          $dir = New-Item -ItemType Directory -Force "portable/文件自动分类工具"
+          Copy-Item $exe.FullName (Join-Path $dir '文件自动分类工具.exe')
+          python scripts/write_app_json.py (Join-Path $dir 'app.json')
+          Copy-Item 使用说明.md $dir
+          Compress-Archive -Path $dir -DestinationPath "dist/FileAutoClassifier-$($ver.ToLower())-portable.zip" -Force
+
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: dist/*.exe
+          path: |
+            dist/*.exe
+            dist/*.zip
 
       - name: 发布 Release
         if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
@@ -86,11 +99,15 @@ jobs:
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           target_commitish: ${{ github.sha }}
-          files: dist/*.exe
+          files: |
+            dist/*.exe
+            dist/*.zip
           generate_release_notes: true
           body: |
             Windows 免安装单文件版:下载下方 exe,拷到任意 Windows 电脑双击即用,
             无需安装 Python 或 WinRAR。下载后可重命名为「文件自动分类工具.exe」。
+
+            和 Case Intel、话单软件放在一起用的,下载 portable.zip,解压到同一个上级目录即可互相找到。
 
             - 双击运行 = 图形界面;命令行带参数运行 = 无界面批处理(`-h` 查看用法)
             - 详细功能与用法见仓库中的《使用说明.md》

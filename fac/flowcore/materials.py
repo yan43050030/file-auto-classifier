@@ -23,6 +23,7 @@ import hashlib
 import json
 import re
 from collections import Counter, defaultdict
+from functools import lru_cache
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Iterable, Optional
@@ -224,6 +225,11 @@ def match_type(headers: Iterable[str], pool=None) -> Optional[T]:
     return max(got, key=lambda t: len(t.need), default=None)
 
 
+@lru_cache(maxsize=20_000)
+def _names(names: tuple) -> tuple:
+    return tuple(_h(n) for n in names)
+
+
 @dataclass
 class Record:
     type: str
@@ -241,13 +247,18 @@ class Record:
         return BY_KEY.get(self.type, BY_KEY["other"])
 
     def get(self, *names) -> str:
-        if not hasattr(self, "_idx"):
-            self._idx = {}
+        ix = self.__dict__.get("_idx")
+        if ix is None:
+            ix = self._idx = {}
             for k, v in self.data.items():
-                self._idx.setdefault(_h(k), str(v).strip())
-        for n in names:
-            v = self._idx.get(_h(n), "")
-            if not _empty(v):
+                v = str(v).strip()
+                if v and v.lower() not in _EMPTY:          # 空的不记；同名列以先出现的为准，哪怕它是空的
+                    ix.setdefault(_h(k), v)
+                else:
+                    ix.setdefault(_h(k), "")
+        for n in _names(names):
+            v = ix.get(n)
+            if v:
                 return v
         return ""
 
@@ -316,6 +327,7 @@ def from_row(type_name: str, sheet: str, row, data: dict, file_name: str = "", f
 _DOC_WORDS = re.compile(r"美团|外卖|饿了么|京东|快递|寄递|物流|微信|支付宝|信息|记录|订单|数据|资料|流水|反馈|查询|明细|的")
 
 
+@lru_cache(maxsize=10_000)
 def name_from_file(filename: str) -> tuple[str, str]:
     """文件名里写的查询对象（名称，证件号）。对象是号码、编码的不当姓名。
 
@@ -775,6 +787,12 @@ def pool_hits(pool: list[dict], others: Iterable[dict]) -> None:
         for idx, k in ((by_name, o["name"]), (by_id, o["id_no"] if "*" not in o["id_no"] else ""), (by_phone, o["phone"])):
             if k:
                 idx.setdefault(k, []).append(o)
+    # 同名的按证件号归好：一个名字在几十万条里出现几千次，证件号只用比一次
+    names = {n: {} for n in by_name}
+    for n, os in by_name.items():
+        for o in os:
+            names[n].setdefault(o["id_no"], {})[o["src"]] = 1
+    shared: dict[tuple, list] = {}                        # 同名、对上的来源也一样的，几千行共用一份（一行一份要占十几 GB）
     for x in pool:
         hits: dict[str, str] = {}
         nm, idn, ph = clean(x["other"]), x["other_id"], clean(x["phone"])
@@ -783,11 +801,18 @@ def pool_hits(pool: list[dict], others: Iterable[dict]) -> None:
         for o in by_phone.get(ph, ()) if ph else ():
             if _same_id(idn, o["id_no"]) is not False:
                 hits.setdefault(o["src"], "电话")
-        for o in by_name.get(nm, ()):
-            same = _same_id(idn, o["id_no"])
-            if same is not False:
-                hits.setdefault(o["src"], "证件号" if same else "仅同名")
+        same_as = names.get(nm, {})
+        got = [(same, srcs, i) for i, srcs in same_as.items() if (same := _same_id(idn, i)) is not False]
+        k = None if hits else (nm, tuple((same, i) for same, _, i in got))
+        if k in shared:
+            x["hits"] = shared[k]
+            continue
+        for same, srcs, _ in sorted(got, key=lambda g: not g[0]):            # 证件号对得上的先记
+            for s in srcs:
+                hits.setdefault(s, "证件号" if same else "仅同名")
         x["hits"] = [{"src": s, "by": b} for s, b in sorted(hits.items(), key=lambda h: (("证件号", "电话", "仅同名").index(h[1]), h[0]))]
+        if k:
+            shared[k] = x["hits"]
 
 
 def pool_pick(pool: list[dict], others: Iterable[dict]) -> dict:
@@ -820,7 +845,7 @@ def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
         def asset(kind, title, **k):
             if title:
                 d = {"kind": kind, "title": title, "owner": name, "owner_id": idn, "no": "", "place": "", "quantity": "", "amount": "",
-                     "currency": "", "start": "", "end": "", "status": "", "note": "", **src}
+                     "currency": "", "start": "", "end": "", "status": "", "note": "", "reg": "", "estate": "", **src}
                 d.update({a: b for a, b in k.items() if b})
                 out["assets"].append(d)
 
@@ -854,13 +879,14 @@ def facts(records: Iterable[Record]) -> dict[str, list[dict]]:
         elif t == "house":
             asset("house", g("房地坐落", "坐落", "房屋坐落", "不动产坐落", "房产地址", "房屋地址") or f"坐落未写（{g('不动产权证号', '不动产单元号') or '也没有证号'}）", no=g("不动产权证号", "产权证号", "房产证号", "合同编号"),
                   unit_no=g("不动产单元号"), quantity=_unit("平方米", g("建筑面积(平方米)", "建筑面积", "房屋面积", "面积")),
-                  model=" ".join(x for x in (g("规划用途", "用途"), g("房屋性质")) if x), start=_day(g("购买日期", "签订日期", "合同签订日期", "网签日期", "签约日期") or g("登记时间", "登记日期")),
+                  model=" ".join(x for x in (g("规划用途", "用途"), g("房屋性质")) if x), start=_day(g("购买日期", "签订日期", "合同签订日期", "网签日期", "签约日期")),
+                  reg=_day(g("登记时间", "登记日期")), estate=g("小区名称", "楼盘名称", "项目名称", "小区"),
                   amount=g("成交价格", "交易价格", "合同金额", "购买价格", "成交金额"),
-                  note="；".join(x for x in (g("购买日期", "签订日期", "合同签订日期", "网签日期", "签约日期") and g("登记时间", "登记日期") and f"登记 {_day(g('登记时间', '登记日期'))}", g("竣工时间") and f"竣工 {g('竣工时间')}", g("登记机构") and f"登记机构 {g('登记机构')}") if x))
+                  note="；".join(x for x in (g("竣工时间") and f"竣工 {g('竣工时间')}", g("登记机构") and f"登记机构 {g('登记机构')}") if x))
         elif t in ("land_owner", "land_use"):
             asset("land", g("坐落") or f"坐落未写（{g('不动产权证号', '不动产单元号') or '也没有证号'}）", no=g("不动产权证号"), unit_no=g("不动产单元号"),
                   quantity=_unit(g("面积单位") or "平方米", g("使用权面积(平方米)", "使用权面积", "宗地面积")),
-                  model=" ".join(x for x in (g("用途"), g("权利性质")) if x), start=_day(g("使用权起始时间")), end=_day(g("使用权结束时间")),
+                  model=" ".join(x for x in (g("用途"), g("权利性质")) if x), start=_day(g("使用权起始时间")), end=_day(g("使用权结束时间")), reg=_day(g("登记时间", "登记日期")),
                   note=g("登记机构") and f"登记机构 {g('登记机构')}")
         elif t in ("mortgage", "seizure"):
             what = "抵押" if t == "mortgage" else "查封"

@@ -59,10 +59,14 @@ def canon(v) -> str:
     return "" if v is None else _canon(v if isinstance(v, str) else str(v))
 
 
+@lru_cache(maxsize=100_000)
+def _parts(x: str) -> str:
+    return re.sub(r"[\s,，.。;；、:：|/\\\-_()（）\[\]【】]+", "|", f"|{x}|")
+
+
 def says(short, long) -> bool:
     """long 里已经有 short 这句话：整句一样，或按标点、空格断开后是完整的一段。「3月」不算在「13月」里。"""
-    a, b = (re.sub(r"[\s,，.。;；、:：|/\\\-_()（）\[\]【】]+", "|", f"|{x or ''}|") for x in (short, long))
-    return canon(short) == canon(long) or a in b
+    return canon(short) == canon(long) or _parts(str(short or "")) in _parts(str(long or ""))
 
 
 def _cents(v) -> Optional[int]:

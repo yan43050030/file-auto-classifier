@@ -68,6 +68,8 @@ class JobOptions:
         self.kick_dups = kick_dups      # 重复的踢出去(见 kickdup)
         self.wrap_text = wrap_text      # 只跟着设置存取;实际由 screen 的环境变量决定(要传给子进程)
         self.batch_mark = batch_mark    # 新放进来的文件名末尾标「_第3批」
+        self.keep_source = False        # 材料只读、只复制,也不在材料文件夹里留备份(Case Intel 联动时用)
+        self.lean = False               # 只解压、分类、出数据包,不生成给人看的表(Case Intel 联动时用)
         self.defer_big = defer_big      # 大流水先搁置:不整理,记进待整理清单
         self.auto_pw_txt = auto_pw_txt
         self.pw_files = list(pw_files or [])
@@ -519,8 +521,8 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 tee('只有分卷的后续卷,找不到首卷:' + '、'.join(os.path.basename(p) for p in got.orphans[:10]))
             return
         if loose_files:
-            tee(f'发现 {len(loose_files)} 个非压缩包文件(含之前已解压、散放的材料),将直接分类'
-                f'(不经过解压);原文件归档前会先在所选文件夹的「{keep.DIR}」里留一份备份。')
+            tee(f'发现 {len(loose_files)} 个非压缩包文件(含之前已解压、散放的材料),将直接分类(不经过解压);'
+                + ('原文件只读、不改动。' if opts.keep_source else f'原文件归档前会先在所选文件夹的「{keep.DIR}」里留一份备份。'))
         if not archives:
             tee('未找到压缩包,将仅对直接文件分类。')
 
@@ -935,7 +937,18 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             ck()
             progress('place', i, len(plan))
             root = loose_root.get(item.src)
-            bk = None
+            bk = cp = None
+            if root and opts.keep_source:
+                # 先复制一份到临时目录,后面当成解压出来的文件处理
+                try:
+                    cp = os.path.join(tempfile.mkdtemp(dir=tmp), os.path.basename(item.src))
+                    retry_io(shutil.copy2, long_path(item.src), long_path(cp))
+                except OSError as e:
+                    tee(f'  [错误] 归档失败 {item.fname}: {e}')
+                    summary['failed'] += 1
+                    continue
+                label_of[cp] = label_of.get(item.src, item.unit)
+                item.src, root = cp, None
             if root:
                 # 之前自己解压、散放的原文件:先留备份再搬,分错了可以从备份找回
                 bk = _backup_original(item.src, root, bk_dirs, stamp)
@@ -962,6 +975,8 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                               auto=autos[j] if j < len(autos) else
                               (autos[0] if autos else ''), hand=item.hand_name)
                 summary['files'] += 1
+                if cp and os.path.exists(long_path(cp)):
+                    os.remove(long_path(cp))           # 导入过而跳过的:临时那份不占地方
                 if bk and os.path.exists(long_path(item.src)):
                     # 已导入过 / 去重跳过的:原处那份也收进备份(备份里已有),原文件夹才清爽
                     os.remove(long_path(item.src))
@@ -971,7 +986,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 tee(f'  [错误] 归档失败 {item.fname}: {e}')
 
         # 散放材料:已解压过的压缩包也收进备份,搬空的子文件夹删掉
-        if loose_root or got.pre_extracted:
+        if (loose_root or got.pre_extracted) and not opts.keep_source:
             # 系统/临时文件(Thumbs.db 等)也收进备份,免得原文件夹删不空
             leftovers = got.pre_extracted + [(f, r) for f, r in got.junk if r in bk_dirs]
             for arc, root in leftovers:
@@ -1059,7 +1074,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
 
         # ---- 6.5 银行流水目录:账户汇总表 / 流水整理版 ----
         if opts.unit_mode == 'category' and (flow_touched or (opts.tidy_flows and summary.get('unclassified'))) and \
-                (opts.account_summary or opts.tidy_flows):
+                (opts.account_summary or opts.tidy_flows or opts.lean):
             _flow_reports(sorted(flow_touched), opts, tee, progress, ck, summary)
 
         # ---- 6.55 重复资料清单 ----
@@ -1073,7 +1088,7 @@ def run_job(opts: JobOptions, log, progress, ask_password,
                 + (f';清单见《{os.path.basename(rp)}》' if rp else '') + '。')
 
         # ---- 6.6 人员信息表(按整个归档库重做,累计) ----
-        if opts.extract_info and summary.get('files') and not summary.get('cancelled'):
+        if opts.extract_info and not opts.lean and summary.get('files') and not summary.get('cancelled'):
             try:
                 from . import info_extract
                 tee('\n生成人员信息表...')
@@ -1088,14 +1103,14 @@ def run_job(opts: JobOptions, log, progress, ask_password,
             try:
                 from . import export_pkg
                 tee('\n更新案件数据包...')
-                summary['package'] = export_pkg.export(opts.out_dir, log=tee, progress=progress, cancel=cancel_event)
+                summary['package'] = export_pkg.export(opts.out_dir, log=tee, progress=progress, cancel=cancel_event, books=not opts.lean)
             except Cancelled:
                 raise
             except Exception as e:
                 tee(f'[提示] 案件数据包没更新:{e}')
 
         # ---- 7. 可选:删除已成功解压的原始压缩包 ----
-        if opts.delete_ok and success_archives:
+        if opts.delete_ok and not opts.keep_source and success_archives:
             tee(f'\n开始删除 {len(success_archives)} 个已成功解压的压缩包...')
             for arc in success_archives:
                 try:
@@ -1109,7 +1124,8 @@ def run_job(opts: JobOptions, log, progress, ask_password,
     except Cancelled:
         summary['cancelled'] = True
         tee('\n已取消。已归档的文件保留在输出目录,未处理的部分未改动。')
-    except Exception:
+    except Exception as e:
+        summary['error'] = f'{type(e).__name__}: {e}'
         tee('运行出错:\n' + traceback.format_exc())
     finally:
         if tmp:
@@ -1263,8 +1279,13 @@ def _flow_reports(folders, opts, tee, progress, ck, summary):
         return
     what = '、'.join(x for x, on in (('账户汇总表', opts.account_summary),
                                       ('流水整理', opts.tidy_flows)) if on)
-    tee(f'\n正在为 {len(folders)} 个人员/企业生成{what}(读取各自银行流水目录里的全部流水)...' if folders else
-        f'\n正在整理「未分类」里的流水...')
+    if opts.lean:                # 只识别:几份同时读,结果进缓存,后面出数据包直接取;顺带找出重复的流水
+        if not folders:
+            return
+        tee(f'\n正在识别 {len(folders)} 个人员/企业的银行流水...')
+    else:
+        tee(f'\n正在为 {len(folders)} 个人员/企业生成{what}(读取各自银行流水目录里的全部流水)...' if folders else
+            f'\n正在整理「未分类」里的流水...')
     ck()
     items = [(os.path.join(opts.out_dir, f), CAT_FLOW, True) for f in folders]
     unc = os.path.join(opts.out_dir, accounts.UNCLS)
