@@ -194,9 +194,9 @@ class Link:
                     self.now['need'] = ''
             self.now.update(kw)
             new = self.now['state'], self.now['need'], self.now['seq']
+            if new != old and self.now['state'] != 'need_user':
+                self._save()                     # 先记下来再报出去:Case Intel 看到做完时,文件里一定也是做完
         if new != old:
-            if self.now['state'] != 'need_user':
-                self._save()
             self._wake.set()
 
     def progress(self, phase, percent, text=''):

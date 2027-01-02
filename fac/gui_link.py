@@ -118,6 +118,7 @@ class LinkMixin:
         w = QApplication.activeModalWidget()
         if w is not None and hasattr(w, 'reject'):
             w.reject()
+            QTimer.singleShot(50, self._link_cancel)        # 对话框上面还开着对话框的,一层层关掉
 
     def link_done(self, summary):
         """→ True:联动的,结果已经交回去,不弹平时的结果窗口。"""

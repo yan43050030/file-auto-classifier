@@ -135,6 +135,10 @@ def test_lean_same_package_without_books(stuff, tmp_path):
     assert rows(lean, '交易.csv') == rows(full, '交易.csv')
 
 
+def last(ci):
+    return ci.got[-1]['state'] if ci.got else ''
+
+
 def wait(app, cond, secs=60):
     t = time.time()
     while not cond():
@@ -167,7 +171,12 @@ def gui(monkeypatch, tmp_path):
         w.link_start(link)
         return w, link
     yield app, start
-    for w in wins:
+    for w in wins:                       # 测试中途失败的:先停下来,别把输密码的窗口留给下一个测试
+        w._link_cancel()
+        t = time.time()
+        while not w.btn_run.isEnabled() and time.time() - t < 20:
+            app.processEvents()
+            time.sleep(0.01)
         w.close()
     for c in cis:
         c.close()
@@ -179,10 +188,10 @@ def test_whole_run_done_and_again(gui, stuff, tmp_path):
     before, out = snapshot(stuff), tmp_path / '归档'
     ci = FakeCaseIntel([stuff], out, people=[{'name': '张三', 'id_card': ID}])
     w, link = start(ci)
-    wait(app, lambda: ci.got and ci.got[-1]['state'] == 'done')
-    last = ci.got[-1]
-    assert ci.states() == ['running', 'done'] and last['seq'] == 1 and last['percent'] == 100 and last['case_id'] == 12
-    assert last['summary']['files'] == 3 and last['summary']['people'] == 1 and not last['summary']['unclassified']
+    wait(app, lambda: last(ci) == 'done')
+    end = ci.got[-1]
+    assert ci.states() == ['running', 'done'] and end['seq'] == 1 and end['percent'] == 100 and end['case_id'] == 12
+    assert end['summary']['files'] == 3 and end['summary']['people'] == 1 and not end['summary']['unclassified']
     assert (out / '案件数据包' / 'manifest.json').is_file() and snapshot(stuff) == before
     st = HO.read_state(str(out))
     assert st['state'] == 'done' and st['seq'] == 1 and st['job_id'] == 'job-1'
@@ -219,13 +228,13 @@ def test_password_review_cancel_and_resume(gui, stuff, tmp_path, monkeypatch):
             time.sleep(0.02)
         ci.reply = {'ok': True, 'cancel': True}
     threading.Thread(target=press_cancel, daemon=True).start()
-    wait(app, lambda: ci.got[-1]['state'] == 'cancelled')
+    wait(app, lambda: last(ci) == 'cancelled')
     assert HO.read_state(str(out))['state'] == 'cancelled'
     w.close()
     # 接着做:同一个任务,这次不停下来看
     ci2 = FakeCaseIntel([stuff], out, review='none')
     start(ci2)
-    wait(app, lambda: ci2.got and ci2.got[-1]['state'] == 'done')
+    wait(app, lambda: last(ci2) == 'done')
     assert any(g['need'] == 'password' for g in ci2.got) and ci2.got[-1]['summary']['unclassified'] == 1
 
 
